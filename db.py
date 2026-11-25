@@ -855,6 +855,9 @@ def _migrations():
         "SELECT 1",
         # Owner setup installs durable ingest receipts and post-ingest work.
         "SELECT 1",
+        # 46: PostgreSQL owner setup keys the source summary by sending device,
+        # installs the non-blocking trigger and the maintenance prune function.
+        "SELECT 1",
     ]
 
 
