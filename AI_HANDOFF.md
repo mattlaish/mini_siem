@@ -1,5 +1,152 @@
 # AI Handover Prompt - mini-SIEM
 
+## Fourteen collection/operator improvements implemented — 2026-11-24
+
+The owner's subsequent "7+7一起改" authorized all IV-1..IV-7 and OW-1..OW-7
+from UX_REVIEW.md. This supersedes the recording-only status below. All source
+work is in `C:\Users\mattlai\Projects\mini_siem`; no Git operations were run.
+
+- Collection observations (`collection_status.py`, `web_blueprints/workflow.py`)
+  power header, Log sources, Health and Settings. Reception, storage, detection,
+  IOC and forwarding checks have independent progress, retry and freshness states.
+  Source rows link to receipt-clock evidence and delivery checks. Explicit source
+  assignments use observed senders and show current owners/backlogs. Config-file
+  write restrictions remain authoritative.
+- The journal maintains atomic accepted/stored source counters and worker
+  telemetry. Runtime publishes its generation and complete effective settings;
+  saved/running comparisons include buffer/path, assignments, detection workers,
+  batching and UDP buffer. Unconfirmed generations cannot report settings applied.
+  Recent sampled rates/backlog changes are observations, not a CPU-derived EPS
+  promise. Stage completion does not prove destination delivery. Same-named cloud
+  connections explicitly share observations and cannot independently qualify.
+- Alert context supplies bounded evidence, entities and fixed receipt-time windows.
+  IP/host/account investigations and their Log Search links retain that window.
+  Alert return restores filters, selected alert, loaded rows and scroll position.
+  Save and next advances only after a successful disposition save, with explicit
+  end-of-queue feedback and draft retention on failure.
+- Field/operator/value search supports literal exact, prefix and contains values;
+  punctuation is not reinterpreted as an operator. Named personal searches use
+  username-scoped app_config entries; shared mutations require admin. All writes
+  require CSRF, are audited, and use the existing serialized JSON update path.
+  Search shortcuts, fixed dates, pagination and exports share the selected window.
+  PostgreSQL receipt-clock queries use ingested_at rather than device event_time.
+- Rule simulation blocks unapplied editor changes; applied drafts, tested drafts
+  and saved configuration are identified. A sticky bar summarizes changed objects.
+  Settings guards track each panel, clear only successfully saved fields, retain
+  failed edits and show field errors. No credential drafts enter browser storage.
+  Cloud onboarding observes accepted/stored/check completion without consuming
+  cursors or issuing an extra provider poll. It stops after two minutes with a
+  retry action when no new event is confirmed. Health Auto governs all scheduled
+  refreshes and stale observations retain their prior useful data.
+
+Deployment: replace matching complete source/static/templates, restart listener
+and dashboard, then reload browser assets. Existing migration 45/grants remain
+required; no new main-database migration. Local journal observation tables/column
+are initialized by normal journal startup. Preserve its full directory. No new
+delivery ZIP; the historical connector return ZIP has not changed.
+
+Validation at this checkpoint:
+
+- 23 selected modules: **318 PASS / 12 FAIL / 1 SKIP**, one legacy ProcessIngest
+  crash/restart case deselected. The operator backend (11), UI runtime (5) and
+  PostgreSQL integration (15) checks passed. Durable recovery, setup/roles,
+  security, alert and detection suites passed in this selected run.
+- Five failures in unchanged test_log_search_logic.py require repeated `fc`
+  chips and comma-separated source/host OR parameters that the current one-
+  condition-per-field UI does not use. Seven in unchanged test_text_search_backend.py
+  expect retired DB helpers or older FTS/trigram SQL. db.py still matches the
+  pre-workflow inventory. These tests were not removed or rewritten to conceal
+  failures. No exact full-suite before/after comparison was run for this slice;
+  do not assert the historical suite is green or that all regressions are excluded.
+- Parsed 186 maintained Python files; Node checked 8 static scripts and 16 rendered
+  inline scripts across affected admin/viewer and SQLite/PostgreSQL template
+  variants. Required-file and placeholder gates passed. Inventory now covers
+  433 source/docs files. High-confidence credential-pattern review found only
+  the pre-existing synthetic PEM fixture in test_operational_diagnostics.py.
+- Disposable authenticated browser preview confirmed source/evidence navigation,
+  literal filters, host/account incident investigation, return context, actual
+  Save and next, and unapplied-editor/test behavior. A native-confirm dialog
+  stalled further Settings interaction; no full browser Settings-save round trip
+  is claimed. Node interaction tests cover selective dirty-state clearing and
+  failed-save retention, and Health Auto/hidden-tab behavior.
+- Isolated PostgreSQL and preview services stopped. No production state, live
+  provider credential/cursor or Git state changed. No sustained-load benchmark,
+  power-cut, Linux systemd or live Sophos qualification in this slice.
+
+Next recommended work: reconcile the 12 historical search-test contracts against
+the intended supported interface, then complete browser Settings-save/restart
+confirmation and Linux permissions/outage/burst qualification on the deployment
+host. Source observations are local-host scoped, max 500 source groups and
+50 failed work rows per observation; partial results must not imply healthy.
+Named investigations cap evidence at 200 events; archived alert context may
+require opening the original IDs in archive-aware Log Search.
+
+## Recorded UI/workflow follow-ups — 2026-11-24
+
+Owner requested recording the UI findings and discussing smoother daily use.
+`UX_REVIEW.md` now records ingest visibility IV-1..IV-7 and daily workflow
+candidates OW-1..OW-7. These are review candidates, not implemented features;
+recording does not authorize code changes. Prioritize accurate stage status,
+retry details and complete running/saved-settings comparison, then alert-to-
+investigation context, Save and next, and consistent rule edit/test/save input.
+Preserve existing bulk triage, URL filters, smart refresh and draft connection
+testing. This slice changes documentation and its source inventory only. No Git,
+functional tests, browser session or production changes. Underlying status,
+context and time-window behavior must accompany any future UI implementation.
+
+## Durable receive and independent processing — 2026-11-24
+
+User authorized implementing the four EH-SIEM concepts in mini-SIEM. Active
+source remains `C:\Users\mattlai\Projects\mini_siem`. No Git operations.
+
+- `ingest_journal.py` implements the local FULL-synchronous SQLite WAL receive
+  journal. It is a transient transport buffer. Source evidence remains in the
+  configured SIEM backend. `durable_ingest.py` supervises source-owned storage
+  and independent event workers with kernel-held generation locks and restart
+  recovery. Main listener and combined startup use it. HTTP/pollers publish to
+  the shared journal and HTTP returns 202 with accepted/queued counts.
+- `event_work.py` commits log rows, fields, typed projection, immutable ingest
+  receipts and work together. It independently retries rules, IOC and forwarding.
+  Rule/IOC database side effects and stage completion share a transaction.
+  Rule buckets preserve cross-source actor counting, with PostgreSQL session
+  locks preventing competing rule-counter owners across local pools/hosts.
+  Live windows remain memory-only. Forwarding has at-least-once retry semantics.
+- Owner migration 45 creates receipt/work tables and listener-only mutation
+  grants. Installer prepares the shared spool at `/var/lib/mini-siem/ingest-spool`.
+  Archive MOVE retains events awaiting processing. Settings supports source
+  assignments, buffer bytes and detection workers. Health separates reception,
+  storage backlog and checks awaiting completion.
+- Read `INGEST.md` for startup, upgrades, backup consistency and limitations.
+  The historical connector return ZIP remains a historical artifact.
+
+Validation completed locally on 2026-11-24 (Taiwan UTC+8): 226 distinct focused
+checks passed. Coverage includes 19 durable-ingest checks, detection management,
+triage/UX, setup and roles, security/UI runtime, capacity/installer contracts,
+PostgreSQL 16 migration/grants, receipts and cross-pool rule-owner takeover.
+Both actual startup scripts accepted loopback UDP/TCP, saved receipt/evidence
+and finished queued stages with live health reporting. The isolated PostgreSQL
+test cluster was stopped after validation. No production services were changed.
+
+- One symlink test was skipped because this Windows account cannot create it.
+  The old `ProcessIngest` crash/restart test was excluded: it targets the legacy
+  memory queue whose multiprocessing lock can be stranded when killed. Normal
+  startup uses `DurableIngest`; its killed-worker recovery test passed. This is
+  a focused run, not a claim that the historical full suite is all green.
+- Parsed 182 maintained Python files, checked shared and rendered Settings/Health
+  JavaScript for admin/viewer, validated installer shell syntax and passed the
+  placeholder truth gate. The inventory contains 425 maintained source/docs
+  files. Secret-pattern review found only the existing synthetic PEM fixture
+  in `tests/test_operational_diagnostics.py`. Runtime journal files are rejected
+  by the source-package builder. No new ZIP was produced.
+- Receive time drives threshold windows and telemetry freshness during backlog
+  replay. The combined startup now reports health, preserves transport-specific
+  refusal behavior and refuses an overlapping receive generation as well.
+- Next recommended work: Linux service/permissions and controlled database-outage
+  recovery qualification, then burst/sustained-load measurement on the intended
+  PostgreSQL host. Power-loss guarantees depend on storage honoring fsync; no
+  power-cut or production-scale test has been performed. Forwarding can repeat
+  deliveries. Keep live-window restart semantics and verified Sophos auth intact.
+
 ## PostgreSQL search and evidence storage — 2026-11-13
 
 - Owner migration 44 removes verified duplicate message/raw columns from

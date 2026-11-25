@@ -225,6 +225,11 @@
     login: 'Signed in', login_failed: 'Sign-in failed', logout: 'Signed out', password_changed: 'Password changed',
     user_created: 'User added', user_deleted: 'User removed', user_updated: 'User updated',
     detection_config_changed: 'Detection settings changed', ai_config_changed: 'AI settings changed'
+    ,ready:'Ready', buffering:'Waiting to be saved', complete:'Saved and checked', checking:'Checks running',
+    connection_failed:'Connection needs attention', retrying:'Retry scheduled', processing:'Processing',
+    restart_required:'Restart required', applied:'Running saved settings', rules:'Detection', ioc:'IOC checks', forward:'Forwarding'
+    ,detection_workers:'Detection workers',spool_max_bytes:'Receive buffer limit',source_assignments:'Source owners',
+    spool_directory:'Receive buffer location',batch_size:'Events per save batch',udp_buffer_kb:'UDP receive buffer',threads:'Receive threads',processes:'Receive processes',mode:'Processing mode'
   };
   MS.label = function (value) {
     var key = value == null ? '' : String(value);
@@ -351,8 +356,14 @@
       var d = await r.json();
       MS.ingest = d;
       el.dataset.state = d.state;
-      el.querySelector('.txt').textContent = (LABELS[d.state] || function () { return 'Log collection status not confirmed'; })(d);
-      el.title = 'Collection service: ' + MS.label(d.listener) + (d.last_event_at ? ' · last event ' + MS.fmtTime(d.last_event_at) + ' (' + MS.utcTitle(d.last_event_at) + ')' : '') + ' · open System Health';
+      el.querySelector('.txt').textContent = d.state === 'processing_unknown'
+        ? 'Processing status not confirmed — open Log sources'
+        : d.state === 'processing_delayed'
+        ? 'Processing needs attention — open Log sources'
+        : d.state === 'buffering'
+        ? Number(d.receive_buffer.queued).toLocaleString() + ' received logs waiting to be saved — open System Health'
+        : (LABELS[d.state] || function () { return 'Log collection status not confirmed'; })(d);
+      el.title = 'Collection service: ' + MS.label(d.listener) + (d.last_event_at ? ' · last event ' + MS.fmtTime(d.last_event_at) + ' (' + MS.utcTitle(d.last_event_at) + ')' : '') + ' · open Log sources';
       document.dispatchEvent(new CustomEvent('ms:ingest', { detail: d }));
     } catch (e) {
       el.dataset.state = 'unknown';

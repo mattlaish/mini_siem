@@ -170,9 +170,11 @@ class _RuntimeForwarder:
             self.pending_count += 1
             self.last_forward_at = datetime.now(timezone.utc).isoformat()
             self.last_error = None
+            return True
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             self._close_tcp()
+            return False
 
     def _send_tcp(self, raw: str):
         if self._tcp_sock is None:
@@ -204,7 +206,7 @@ class ForwarderManager:
     raw syslog message out to every matching destination."""
 
     def __init__(self, storage, listen_port: int, reload_interval: int = 5,
-                 flush_interval: int = 10):
+                 flush_interval: int = 10, background=True):
         self.storage = storage
         self.listen_port = listen_port
         self.reload_interval = reload_interval
@@ -214,20 +216,25 @@ class ForwarderManager:
         self._warned_loops = set()  # forwarder ids already warned about
         self._fw_lock = threading.Lock()
         self._reload()
-        t = threading.Thread(target=self._background_loop, daemon=True)
-        t.start()
+        if background:
+            t = threading.Thread(target=self._background_loop, daemon=True)
+            t.start()
 
     # -- public API ----------------------------------------------------------
 
-    def forward(self, event: dict):
+    def forward(self, event: dict, require_success=False):
         raw = event.get("raw")
         if not raw:
             return
         with self._fw_lock:
             targets = [fw for fw in self._forwarders.values() if fw.wants(event)]
+        failed = False
         for fw in targets:
             # per-destination: byte-faithful passthrough, or origin-annotated
-            fw.send(apply_origin(raw, event, fw.origin_mode), self._udp_sock)
+            if fw.send(apply_origin(raw, event, fw.origin_mode), self._udp_sock) is False:
+                failed = True
+        if failed and require_success:
+            raise OSError("Event forwarding failed")
 
     # -- config reload + stats flush ------------------------------------------
 

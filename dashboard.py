@@ -16,6 +16,7 @@ Usage:
 import argparse
 import ipaddress
 import json
+import sqlite3
 import re
 import threading
 import time
@@ -295,7 +296,7 @@ def _close_request_connection(_exc=None):
 # siem.py injects the listener's on_message + storage so API-received logs
 # flow through the exact same pipeline (parse->store->rules->ioc->fields->
 # forward). If no hook is set (dashboard running standalone), the API
-# receiver falls back to a direct insert with no rule/ioc processing.
+# receiver publishes to the listener's durable receive journal.
 _INGEST_HOOK = None
 _INGEST_STORAGE = None
 _HTTP_PIPELINE_LOCK = threading.Lock()
@@ -309,40 +310,14 @@ def set_ingest_hook(on_message, storage):
 
 
 def _ingest_raw(raw_line: str, source_ip: str):
-    """Push one raw syslog-format line through the pipeline."""
+    """Return after the input is durable in the shared local receive journal."""
     if _INGEST_HOOK is not None:
-        _INGEST_HOOK(raw_line, source_ip)
+        accepted = _INGEST_HOOK(raw_line, source_ip)
+        if accepted is False:
+            raise OSError('Receive buffer is full')
         return True
-    global _HTTP_PIPELINE
-    import listener as _listener
-    import normalize as _normalize
-    import json
-    cfg = _db_config()
-    identity = json.dumps(cfg, sort_keys=True)
-    # Keep live threshold state across HTTP calls, using a component-local
-    # connection and the same transactional raw/projection write as syslog.
-    with _HTTP_PIPELINE_LOCK:
-        if _HTTP_PIPELINE is None or _HTTP_PIPELINE[0] != identity:
-            if _HTTP_PIPELINE:
-                _HTTP_PIPELINE[2].stop_monitor()
-                _HTTP_PIPELINE[1].close()
-            store = _listener.Storage(db_config=cfg)
-            engine = _listener.RuleEngine(store)
-            engine.start_monitor()
-            _HTTP_PIPELINE = (identity, store, engine)
-        _, store, engine = _HTTP_PIPELINE
-        event = _listener.parse_syslog(raw_line, source_ip)
-        with engine._lock:
-            engine._reload_config()
-            from windows_events import resolve_host_time
-            resolve_host_time(event, engine.config)
-        with store.lock:
-            patterns = _normalize.load_patterns_from_conn(store.conn)
-        fields = _normalize.extract_fields(event.get("message"), patterns, json_obj=event.get("_json"))
-        fields.update(event.get("_normalized", {}))
-        log_id = store.insert_log(event, fields=fields)
-        engine.process(log_id, event, fields=fields)
-    return True
+    from durable_ingest import publish
+    return publish(_db_config(), raw_line, source_ip)
 
 
 def _json_to_syslog_line(obj: dict) -> str:
@@ -1006,6 +981,7 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
         except Exception:
             search_backend = "sqlite_like"
     pg = str(search_backend).startswith("postgres")
+    receipt_clock = args.get("clock") == "received"
     relation = "security_event_logs" if pg else "logs"
 
     q = args.get("q", "").strip()
@@ -1018,6 +994,24 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
     ids = args.get("ids", "").strip()
 
     clauses, params = [], []
+    peer = args.get("peer", "").strip()
+    entity_ip = args.get("entity_ip", "").strip()
+    if entity_ip:
+        try:
+            entity_ip = str(ipaddress.ip_address(entity_ip))
+        except ValueError:
+            raise ValueError("Choose a valid IP address") from None
+        entity_clause, entity_params = ai_soc._related_entities_predicate([entity_ip])
+        clauses.append(entity_clause)
+        params.extend(entity_params)
+    if peer:
+        try:
+            peer = str(ipaddress.ip_address(peer))
+            peer_column = "l.peer_ip"
+        except ValueError:
+            peer_column = "(SELECT original.peer_ip FROM logs original WHERE original.id=l.id)" if pg else "l.peer_ip"
+        clauses.append("LOWER(COALESCE(NULLIF(" + peer_column + ",''),l.source_ip)) = ?")
+        params.append(peer.casefold())
     if ids:
         id_list = [int(i) for i in ids.split(",") if i.strip().isdigit()][:500]
         if id_list:
@@ -1089,15 +1083,15 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
 
     for needle, negate in _concept_filter_terms(source_ip):
         sql, sp = _concept_clause("l.source_ip", "source", needle, negate, backend=search_backend,
-                                  bounds=(time_from, time_to))
+                                  bounds=(None, None) if receipt_clock else (time_from, time_to))
         clauses.append(sql); params.extend(sp)
     for needle, negate in _concept_filter_terms(hostname):
         sql, sp = _concept_clause("l.hostname", "host", needle, negate, backend=search_backend,
-                                  bounds=(time_from, time_to))
+                                  bounds=(None, None) if receipt_clock else (time_from, time_to))
         clauses.append(sql); params.extend(sp)
     for needle, negate in _concept_filter_terms(destination):
         sql, sp = _concept_clause("l.destination", "destination", needle, negate, backend=search_backend,
-                                  bounds=(time_from, time_to))
+                                  bounds=(None, None) if receipt_clock else (time_from, time_to))
         clauses.append(sql); params.extend(sp)
 
     if severity:
@@ -1120,10 +1114,10 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
             clauses.append(f"(CASE LOWER(l.severity) {cases} ELSE 99 END) {rank_op} ?"); params.append(target)
 
     if time_from:
-        clauses.append("l.event_time >= ?::timestamptz" if pg else "l.received_at >= ?")
+        clauses.append(("l.ingested_at >= ?::timestamptz" if receipt_clock else "l.event_time >= ?::timestamptz") if pg else "l.received_at >= ?")
         params.append(time_from)
     if time_to:
-        clauses.append("l.event_time <= ?::timestamptz" if pg else "l.received_at <= ?")
+        clauses.append(("l.ingested_at <= ?::timestamptz" if receipt_clock else "l.event_time <= ?::timestamptz") if pg else "l.received_at <= ?")
         params.append(time_to)
     if pg:
         for column in ("src_port", "dst_port"):
@@ -1141,7 +1135,7 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
             params.extend([lo, hi] if lo != hi else [lo])
 
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    SORTABLE = {"received_at": "event_time" if pg else "received_at", "source_ip": "source_ip",
+    SORTABLE = {"received_at": ("ingested_at" if receipt_clock else "event_time") if pg else "received_at", "source_ip": "source_ip",
                 "severity": "severity", "hostname": "hostname", "app_name": "app_name", "id": "id"}
     sort = (args.get("sort") or "").strip()
     direction = "ASC" if (args.get("dir") or "").lower() == "asc" else "DESC"
@@ -1152,7 +1146,7 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
     elif sort in SORTABLE:
         order = f"ORDER BY l.{SORTABLE[sort]} {direction}, l.id DESC"
     else:
-        order = "ORDER BY l.event_time DESC, l.id DESC" if pg else "ORDER BY l.id DESC"
+        order = ("ORDER BY l.ingested_at DESC, l.id DESC" if receipt_clock else "ORDER BY l.event_time DESC, l.id DESC") if pg else "ORDER BY l.id DESC"
     sql = f"SELECT {select_cols} FROM {relation} l {where} {order}"
     return sql, params
 
@@ -1163,6 +1157,15 @@ def _extraction_args(args):
     fields = [c.strip() for c in (args.get("fields") or "").split(",") if c.strip()][:8]
     filters = {}
     for k, v in args.items():
+        if k.startswith("fpre_") or k.startswith("fcontains_"):
+            prefix = "fpre_" if k.startswith("fpre_") else "fcontains_"
+            name = k[len(prefix):].strip()
+            if name and v:
+                filters[name] = {"needle": v.casefold(), "negate": False,
+                                 "mode": "prefix" if prefix == "fpre_" else "contains"}
+                if name not in fields:
+                    fields.append(name)
+            continue
         if k.startswith("feq_") or k.startswith("fne_"):
             # Literal chips preserve punctuation, whitespace and newlines.
             name = k[4:].strip()
@@ -1203,6 +1206,8 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
     else:
         search_backend = "sqlite_fts5" if dbmod.fts5_available(conn) else "sqlite_like"
     relation = "security_event_logs" if search_backend == "postgres_v2" else "logs"
+    if search_backend == "postgres_v2" and args.get("clock") == "received":
+        select_cols = re.sub(r"\b(?:l\.)?received_at\b", "l.ingested_at::text AS received_at", select_cols)
     try:
         id_event_times = None
         if search_backend == "postgres_v2" and args.get("ids"):
@@ -1252,7 +1257,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
                 return "", []
             parts, times = [], []
             for arg, op in (("from", ">="), ("to", "<=")):
-                if args.get(arg):
+                if args.get(arg) and args.get("clock") != "received":
                     parts.append(f"{alias}.event_time {op} ?::timestamptz")
                     times.append(args[arg])
             bound = (" AND " + " AND ".join(parts)) if parts else ""
@@ -1276,7 +1281,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
                 needle, negate = spec.get("needle", ""), spec.get("negate", False)
             else:
                 needle, negate = spec, False
-            spec2 = (spec if isinstance(spec, dict) and spec.get("mode") == "exact"
+            spec2 = (spec if isinstance(spec, dict) and spec.get("mode") in {"exact", "prefix", "contains"}
                      else _parse_field_filter(name, needle, "query"))
             if pg and spec2["mode"] == "exact":
                 value = spec2["needle"]
@@ -1366,7 +1371,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
         where_clauses.extend(extra_where)
         combined_where = " AND ".join(where_clauses)
 
-        cols = ", ".join("l." + c.strip() for c in select_cols.split(","))
+        cols = ", ".join(c.strip() if c.strip().startswith("l.") else "l." + c.strip() for c in select_cols.split(","))
         sql = f"SELECT {cols} FROM {relation} l " + " ".join(joins)
         params = list(join_params)
         if combined_where:
@@ -1411,7 +1416,8 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
                     fetch_params.extend(id_event_times)
                 for arg, op in (("from", ">="), ("to", "<=")):
                     if args.get(arg):
-                        fetch_sql += f" AND l.event_time {op} ?::timestamptz"
+                        clock_column = "ingested_at" if args.get("clock") == "received" else "event_time"
+                        fetch_sql += f" AND l.{clock_column} {op} ?::timestamptz"
                         fetch_params.append(args[arg])
             fetched = {r["id"]: dict(r) for r in conn.execute(fetch_sql, fetch_params).fetchall()}
             rows = [fetched[i] for i in page_ids if i in fetched]
@@ -1420,19 +1426,19 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
             SORTABLE = {"received_at", "source_ip", "severity", "hostname",
                         "app_name", "id"}
             if sort in SORTABLE:
-                sort_col = "event_time" if search_backend == "postgres_v2" and sort == "received_at" else sort
-                allowed = {"l." + c for c in SORTABLE} | {"l.event_time"}
+                sort_col = ("ingested_at" if args.get("clock") == "received" else "event_time") if search_backend == "postgres_v2" and sort == "received_at" else sort
+                allowed = {"l." + c for c in SORTABLE} | {"l.event_time", "l.ingested_at"}
                 safe_sort = identifier("l." + sort_col, allowed=allowed)
                 d = "ASC" if direction == "asc" else "DESC"
                 sql += " ORDER BY " + safe_sort + " " + d + ", l.id DESC LIMIT ?"
             else:
-                sql += (" ORDER BY l.event_time DESC, l.id DESC LIMIT ?" if pg
+                sql += ((" ORDER BY l.ingested_at DESC, l.id DESC LIMIT ?" if args.get("clock") == "received" else " ORDER BY l.event_time DESC, l.id DESC LIMIT ?") if pg
                         else " ORDER BY l.id DESC LIMIT ?")
             params.append(limit)
             sql += " OFFSET ?"
             params.append(offset)
             rows = None
-            if contains_probes and sort not in SORTABLE:
+            if contains_probes and sort not in SORTABLE and args.get("clock") != "received":
                 rows = _contains_recent_page(
                     conn, relation, cols, where_part, base_params,
                     plain_joins, plain_join_params, extra_where, extra_params,
@@ -1506,7 +1512,7 @@ def _contains_recent_page(conn, relation, cols, where_part, base_params,
 def _field_lookup_window(args, postgres):
     """Prune display/enrichment lookups too; preserve imported undated rows."""
     parts, params = [], []
-    if postgres:
+    if postgres and args.get("clock") != "received":
         for key, op in (("from", ">="), ("to", "<=")):
             if args.get(key):
                 parts.append(f"event_time {op} ?::timestamptz")
@@ -1623,7 +1629,8 @@ def api_logs_facets():
             dates, params = [], []
             for key, op in (("from", ">="), ("to", "<=")):
                 if args.get(key):
-                    dates.append(f"l.event_time {op} ?::timestamptz")
+                    clock_column = "ingested_at" if args.get("clock") == "received" else "event_time"
+                    dates.append(f"l.{clock_column} {op} ?::timestamptz")
                     params.append(args[key])
             bound = (" AND " + " AND ".join(dates)) if dates else ""
             field = args.get("field")
@@ -2003,6 +2010,8 @@ def api_ingest_status():
         since = (now - timedelta(minutes=5)).isoformat()
         recent = conn.execute("SELECT COUNT(*) AS n FROM logs WHERE received_at >= ?", (since,)).fetchone()["n"]
         listener = runtime_health.listener_snapshot_from_db(conn)
+        from web_blueprints.workflow import collection
+        processing = collection(conn, _db_config(), listener, _db_config().get("ingest") or {})
     finally:
         conn.close()
     age = None
@@ -2016,7 +2025,18 @@ def api_ingest_status():
             age = None
     listener_state = str(listener.get("listener") or "UNKNOWN").upper()
     listener_up = listener_state in ("READY", "DEGRADED", "STARTING")
-    if not last:
+    from ingest_journal import status_from_disk
+    try:
+        journal = status_from_disk(_db_config())
+    except (OSError, ValueError, sqlite3.Error):
+        journal = None
+    if journal and journal["queued"] and (not last or not listener_up or journal["oldest_seconds"] > 5):
+        state = "buffering"
+    elif any(s["state"] in {"retrying", "blocked", "delayed"} for s in processing["stages"].values()):
+        state = "processing_delayed"
+    elif listener_up and last and any(s["state"] == "unknown" for s in processing["stages"].values()):
+        state = "processing_unknown"
+    elif not last:
         state = "no_data"
     elif age is not None and age <= 300:
         state = "receiving"
@@ -2026,6 +2046,8 @@ def api_ingest_status():
         state = "quiet"
     return jsonify({"state": state, "last_event_at": last, "last_event_age_seconds": age,
                     "events_last_5m": recent, "listener": listener_state,
+                    "receive_buffer": journal,
+                    "processing": {"stages": processing["stages"], "partial": processing["partial"]},
                     "listen_ports": _listen_ports_configured()})
 
 
@@ -2144,10 +2166,15 @@ def api_investigate_ip():
     entity_ip = str(body.get("ip") or "").strip()
     stage = str(body.get("stage") or "medium").strip().lower()
     hops = body.get("hops", 1)
+    entity_type = str(body.get("entity_type") or "ip").strip().lower()
 
     conn = get_conn()
     try:
-        result = ai_soc.gather_ip_investigation(conn, entity_ip, stage=stage, max_depth=hops)
+        if entity_type == "ip":
+            result = ai_soc.gather_ip_investigation(conn, entity_ip, stage=stage, max_depth=hops,
+                anchor=body.get("anchor"), time_from=body.get("from"), time_to=body.get("to"))
+        else:
+            result = ai_soc.gather_named_investigation(conn, entity_ip, entity_type, body.get("from"), body.get("to"))
     except ValueError as exc:
         conn.close()
         return jsonify({"error": str(exc)}), 400
@@ -3550,6 +3577,10 @@ def _capacity_view(conn):
                                              "ingest_workers_alive", "ingest_restarts", "queue_depth",
                                              "queue_capacity", "dropped_events", "dropped_udp", "dropped_tcp",
                                              "processed_events", "failed_events", "heartbeat_at")}
+    running.update({key: listener.get(key) for key in
+                    ("journal", "event_work", "detection_workers", "detection_workers_alive", "effective_settings", "generation", "rates")})
+    from web_blueprints.workflow import collection
+    observed = collection(conn, cfg, listener, saved)
     try:
         jobs = leases.lease_status(conn)
     except Exception:  # noqa: BLE001 - table not created yet
@@ -3558,6 +3589,7 @@ def _capacity_view(conn):
     return {"scan": scan, "recommendation": rec, "saved": saved, "configured": configured,
             "running": running, "measured": _CAPACITY_MEASURED, "threat_indicators": iocs,
             "jobs": jobs, "this_process": lease_keeper().owner,
+            "collection": observed,
             "config_writable": os.access(path if os.path.exists(path) else os.path.dirname(path), os.W_OK)}
 
 
@@ -3618,6 +3650,10 @@ def api_ingest_settings_set():
         # Keep settings this form does not show (for example udp_buffer_kb).
         kept, _ = capacity.validate(cfg.get("ingest") or {})
         clean = {**(kept or {}), **clean}
+        resolved = capacity.ingest_settings({**cfg, "ingest": clean})
+        count = resolved["processes"] if resolved["processes"] > 1 else resolved["threads"]
+        if any(index >= count for index in clean.get("source_assignments", {}).values()):
+            return jsonify(error=f"Source assignments must use receive workers 1 through {count}"), 400
         cfg["ingest"] = clean
         with open(path, "w") as f:
             _json.dump(cfg, f, indent=2)
@@ -3685,8 +3721,9 @@ def api_ingest():
                     _ingest_raw(line, src)
                     count += 1
     except Exception as exc:
-        return jsonify({"error": f"ingest failed: {type(exc).__name__}"}), 500
-    return jsonify({"ok": True, "ingested": count})
+        return jsonify({"error": f"ingest failed: {type(exc).__name__}", "accepted": count,
+                        "queued": count, "ingested": 0}), 503
+    return jsonify({"ok": True, "accepted": count, "queued": count, "ingested": 0}), 202
 
 
 
@@ -3721,6 +3758,7 @@ def _register_split_blueprints():
     from web_blueprints import tickets as ticket_routes
     from web_blueprints import ioc_feeds as feed_routes
     from web_blueprints import detection as detection_routes
+    from web_blueprints import workflow as workflow_routes
     import dashboard_connector
 
     services = SimpleNamespace(
@@ -3731,7 +3769,7 @@ def _register_split_blueprints():
         llm_from_config=_llm_from_config, secretbox_master=_secretbox_master,
     )
     for module in (ai_routes, db_health_routes, user_routes, report_routes,
-                   ticket_routes, feed_routes, detection_routes):
+                   ticket_routes, feed_routes, detection_routes, workflow_routes):
         module.configure(services)
         app.register_blueprint(module.bp)
 

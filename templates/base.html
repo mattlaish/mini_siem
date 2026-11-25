@@ -7,6 +7,7 @@
 <title>{% block title %}mini-SIEM{% endblock %}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 <script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ url_for('static', filename='workflow.js') }}"></script>
 <script src="{{ url_for('static', filename='csrf.js') }}"></script>
 {% block head %}{% endblock %}
 </head>
@@ -26,6 +27,7 @@
     ('/execution-windows', 'Approved Hours',  '◷'),
   ]),
   ('Admin', [
+    ('/sources',           'Log sources',               '⇥'),
     ('/health',            'System Health',             '♥'),
     ('/audit',             'Activity History',              '✓'),
     ('/setup',             'Settings',              '⚙'),
@@ -58,7 +60,7 @@
     <header class="topbar">
       <button class="hamburger" id="hamburger" aria-label="Open navigation" aria-expanded="false" aria-controls="primaryNav">☰</button>
       <h1>{% block page_title %}mini-SIEM{% endblock %}</h1>
-      <a class="ingest-status" id="ingestStatus" href="/health" data-state="unknown"><span class="dot" aria-hidden="true"></span><span class="txt">Checking log collection…</span></a>
+      <a class="ingest-status" id="ingestStatus" href="/sources" data-state="unknown"><span class="dot" aria-hidden="true"></span><span class="txt">Checking log collection…</span></a>
       <div class="right">
         <button class="theme-btn" id="notifyToggle" type="button" hidden aria-pressed="false">🔔 Notify: off</button>
         <button class="theme-btn" id="themeToggle" type="button">☾ Dark</button>

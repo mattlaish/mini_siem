@@ -1,0 +1,175 @@
+# Receiving, storing and checking logs
+
+Incoming syslog, HTTP API events and cloud-poller events use a local receive
+journal. Receive workers save events to the configured SIEM database. Separate
+workers consume the database queue for rules, IOC matching and forwarding.
+
+## What an acknowledgement means
+
+The receive journal is a local SQLite WAL file with synchronous FULL commits.
+It contains waiting input, its receive time, sender identity and checksum.
+The SIEM's configured SQLite or PostgreSQL database continues to hold searchable
+evidence. Journal space is reused after acknowledged rows are removed.
+
+The HTTP log endpoint now returns HTTP 202 with `accepted`, `queued` and
+`ingested: 0`. Acceptance confirms local persistence. Search and alerts become
+available after the queued stages run. A failed request includes the accepted
+prefix count. A sender that retries that prefix can create new events.
+
+Syslog reception can continue buffering while the main database is unavailable.
+HTTP API authentication and poller scheduling still require the database. UDP
+delivery before journal acceptance depends on the sender, network and kernel
+receive buffer. A full local buffer refuses new input. TCP waits up to two
+seconds for space and closes the connection on refusal.
+
+## Source ownership and receipts
+
+Each sender address or cloud-connector name has one receive owner. The default
+assignment is deterministic. Settings can assign individual sources explicitly.
+Network relays sharing a sender address share that receive owner.
+
+Each source batch contains at most 64 events by default, with an 8 MiB payload
+bound. One database transaction
+writes raw logs, extracted fields, PostgreSQL projections, immutable receipt
+IDs and pending event work. The local journal removes those inputs after the
+transaction commits. Re-entry after a crash or a lost COMMIT response checks
+the original receipt ID and checksum, so that journal entry is stored once.
+Each newly received submission gets a new receipt ID. This does not deduplicate
+independent retransmissions or repeated API/poller deliveries.
+
+Receipt rows remain in the main database. They prevent replay after hot evidence
+has moved into an archive. Failed source batches remain in the journal and retry
+with bounded backoff, while other sources can continue. Checksum conflicts also
+retain their input for inspection. The code never discards a failed batch.
+
+## Detection, IOC and forwarding
+
+Rule work is assigned by the existing repeated-activity key, which uses the
+address in the event message and falls back to the event source. Events from
+different devices about the same attacker therefore reach the same counter.
+PostgreSQL session locks maintain one rule-counter owner for each bucket across
+receive pools sharing a database. Another worker can take over after that
+connection ends. Live partial windows remain memory-only and reset on restart.
+Threshold windows use receive time, so draining an old backlog does not combine
+hours of activity into a false burst.
+Telemetry freshness also uses original receive time; processing an old event
+does not make a silent source appear newly active.
+
+Rule and IOC database effects commit with their own stage completion marker.
+Failures retry the stage. Other stages continue independently. The forwarding
+stage retries failed sends. Remote delivery can repeat after a partial fan-out
+or a lost completion response, since ordinary syslog provides no transaction
+shared with this database. Completed event-work rows are deleted after all
+three stages finish. The original logs and ingest receipts remain.
+
+Archive MOVE retains the hot evidence while event work is pending. A source
+failure, a detection retry or a forwarding outage can therefore increase
+waiting work and hot storage. System Health shows both backlogs separately.
+
+## Settings and startup
+
+Settings → Receive device logs → Processing received logs controls receive
+processes, threads, detection workers, buffer size and source assignments.
+Worker numbers in the screen start at 1. Restart the log collection service
+after saving. In one-process mode the stages use separate threads and database
+connections. Multi-process mode uses separate spawned child processes.
+
+Advanced `db-config.json` example for PostgreSQL follows. Assignment indexes in
+the file start at zero.
+
+```json
+"ingest": {
+  "processes": 2,
+  "threads": 2,
+  "detection_workers": 2,
+  "batch_size": 64,
+  "spool_max_bytes": 4294967296,
+  "source_assignments": {
+    "192.0.2.10": 0,
+    "sophos-central": 1
+  }
+}
+```
+
+The byte limit counts waiting UTF-8 payloads. Allow additional disk space for
+indexes, WAL, free pages and filesystem overhead. `queue_size` remains available
+for older in-memory helper callers. The durable listener uses the byte limit.
+
+Installed services share `/var/lib/mini-siem/ingest-spool` through
+`MINISIEM_INGEST_SPOOL`. The installer prepares a setgid directory for the
+listener and dashboard service accounts. Manual SQLite startup defaults to a
+sibling directory such as `siem.ingest`. Manual PostgreSQL startup defaults to
+`ingest-spool` beside database config. An explicit `ingest.spool_directory` can
+choose a local directory. The environment setting takes precedence. Listener,
+dashboard and pollers on one host must point to the same journal.
+
+Keep the journal on local disk and preserve its full directory across upgrades.
+Stop services before moving it or changing its path. Kernel-held generation
+locks prevent a successor pool from processing while old consumers remain.
+Shutdown finishes active transactions and leaves queued input for restart.
+The combined `siem.py` entry point uses the same pipeline. A standalone
+Dashboard publishes API and poller input for the listener to consume.
+
+## Upgrading and recovery
+
+Migration 45 creates `ingest_receipts` and `event_work` on both backends.
+Use the existing owner upgrade workflow for PostgreSQL, refresh split-role
+grants, and re-run service installation before restarting the new source.
+Only the listener identity can append receipts and mutate event work.
+Dashboard and maintenance identities can read those tables. SQLite setup
+creates the tables through its normal initializer.
+
+Back up both the main database and the local receive journal. For a consistent
+recovery point, stop receive producers and the listener, then use SQLite's
+backup API for `receive.sqlite3` and the normal SIEM database backup procedure.
+Copying only an open SQLite main file omits its WAL. Restore matching database
+and journal backups. Preserve existing receipt IDs and retained input when
+investigating a retry or restoring interrupted work.
+
+System Health → Processing capacity shows receive backlog, oldest waiting age,
+buffer bytes, sources awaiting retry, pending checks and worker liveness.
+The header shows when received events are waiting to be saved.
+
+## Following a source through collection
+
+Open **Log sources** for independent reception, saving, detection, IOC and
+forwarding-check progress. Source rows include last receipt, pending input,
+receive owner and retry information, with links to logs and appropriate checks.
+The source log link selects its original sender/connection name and received
+time for the recent 24-hour window. Changing an assignment saves configuration;
+restart collection and confirm the displayed running owner before relying on it.
+
+Settings and Health compare complete saved and running processing settings using
+the live listener generation. An absent/stale listener or a different/unreadable
+journal shows unconfirmed observations. The journal is opened read-only for these
+views, bound to the configured database and never repaired by a page refresh.
+Each view is cached for five seconds. Observations cover this host's shared
+journal, at most 500 source groups and 50 failed work rows (each row can have
+several failed stages). Partial results are identified and cannot prove global
+completion. Source history starts with this metadata; old already-drained
+sources appear when they submit again.
+
+Rates use sampled accepted/stored and completed-stage counters. Two samples are
+needed; a new generation/reset must establish a new baseline. Delay is from the
+latest completed events, not a percentile or a forecast for waiting work. A
+completed forwarding check may have no configured destination, and never implies
+a remote syslog acknowledgement. CPU-only capacity estimates stay separate.
+
+Cloud connection confirmation waits up to two minutes for a newly received event
+to be saved and all its source's checks to complete. A quiet provider can yield
+no events. Pending older work can delay confirmation. Same-named connections
+share a source/owner, so use distinct names to qualify each separately.
+
+This workflow follow-up automatically adds local journal progress/runtime
+metadata and a telemetry column at startup; no main-database migration beyond
+45. Deploy all matching files and restart both services, then reload the browser.
+Keep database configuration, credentials, journal and retained evidence intact.
+
+Production sustained throughput, power-loss recovery and Linux systemd drain
+under load still require qualification on the intended hardware.
+
+Local validation on 2026-11-24 covered PostgreSQL 16 migration/permissions,
+exclusive rule ownership and takeover, killed receive workers, ambiguous COMMIT
+responses, stage rollback/isolation, byte limits, API acceptance and real UDP/TCP
+input through `listener.py` and `siem.py --no-dashboard`. These checks do not
+establish a production EPS rating.

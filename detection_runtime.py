@@ -30,14 +30,19 @@ class TelemetryMonitor:
         self._stop.set()
         self._thread.join(timeout=2)
 
-    def observe(self, fields):
+    def observe(self, fields, received_at=None):
         source = SOURCES.get(fields.get("event.id"))
         host = fields.get("host.name", "").strip().casefold()
         if not source or not host:
             return
+        received = timestamp(received_at) or datetime.now(timezone.utc)
+        received = received.astimezone(timezone.utc).isoformat()
         with self._lock:
-            self._pending[host + "|" + source] = {
-                "last_received_at": datetime.now(timezone.utc).isoformat(),
+            key = host + "|" + source
+            if self._pending.get(key, {}).get("last_received_at", "") > received:
+                return
+            self._pending[key] = {
+                "last_received_at": received,
                 "last_event_time": fields.get("event.time"),
             }
             if len(self._pending) > 1000:

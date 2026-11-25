@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Log sources — mini-SIEM{% endblock %}
+{% block page_title %}Log sources{% endblock %}
+{% block content %}
+<div class="wrap source-page">
+  <div class="panel"><h2>Collection progress</h2><p>Follow received logs through saving and checks. A ready stage means it can work; it does not promise that every upstream device has sent an event.</p>
+    <button id="sourcesRefresh">Refresh now</button> <a href="/setup#sec-pollers">Connect a source</a> · <a href="/health">System Health</a>
+    <p id="sourcesUpdated" role="status"></p><div id="sourceStages"></div><div id="sourceRates"></div><div id="sourceSettings"></div>
+  </div>
+  <div class="panel"><h2>Sources</h2><label>Find a source <input id="sourceFilter" placeholder="Address or connection name"></label>
+    <p>Receive ownership uses the sender address or cloud connection name. Devices behind the same relay share its owner.</p>
+    <div id="sourceRows" class="table-scroll"></div>
+    {% if is_admin %}<button id="saveSourceOwners">Save source assignments</button><span id="sourceOwnerStatus" role="status"></span>{% endif %}
+  </div>
+  <div class="panel"><h2>Waiting work and recovery</h2><p>Retries happen automatically. Failed work is retained. Use the linked checks to correct the cause.</p><div id="sourceFailures"></div><div id="sourceWorkers"></div></div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='sources.js') }}"></script>{% endblock %}

@@ -172,6 +172,8 @@ def test_near_miss_endpoint(app_db, monkeypatch):
     dashboard, cfg = app_db
     for i in range(4):
         dashboard._ingest_raw(f"<38>Oct 19 09:0{i}:00 bastion {_ssh('203.0.113.50')}", "10.0.0.5")
+    from session_helpers import flush_received
+    flush_received(cfg)
     c = client(dashboard, role="viewer")                                         # read-only: any signed-in user
     d = c.get("/api/detection/near-misses?minutes=60").get_json()
     ssh = next(r for r in d["rules"] if r["id"] == "ssh_bruteforce")

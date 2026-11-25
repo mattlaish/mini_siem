@@ -325,7 +325,7 @@ def make_guard(app):
             return redirect(url_for("change_password"))
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             read_only = {"detection_api.simulate", "api_playbooks_run", "api_investigate_ip", "api_profiles_preview"}
-            self_service = {"do_change_password", "users_api.api_users_password"}
+            self_service = {"do_change_password", "users_api.api_users_password", "workflow.change_view"}
             soc = {"api_alert_workflow_update", "api_alert_workflow_bulk", "ai_api.api_ai_triage", "ai_api.api_ai_chat",
                    "reports_api.run", "api_iocs_create", "api_iocs_import", "api_iocs_update",
                    "api_norm_columns_set", "ioc_feeds_api.fetch_feed"}

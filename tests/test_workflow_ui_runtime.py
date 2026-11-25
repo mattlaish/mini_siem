@@ -87,7 +87,7 @@ const controls=[{disabled:false},{disabled:false}],handlers={};
 const form={status:{value:'acknowledged'},assignee:{value:'draft-owner'},note:{value:'draft-note'},addEventListener(k,fn){handlers[k]=fn;},querySelectorAll(){return controls;}};
 const elements={aqForm:form,aqClose:{},aqDrawer:{hidden:true,innerHTML:''},aqWrap:{classList:{add(){},remove(){}}}};
 let allow=false,rejectSave=null;
-const s={openId:null,drawerDirty:false,saving:false,canTriage:true,PINNED:[],NEXT:{new:['acknowledged']},
+const s={openId:null,drawerDirty:false,saving:false,canTriage:true,rows:[{id:1},{id:2}],PINNED:[],NEXT:{new:['acknowledged']},
  $:id=>elements[id],syncUrl(){},esc:v=>String(v??''),status:a=>a.workflow_status||'new',occurrences:()=>1,
  MS:{confirmDiscard:dirty=>!dirty||allow,label:x=>x,alertSeverity:x=>x,timeHTML:()=>'',fmtTime:()=>'',toast(){}},load:async()=>{},
  api:async url=>url.endsWith('/workflow')?{alert:{id:1,severity:'warning',rule_name:'test',workflow_status:'new'},events:[]}:{alert:{id:1},events:[]},

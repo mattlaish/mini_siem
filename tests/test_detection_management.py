@@ -236,6 +236,9 @@ def test_host_timezone_enters_index_and_typed_projection(store):
     indexer._patterns = []
     indexer._detection_config = config()
     e = event(EventTime="2026-10-15 22:56:35")
+    # Keep the fixture's receipt clock near the device clock; stale device
+    # times intentionally route by receipt time in the typed projection.
+    e["received_at"] = "2026-10-15T14:56:45+00:00"
     f = indexer.extract(e)
     assert f["event.time"] == "2026-10-15T14:56:35+00:00"
     projection = event_storage_v2.normalized_projection(e, f)
@@ -294,7 +297,9 @@ def test_simulation_has_no_side_effects_and_dead_routes_are_removed(client):
 
 def test_standalone_dashboard_http_ingest_and_evidence(client):
     import dashboard
+    from session_helpers import flush_received
     assert dashboard._ingest_raw(event()["raw"], "10.0.0.1")
+    flush_received(dashboard.DB_CONFIG)
     alerts = client.get("/api/detection/alerts").get_json()
     assert alerts[0]["detection_evidence"]["fields"]["process.name"] == "cmd.exe"
     result = client.get(f"/api/detection/alerts/{alerts[0]['id']}/evidence").get_json()
@@ -310,7 +315,9 @@ def test_api_key_only_ingestion_preserves_windows_json_and_runs_rules(client):
     assert anonymous.post("/api/ingest", json=event()["_json"]).status_code == 401
     assert anonymous.post("/api/ingest", json=event()["_json"], headers={"X-API-Key": "invalid"}).status_code == 401
     result = anonymous.post("/api/ingest", json=event()["_json"], headers={"X-API-Key": key})
-    assert result.status_code == 200 and result.get_json()["ingested"] == 1
+    assert result.status_code == 202 and result.get_json()["accepted"] == 1
+    from session_helpers import flush_received
+    flush_received(dashboard.DB_CONFIG)
     alerts = client.get("/api/detection/alerts").get_json()
     assert alerts[0]["rule_name"] == "web_server_shell"
     assert anonymous.get("/api/detection/config").status_code == 401

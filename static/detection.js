@@ -1,10 +1,10 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id), root=$('detectionApp'), editable=root.dataset.edit==='yes';
-  let config, editingRule, editingObject, dirty=false, editorDirty=false;
+  let config, savedConfig, editingRule, editingObject, dirty=false, editorDirty=false;
   MS.guardDraft(()=>dirty||editorDirty);
   ['ruleForm','objectForm'].forEach(id=>{
-    if($(id))['input','change'].forEach(event=>$(id).addEventListener(event,()=>{editorDirty=true;}));
+    if($(id))['input','change'].forEach(event=>$(id).addEventListener(event,()=>{editorDirty=true;changeSummary();}));
   });
   const csv=s=>s.split(',').map(v=>v.trim()).filter(Boolean);
   const DAYS=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
@@ -73,7 +73,15 @@
     return d;
   }
   function button(label,action,parent,write=false){const b=text('button',label);b.type='button';b.disabled=write&&!editable;b.onclick=action;parent.append(b);return b;}
-  function draft(){dirty=true;status(`Unsaved changes. Choose Save changes to apply them.`);render();}
+  function changeSummary(){
+    const el=$('detectChanges');if(!el||!config)return;
+    const names=[];for(const section of ['rules','hosts','schedules','exceptions']){
+      const old=new Map((savedConfig?.[section]||[]).map(x=>[x.id||x.hostname,JSON.stringify(x)]));
+      for(const row of config[section]||[]){const key=row.id||row.hostname;if(old.get(key)!==JSON.stringify(row))names.push(row.name||key);old.delete(key);}for(const key of old.keys())names.push('Removed '+key);
+    }
+    el.textContent=(editorDirty?'Open editor has unapplied changes. Apply to draft before testing or saving. ':'')+(names.length?'Unsaved: '+names.join(', '):'Saved version is shown.');
+  }
+  function draft(){dirty=true;status(`Unsaved changes. Choose Save changes to apply them.`);changeSummary();render();}
   function input(parent,key,label,value,type='text',options=null){
     const wrap=text('label',label),el=document.createElement(options?'select':'input');el.name=key;
     if(options)options.forEach(v=>{const o=text('option',typeof v==='object'?v.label:MS.label(v));o.value=typeof v==='object'?v.value:v;el.append(o);});else el.type=type;
@@ -157,7 +165,7 @@
     try{const d=await api('/api/detection/fields');extractedFields=new Set(d.fields.map(f=>f.name));fillLists(d.fields);}catch{/* the built-in list still works */}
   }
   async function load(){
-    config=await api('/api/detection/config');dirty=false;const warning=config.load_warning;delete config.load_warning;render();
+    config=await api('/api/detection/config');dirty=false;const warning=config.load_warning;delete config.load_warning;savedConfig=JSON.parse(JSON.stringify(config));render();changeSummary();
     if(warning)status(warning,true);else status(`Settings saved${config.updated_by?' · '+config.updated_by+' · '+config.updated_at:''}`);
   }
   async function unprofiled(){
@@ -172,20 +180,22 @@
     if(!Object.keys(d).length)$('telemetryRows').append(text('p','No log delivery checks yet. Enable monitoring for a host above, then check the log collection service in System Health.'));
     Object.entries(d).forEach(([key,v])=>$('telemetryRows').append(text('p',`${key.split('|').map(part=>MS.label(part)).join(' · ')}: ${MS.label(v.status)} · last receipt ${v.last_received_at?MS.fmtTime(v.last_received_at)+' ('+MS.fmtAgo(v.last_received_at)+')':'not yet received'} · checked ${MS.fmtTime(v.checked_at)}`)));
   }
-  if($('saveDetection'))$('saveDetection').onclick=async()=>{if(editorDirty){status('Choose Apply to draft in the open editor before saving.',true);return;}try{config=await api('/api/detection/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});dirty=false;render();status(`Changes saved. Detection updates within five seconds.`);}catch(e){status(e.message,true);}};
+  if($('saveDetection'))$('saveDetection').onclick=async()=>{if(editorDirty){status('Choose Apply to draft in the open editor before saving.',true);return;}$('saveDetection').disabled=true;try{config=await api('/api/detection/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});dirty=false;savedConfig=JSON.parse(JSON.stringify(config));render();changeSummary();status(`Changes saved. Detection updates within five seconds.`);}catch(e){status(e.message,true);}finally{$('saveDetection').disabled=!editable;}};
   if($('reloadDetection'))$('reloadDetection').onclick=()=>{if(!MS.confirmDiscard(dirty||editorDirty))return;editorDirty=false;load().catch(e=>status(e.message,true));};
   if($('newRule')){
     $('newRule').disabled=!editable;$('newRule').onclick=()=>{if(!MS.confirmDiscard(editorDirty))return;editorDirty=false;config.rules.push({id:'custom_'+Date.now(),name:'New detection rule',kind:'match',scope:'windows',enabled:true,severity:'warning',conditions:[{field:'process.name',op:'equals',value:'cmd.exe'}]});draft();editRule(config.rules.length-1,true);};
     $('addCondition').onclick=()=>{condition();editorDirty=true;};$('cancelRule').onclick=()=>{if(!MS.confirmDiscard(editorDirty))return;editorDirty=false;if(editingRule.isNew){config.rules.splice(editingRule.i,1);draft();}$('ruleEditor').hidden=true;};
     $('ruleForm').onsubmit=e=>{e.preventDefault();const r=config.rules[editingRule.i],f=e.target;r.name=value(f,'name');r.severity=value(f,'severity');['threshold','window_seconds'].forEach(k=>{if(k in r)r[k]=Number(value(f,k));});['children','parents','scoped_parents','excluded_children'].forEach(k=>{if(k in r)r[k]=csv(value(f,k));});if(r.kind==='web_shell')r.child_match=value(f,'child_match');if('required_role'in r)r.required_role=value(f,'required_role');if(r.kind==='match')r.scope=value(f,'scope');if(r.kind==='match')r.conditions=[...$('conditionRows').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(el=>[el.dataset.key,el.value])));$('ruleEditor').hidden=true;editorDirty=false;draft();};
     $('simulationEvent').value=JSON.stringify({EventID:4688,Channel:'Security',SourceName:'Microsoft-Windows-Security-Auditing',Hostname:'HMSWEB1',EventTime:'2026-10-15T22:56:35+08:00',NewProcessName:'C:\\Windows\\System32\\cmd.exe',ParentProcessName:'C:\\Tomcat\\tomcat7.exe',NewProcessId:'0x2bc',ProcessId:'0xe74',CommandLine:'cmd.exe /c whoami',SubjectUserName:'SYSTEM'},null,2);
-    $('simulateRule').onclick=async()=>{try{const d=await api('/api/detection/simulate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify((()=>{const t=$('simulationEvent').value;let parsed=null;try{parsed=JSON.parse(t);}catch{}return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?{event:parsed,config}:{raw:t,config};})())});const summary=$('simulationSummary');summary.replaceChildren();
+    $('simulateRule').onclick=async()=>{if(editorDirty){$('simulationSummary').textContent='Apply the open editor to the draft first. No test was sent; these edits have not been included.';return;}try{const d=await api('/api/detection/simulate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify((()=>{const t=$('simulationEvent').value;let parsed=null;try{parsed=JSON.parse(t);}catch{}return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?{event:parsed,config}:{raw:t,config};})())});const summary=$('simulationSummary');summary.replaceChildren();
+      summary.append(text('p',dirty?'Tested the current unsaved draft. Save changes to activate it.':'Tested the saved version.'));
       summary.append(text('strong',d.findings.length?`${d.findings.length} alert rule(s) matched`:'No alert rules matched this sample'));
       d.findings.forEach(finding=>summary.append(text('p',MS.label(finding.rule_id)+' · '+MS.alertSeverity(finding.severity))));
       if(d.time_status&&d.time_status!=='valid')summary.append(text('p','Time-based rules could not be checked. Include a time zone in the event or set the host time zone.'));
       summary.append(text('p','Preview only. No events or alerts were saved. Repeated-activity rules are not tested with a single sample.'));
       $('simulationResult').textContent=JSON.stringify(d,null,2);}catch(e){$('simulationSummary').textContent='The sample could not be tested. Check the event and rule settings below.';$('simulationResult').textContent=e.message;}};
   }
+  if($('testDraftTop'))$('testDraftTop').onclick=()=>{$('simulationEvent').scrollIntoView({block:'center'});$('simulateRule').click();};
   if($('newHost')){
     const add=(section,row)=>{if(!MS.confirmDiscard(editorDirty))return;editorDirty=false;config[section].push(row);draft();editObject(section,config[section].length-1,true);};
     ['newHost','newSchedule','newException'].forEach(id=>$(id).disabled=!editable);
@@ -220,5 +230,9 @@
   }
   if($('nearMissRefresh')){$('nearMissRefresh').onclick=()=>nearMisses().catch(e=>status(e.message,true));$('nearMissWindow').onchange=()=>nearMisses().catch(e=>status(e.message,true));}
   loadFields();
-  load().then(()=>{if($('telemetryRows'))return Promise.all([telemetry(),unprofiled()]);if($('nearMissRows'))return nearMisses();}).catch(e=>status(e.message,true));
+  load().then(async()=>{
+    const q=new URLSearchParams(location.search);
+    if(q.get('sample_alert')&&$('simulationEvent')){const ctx=await api('/api/alerts/'+encodeURIComponent(q.get('sample_alert'))+'/context');if(ctx.sample)$('simulationEvent').value=ctx.sample;else $('simulationSummary').textContent='Sample preview unavailable. Open the original evidence and paste a sample.';const i=config.rules.findIndex(r=>r.id===ctx.rule_id);if(i>=0)editRule(i);status('Alert #'+ctx.alert_id+' sample loaded. Testing does not save events or settings.');}
+    if($('telemetryRows'))return Promise.all([telemetry(),unprofiled()]);if($('nearMissRows'))return nearMisses();
+  }).catch(e=>status(e.message,true));
 })();

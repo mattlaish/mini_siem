@@ -290,12 +290,12 @@ def recommend(scan_result, process_mb=None, benchmark_eps=None, ioc_count=0):
       lock, so SQLite gets one process with a few threads.
     * CPU: keep one core for the web console/OS, and a quarter of the cores
       for PostgreSQL when it runs on this machine. Several ingest processes
-      also need the receiving process, which parses and routes every message.
+      also need capacity for the receive journal and independent detection.
     * Memory: keep OS headroom and room for the dashboard (and a quarter of
       memory for a local PostgreSQL); each ingest process needs its own
-      Python runtime plus its queue.
+      Python runtime and bounded batch, plus independent detection memory.
     The smaller of the CPU and memory limits wins, capped at 16 processes.
-    Every process keeps its own copy of the enabled threat indicators.
+    Detection workers keep the enabled threat indicators.
     """
     cpu = scan_result["cpu"]
     mem = scan_result["memory"]
@@ -320,7 +320,7 @@ def recommend(scan_result, process_mb=None, benchmark_eps=None, ioc_count=0):
                    + (f" (container quota {cpu['container_quota']:g})" if cpu.get("container_quota") else "")
                    + f"; {reserve_cpu} kept for the web console/OS"
                    + (" and the local PostgreSQL server" if local_pg else "")
-                   + (", 1 for the receiving process" if cpu_slots >= 3 else "")
+                   + (", 1 for reception and detection" if cpu_slots >= 3 else "")
                    + f" → up to {cpu_processes} ingest process(es).")
 
     def queue_for(count):
@@ -334,7 +334,7 @@ def recommend(scan_result, process_mb=None, benchmark_eps=None, ioc_count=0):
         mem_processes = cpu_processes
         warnings.append("Available memory could not be read; the memory limit was not applied.")
     else:
-        reserve_mb = OS_HEADROOM_MB + DASHBOARD_MB + (int((mem.get("total_mb") or available) * 0.25) if local_pg else 0)
+        reserve_mb = OS_HEADROOM_MB + DASHBOARD_MB + DEFAULT_PROCESS_MB + (int((mem.get("total_mb") or available) * 0.25) if local_pg else 0)
         queue_mb = queue_for(cpu_processes) * QUEUE_ITEM_KB / 1024
         budget = available - reserve_mb
         mem_processes = int(budget // (per_process_mb + queue_mb)) if budget > 0 else 0
@@ -357,15 +357,15 @@ def recommend(scan_result, process_mb=None, benchmark_eps=None, ioc_count=0):
     if processes == 1:
         threads = 4 if db.get("backend") == "postgres" else 2
         reasons.append(f"One process with {threads} worker threads: threads overlap database waits; "
-                       "detection itself runs one event at a time.")
+                       "detection uses its own persistent work queue.")
     else:
         threads = 1
         reasons.append(f"{processes} ingest processes, each handling its share of messages one at a time; "
-                       "messages are routed by the address repeated-activity rules count, so counts stay correct.")
+                       "each source has one receive owner; detection routes related events independently.")
 
     queue_size = queue_for(processes)
-    reasons.append(f"Queue: {queue_size} messages per process (about {queue_size * QUEUE_ITEM_KB // 1024} MB) "
-                   "absorbs bursts; UDP messages beyond it are dropped and counted, TCP senders are slowed.")
+    reasons.append("Incoming events are persisted in the local receive journal before storage. "
+                   "Its configured byte limit and disk space determine burst capacity; inspect oldest waiting age and refused events.")
 
     udp = scan_result.get("udp") or {}
     if udp.get("rmem_max_kb") is not None and udp["rmem_max_kb"] < UDP_BUFFER_KB:
@@ -417,6 +417,35 @@ def validate(values):
         if not low <= number <= high:
             return None, f"{key} must be between {low} and {high}"
         clean[key] = number
+    for key, low, high in (("detection_workers", 1, 32), ("batch_size", 1, 500),
+                           ("spool_max_bytes", 1024 * 1024, 1024**4)):
+        if key in values:
+            try:
+                number = int(values[key])
+            except (ValueError, TypeError):
+                return None, f"{key} must be a whole number"
+            if not low <= number <= high:
+                return None, f"{key} must be between {low} and {high}"
+            clean[key] = number
+    if "spool_directory" in values:
+        path = values["spool_directory"]
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            return None, "Receive buffer directory must be a nonempty path"
+        clean["spool_directory"] = path
+    if "source_assignments" in values:
+        assignments = values["source_assignments"]
+        if not isinstance(assignments, dict) or len(assignments) > 10000:
+            return None, "Source assignments must be an object with at most 10000 entries"
+        from ingest_journal import source_key
+        normalized = {}
+        for key, index in assignments.items():
+            if not isinstance(key, str) or not key.strip() or type(index) is not int or not 0 <= index < 32:
+                return None, "Source assignments must map source addresses or connector names to worker indexes 0–31"
+            canonical = source_key(key)
+            if canonical in normalized:
+                return None, "A source has more than one assignment"
+            normalized[canonical] = index
+        clean["source_assignments"] = normalized
     return clean, None
 
 

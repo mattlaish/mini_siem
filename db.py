@@ -71,6 +71,7 @@ RUNTIME_REQUIRED_TABLES = (
     "audit_log", "log_fields", "api_keys", "schema_migrations", "ai_usage_audit",
     "runtime_stats", "archive_segments", "archive_occurrence_catalog", "log_source_last_seen",
     "security_events", "assets", "identities",
+    "ingest_receipts", "event_work",
     "dashboard_reader_tokens", "dashboard_export_counters",
     "dashboard_export_records", "dashboard_export_snapshots",
     "dashboard_export_snapshot_records",
@@ -586,6 +587,8 @@ def _schema_statements(backend: str):
             renewed_at  DOUBLE PRECISION NOT NULL
         )""",
     ]
+    from event_work import schema_statements as event_work_schema
+    stmts.extend(event_work_schema())
     if backend == "postgres":
         from storage_stats import postgres_schema_statements as stats_schema
         stmts.extend(stats_schema())
@@ -849,6 +852,8 @@ def _migrations():
         # PostgreSQL owner setup also creates the source summary and trigger.
         "SELECT 1",
         # PostgreSQL owner setup installs the compact event and field indexes.
+        "SELECT 1",
+        # Owner setup installs durable ingest receipts and post-ingest work.
         "SELECT 1",
     ]
 

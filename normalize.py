@@ -125,15 +125,16 @@ class FieldIndexer:
     materializes them into log_fields. Patterns hot-reload every
     reload_interval seconds (same pattern as the IOC matcher)."""
 
-    def __init__(self, storage, reload_interval: int = 5):
+    def __init__(self, storage, reload_interval: int = 5, background=True):
         self.storage = storage
         self.reload_interval = reload_interval
         self._patterns = []
         import detection
         self._detection_config = detection.defaults()
         self._reload()
-        t = threading.Thread(target=self._loop, daemon=True)
-        t.start()
+        if background:
+            t = threading.Thread(target=self._loop, daemon=True)
+            t.start()
 
     def _loop(self):
         while True:
@@ -197,7 +198,7 @@ class FieldIndexer:
             self.storage.conn.commit()
         return len(fields)
 
-    def _maybe_capture_unidentified(self, log_id, event, field_count):
+    def _maybe_capture_unidentified(self, log_id, event, field_count, commit=True):
         """Record the most recent poorly-mapped JSON event in app_config under
         'last_unidentified_log'. Only JSON events qualify (syslog parses fine
         via RFC rules). A JSON event is 'unidentified' when it matched no
@@ -234,7 +235,8 @@ class FieldIndexer:
                 "INSERT INTO app_config(key,value) VALUES('last_unidentified_log',?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (_json.dumps(payload, ensure_ascii=False),))
-            self.storage.conn.commit()
+            if commit:
+                self.storage.conn.commit()
 
 
 def reindex(conn, batch_size: int = 500, progress=None):

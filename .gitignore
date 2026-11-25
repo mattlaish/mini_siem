@@ -12,3 +12,5 @@ db-listener-credentials.json
 db-dashboard-credentials.json
 db-maintenance-credentials.json
 db-owner-credentials.json
+*.ingest/
+/ingest-spool/

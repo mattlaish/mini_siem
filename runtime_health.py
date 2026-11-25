@@ -110,6 +110,8 @@ def listener_snapshot_from_db(conn, stale_after_seconds=10):
         "last_event_at", "detail", "sources",
         "dropped_tcp", "queue_capacity", "ingest_mode", "ingest_workers",
         "ingest_workers_alive", "ingest_restarts",
+        "journal", "event_work", "detection_workers", "detection_workers_alive",
+        "effective_settings", "generation", "rates",
     ):
         if key in payload:
             out[key] = payload[key]

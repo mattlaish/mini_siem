@@ -96,7 +96,7 @@ def guess_type(value: str) -> str:
 class IOCMatcher:
     """Hot-reloaded IOC index + per-event matching."""
 
-    def __init__(self, storage, reload_interval: int = 5):
+    def __init__(self, storage, reload_interval: int = 5, background=True):
         self.storage = storage
         self.reload_interval = reload_interval
         self._lock = threading.Lock()
@@ -106,8 +106,9 @@ class IOCMatcher:
         self._hashes = {}
         self._count = 0
         self._reload()
-        t = threading.Thread(target=self._loop, daemon=True)
-        t.start()
+        if background:
+            t = threading.Thread(target=self._loop, daemon=True)
+            t.start()
 
     # -- reload ------------------------------------------------------------
 

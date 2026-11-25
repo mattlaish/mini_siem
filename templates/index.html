@@ -103,11 +103,14 @@
       <div id="topList" aria-live="polite" style="font-size:12.5px;"></div>
     </div>
     <div id="fieldChips" style="display:none;gap:6px;flex-wrap:wrap;align-items:center;margin-top:-4px;margin-bottom:8px;padding:4px;border-radius:6px;transition:background .1s,border-color .1s;border:1px dashed transparent;"></div>
+    <div class="toolbar"><label>Field <input id="conditionField" list="searchFieldChoices" placeholder="Choose a field"></label><datalist id="searchFieldChoices"></datalist>
+      <select id="conditionOp" aria-label="Matching method"><option value="exact">equals</option><option value="not">does not equal</option><option value="prefix">starts with</option><option value="contains">contains</option></select>
+      <input id="conditionValue" aria-label="Field value" placeholder="Value (literal text)"><button id="conditionAdd" type="button">Add filter</button>
+      <select id="savedSearch" aria-label="Saved search"><option value="">Choose saved search</option></select><button id="openSearch" type="button">Open view</button><button id="saveSearch" type="button">Save this view</button><button id="deleteSearch" type="button">Delete selected view</button><span id="savedSearchStatus" role="status"></span></div>
     <div id="xfilterBar" class="toolbar" style="display:none;"></div>
     <div class="toolbar">
       {% if postgres_search %}
-      <label class="muted" for="logScope">Search time</label>
-      <select id="logScope">
+      <select id="logScope" hidden aria-label="Fallback time scope">
         <option value="recent">Last 24 hours</option>
         <option value="all">All retained logs</option>
       </select>
@@ -115,6 +118,8 @@
       <input id="dstPortBox" aria-label="Destination port" placeholder="Destination port / range" size="18">
       {% endif %}
       <label class="muted" style="align-self:center;">From</label>
+      <select id="timePreset" aria-label="Time shortcut"><option value="custom">Fixed dates</option><option value="15">Last 15 minutes</option><option value="60">Last hour</option><option value="1440" {% if postgres_search %}selected{% endif %}>Last 24 hours</option><option value="10080">Last 7 days</option><option value="all" {% if not postgres_search %}selected{% endif %}>All retained logs</option></select>
+      <select id="timeClock" aria-label="Time basis"><option value="event">Event time (PostgreSQL) / received time (SQLite)</option><option value="received">Received by SIEM</option></select>
       <input type="datetime-local" id="fromBox" aria-label="From time" title="Only events at or after this time">
       <label class="muted" style="align-self:center;">To</label>
       <input type="datetime-local" id="toBox" aria-label="To time" title="Only events at or before this time">
@@ -577,7 +582,7 @@ function renderFieldChips() {
   bar.innerHTML = '<span class="muted" style="font-size:11px;align-self:center;">field filters:</span>' + opToggle
     + fieldChips.map((c, i) =>
         `<span style="display:inline-flex;align-items:center;gap:6px;background:var(--accent-soft);color:var(--accent);font-size:12px;font-family:var(--mono);padding:3px 8px;border-radius:6px;">`
-        + `${_esc(c.field)}${c.literal && c.negate ? ' ≠ ' : '='}${_esc(c.value)}`
+        + `${_esc(c.field)}${c.mode==='prefix'?' starts with ':c.mode==='contains'?' contains ':c.literal && c.negate ? ' ≠ ' : '='}${_esc(c.value)}`
         + `<span class="chip-del" data-i="${i}" style="cursor:pointer;font-weight:700;" title="Remove">×</span></span>`).join('');
   bar.querySelectorAll('.chip-del').forEach(el => el.addEventListener('click', () => {
     fieldChips.splice(parseInt(el.dataset.i), 1);
@@ -625,7 +630,7 @@ function addFieldChip(raw) {
 function setFieldChip(chip, refresh = true) {
   const {field, value, literal, negate} = chip;
   if (!fieldChips.some(c => c.field === field && c.value === value &&
-      c.literal === literal && c.negate === negate)) {
+      c.literal === literal && c.negate === negate && c.mode === chip.mode)) {
     // A search holds one condition per field, so a second chip for the same
     // field replaces the first instead of being shown but silently ignored.
     const prev = fieldChips.findIndex(c => c.field === field);
@@ -812,7 +817,11 @@ function currentFilterParams() {
     if (inp.value.trim()) params.set('f_' + inp.dataset.col, inp.value.trim());
   });
   // inline field=value chips (same f_<field> mechanism)
-  fieldChips.forEach(c => params.set((c.literal ? (c.negate ? 'fne_' : 'feq_') : 'f_') + c.field, c.value));
+  fieldChips.forEach(c => params.set((c.mode==='prefix'?'fpre_':c.mode==='contains'?'fcontains_':c.literal ? (c.negate ? 'fne_' : 'feq_') : 'f_') + c.field, c.value));
+  const context=new URLSearchParams(location.search);
+  if(context.has('peer'))params.set('peer',context.get('peer'));
+  if(context.has('entity_ip'))params.set('entity_ip',context.get('entity_ip'));
+  if(document.getElementById('timeClock')?.value==='received')params.set('clock','received');
   if (fieldChips.length > 1 && fieldChipOp === 'or') params.set('fc_op', 'or');
   // sort: extracted-field sort and base-column sort are mutually exclusive
   if (xSort) { params.set('sort', xSort); params.set('dir', xDir); }
@@ -828,7 +837,7 @@ function currentFilterParams() {
   const destinationPort = document.getElementById('dstPortBox')?.value.trim();
   const scope = document.getElementById('logScope');
   const anyFilter = q || ip || host || dest || sev || from || to || sourcePort || destinationPort || fieldChips.length;
-  if (urlIds && !anyFilter) params.set('ids', urlIds);  // drill-down until user filters
+  if (urlIds) params.set('ids', urlIds);  // explicit evidence mode until cleared
   if (scope && !from && !to && !params.has('ids')) params.set('scope', scope.value);
   if (sourcePort) params.set('src_port', sourcePort);
   if (destinationPort) params.set('dst_port', destinationPort);
@@ -876,20 +885,29 @@ function _syncUrl() {
   [['q','qBox'],['src','ipBox'],['host','hostBox'],['dest','destBox'],['sev','sevBox'],['from','fromBox'],['to','toBox']]
     .forEach(([k, id]) => { if (val(id)) u.set(k, val(id)); });
   const filters = currentFilterParams();
+  const existing=new URLSearchParams(location.search);
+  for(const k of ['peer','return','entity_ip'])if(existing.has(k))u.set(k,existing.get(k));
+  if(filters.get('clock')==='received')u.set('clock','received');
+  if(document.getElementById('timePreset')?.value!=='custom')u.set('time_preset',document.getElementById('timePreset').value);
   for (const k of ['src_port','dst_port']) if (filters.has(k)) u.set(k, filters.get(k));
   if (filters.get('scope') === 'all') u.set('scope', 'all');
   fieldChips.forEach(c => {
-    if (c.literal) u.set((c.negate ? 'fne_' : 'feq_') + c.field, c.value);
+    if(c.mode==='prefix'||c.mode==='contains')u.set((c.mode==='prefix'?'fpre_':'fcontains_')+c.field,c.value);
+    else if (c.literal) u.set((c.negate ? 'fne_' : 'feq_') + c.field, c.value);
     else u.append('f', c.field + '=' + c.value);
   });
   if (fieldChips.length > 1 && fieldChipOp === 'or') u.set('op', 'or');
   if (xSort) { u.set('sort', xSort); u.set('dir', xDir); } else if (baseSort) { u.set('sort', baseSort); u.set('dir', baseDir); }
-  if (urlIds && ![...u.keys()].length) u.set('ids', urlIds);
+  if (urlIds) u.set('ids', urlIds);
   const qs = u.toString();
   history.replaceState({}, '', window.location.pathname + (qs ? '?' + qs : ''));
 }
 function _restoreFromUrl() {
   const u = new URLSearchParams(window.location.search);
+  if(u.get('clock')==='received')document.getElementById('timeClock').value='received';
+  if(u.has('from')||u.has('to')||u.has('ids'))document.getElementById('timePreset').value='custom';
+  if(u.get('scope')==='all')document.getElementById('timePreset').value='all';
+  if(['15','60','1440','10080','all'].includes(u.get('time_preset')))document.getElementById('timePreset').value=u.get('time_preset');
   [['q','qBox'],['src','ipBox'],['host','hostBox'],['dest','destBox'],['sev','sevBox'],['from','fromBox'],['to','toBox']]
     .forEach(([k, id]) => { if (u.get(k)) document.getElementById(id).value = u.get(k); });
   for (const [key, id] of [['src_port','srcPortBox'],['dst_port','dstPortBox']]) {
@@ -906,6 +924,7 @@ function _restoreFromUrl() {
     if (key.startsWith('feq_') || key.startsWith('fne_')) {
       fieldChips.push({field: key.slice(4), value, literal: true, negate: key.startsWith('fne_')});
     }
+    if(key.startsWith('fpre_')||key.startsWith('fcontains_'))fieldChips.push({field:key.slice(key.startsWith('fpre_')?5:10),value,literal:true,mode:key.startsWith('fpre_')?'prefix':'contains'});
   }
   if (u.get('op') === 'or') fieldChipOp = 'or';
   const sort = u.get('sort');
@@ -916,6 +935,8 @@ document.getElementById('logsOlder').onclick=async()=>{const b=document.getEleme
 async function loadLogs(opts) {
   const background = !!(opts && opts.background === true);
   const append=!!(opts&&opts.append);
+  const preset=Number(document.getElementById('timePreset')?.value);
+  if(preset&&!append&&(!background||(!logsHeldReason()&&logRows.length<=200))){const w=MS.timeWindow(preset);document.getElementById('fromBox').value=MS.localInput(w.from);document.getElementById('toBox').value=MS.localInput(w.to);}
   if(background&&historyBusy)return;
   if(append&&historyBusy)return;
   const params=currentFilterParams();params.set('limit',200);params.set('page',1);
@@ -1051,7 +1072,7 @@ async function loadLogs(opts) {
 document.getElementById('refreshBtn').addEventListener('click', loadLogs);
 ['qBox','ipBox','hostBox','destBox','sevBox','fromBox','toBox'].forEach(id =>
   document.getElementById(id).addEventListener('change', loadLogs));
-['logScope','srcPortBox','dstPortBox'].forEach(id =>
+['srcPortBox','dstPortBox'].forEach(id =>
   document.getElementById(id)?.addEventListener('change', loadLogs));
 document.getElementById('topValuesBtn').addEventListener('click', () => {
   const panel = document.getElementById('topValues');
@@ -1069,6 +1090,9 @@ document.getElementById('fieldFilterBox').addEventListener('keydown', (e) => {
   }
 });
 document.getElementById('clearBtn').addEventListener('click', () => {
+  document.getElementById('timePreset').value=document.getElementById('logScope')?'1440':'all';
+  document.getElementById('timeClock').value='event';
+  document.getElementById('sourceFilterBanner')?.remove();
   ['qBox','ipBox','hostBox','destBox','fromBox','toBox','fieldFilterBox'].forEach(id => document.getElementById(id).value = '');
   document.getElementById('sevBox').value = '';
   for (const [id, value] of [['logScope','recent'],['srcPortBox',''],['dstPortBox','']]) {
@@ -1218,5 +1242,6 @@ setInterval(() => {
 }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && autoRefresh) refreshAll(true); });
 </script>
+<script src="{{ url_for('static', filename='log_workflow.js') }}"></script>
 
 {% endblock %}

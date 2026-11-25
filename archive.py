@@ -24,7 +24,7 @@ import time
 import zlib
 
 import db as dbmod
-from sql_helpers import delete_in, select_in
+from sql_helpers import delete_in, select_in, placeholders
 
 
 class ArchiveError(RuntimeError):
@@ -327,6 +327,12 @@ def _load_fields(conn, ids):
 def _remove_hot_copies_locked(storage, ids):
     if not ids:
         return 0
+    for pos in range(0, len(ids), 500):
+        chunk = ids[pos:pos + 500]
+        pending = storage.conn.execute(
+            "SELECT log_id FROM event_work WHERE log_id IN (" + placeholders(len(chunk)) + ") LIMIT 1", chunk).fetchone()
+        if pending:
+            raise ArchiveError("Events are still waiting for processing; hot evidence retained")
     total = 0
     for pos in range(0, len(ids), 500):
         chunk = ids[pos:pos + 500]
@@ -379,6 +385,7 @@ def _evict_verified_existing_copies(storage, cutoff_iso, limit):
                JOIN archive_occurrence_catalog ac ON ac.log_id=l.id
                JOIN archive_segments s ON s.segment_id=ac.segment_id AND s.state='SEALED'
                WHERE l.received_at < ?
+                 AND NOT EXISTS (SELECT 1 FROM event_work w WHERE w.log_id=l.id)
                ORDER BY l.received_at ASC,l.id ASC LIMIT ?""",
             (cutoff_iso, int(limit)),
         ).fetchall()

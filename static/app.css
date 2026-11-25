@@ -233,3 +233,10 @@ tbody tr:hover { background: var(--accent-soft); }
 .load-failed details code { display: block; margin-top: 4px; font-family: var(--mono); white-space: pre-wrap; word-break: break-word; }
 .load-state { font-size: 12.5px; }
 .stale { color: var(--warn) !important; font-weight: 600; }
+/* Operator collection flow and persistent, in-memory Settings drafts. */
+.stage-flow{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}.stage-step{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:130px;flex:1}
+.stage-flow .pill,.source-page .pill{display:inline-block;padding:3px 7px;border-radius:5px;font-size:12px;background:var(--canvas);color:var(--ink-soft)}.stage-flow .pill.ok,.source-page .pill.ok{background:var(--ok-soft);color:var(--ok)}.stage-flow .pill.warn,.source-page .pill.warn{background:var(--warn-soft);color:var(--warn)}
+.source-page input,.source-page select{padding:8px;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:var(--canvas);font:inherit;max-width:100%}.source-page td{vertical-align:top}.source-page td select{display:block;margin-top:6px}.source-page a,.workflow-return{color:var(--accent)}
+.aq-context-links{display:grid;gap:6px;margin:8px 0 12px}.aq-context-links a{display:block;padding:6px 8px;border:1px solid var(--line);border-radius:5px;background:var(--canvas);color:var(--accent);overflow-wrap:anywhere}
+.settings-draft-bar{position:fixed;bottom:12px;left:260px;right:20px;z-index:80;padding:12px;background:var(--panel);border:2px solid var(--warn);border-radius:8px;box-shadow:0 4px 16px #0003}.settings-draft-bar[hidden]{display:none}.workflow-return{display:block;margin:12px 20px}.ingest-status[data-state="processing_delayed"] .dot{background:var(--warn)}
+@media(max-width:760px){.settings-draft-bar{left:12px}.stage-step{min-width:110px}}

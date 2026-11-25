@@ -2,9 +2,12 @@
 
 ## Purpose
 
-Latest implementation: 2026-11-13 PostgreSQL search and evidence storage. See the dated
+Latest implementation: 2026-11-24 fourteen collection and operator workflow improvements. See the dated
 entry at the end and POSTGRES_SEARCH.md; older slice statuses are historical
 where explicitly superseded. Owner handles Git synchronization manually.
+
+Latest documentation: 2026-11-24 UI/workflow implementation and qualification
+recorded in UX_REVIEW.md and AI_HANDOFF.md after the owner's "7+7一起改" approval.
 
 This file is the persistent implementation ledger for AI-assisted development.
 It complements, but does not replace, Git history:
@@ -979,3 +982,134 @@ Status: READY FOR OWNER REVIEW.
   during the historical load. Production-scale measurements remain pending.
 - Focused regression: 99 PASS. Checked fresh setup, retryable owner migration,
   original evidence after archive MOVE, long/literal filters and role boundaries.
+
+## 2026-11-24 — Durable reception, source ownership and queued checks
+
+Status: READY FOR OWNER REVIEW. Active source:
+`C:\Users\mattlai\Projects\mini_siem`. Authorized by the owner's request to
+implement the four EH-SIEM ingest concepts. No Git operations or production changes.
+
+- Add a FULL-synchronous local SQLite WAL receive journal, immutable submission
+  IDs/checksums, byte-limited acceptance and per-source FIFO receive ownership.
+  Settings supports explicit source assignments, buffer limits and event workers.
+  Failed sources retain their input and retry while other sources continue.
+- Commit evidence, fields, typed projection, immutable ingest receipts and work
+  in one main-database transaction. A replay after COMMIT but before journal ACK
+  uses the receipt to avoid another insert. This does not deduplicate independent
+  submissions of the same log. Receipt rows remain after evidence archive MOVE.
+- Independently retry rule, IOC and forwarding stages. Rule/IOC effects commit
+  with their completion marker. Failed rules cannot suppress IOC or forwarding.
+  Route live counters by actor across input sources; PostgreSQL advisory ownership
+  prevents competing pools from fragmenting those counters. Preserve intentional
+  memory-only live windows. Forwarding remains at least once.
+- Supervise receive/event workers, restart dead children and prevent overlapping
+  generations with kernel locks. Both startup entrypoints use the new path,
+  including TCP refusal behavior and health reporting. HTTP ingestion returns
+  202 after local acceptance; a standalone dashboard needs its listener consumer.
+  Archive eviction retains evidence awaiting work completion. Threshold windows
+  and telemetry freshness use original receipt time during backlog processing.
+- Owner migration 45 and refreshed split-role grants are required for PostgreSQL.
+  Service installation prepares the group-shared local spool. Preserve that
+  directory on upgrade and back it up consistently with the main database.
+  API authentication/poller scheduling still depend on the main database even
+  though syslog can continue buffering during its outage. See INGEST.md.
+- Validation: 226 distinct focused tests PASS, one Windows symlink SKIP and one
+  legacy memory-queue crash test excluded. Includes PostgreSQL 16 owner upgrade,
+  runtime roles, counter-owner takeover, ambiguous commits, batch rollback,
+  actual worker kill/restart, and actual UDP/TCP through both startup scripts.
+  Re-ran artifact guards after covering lock/stop files inside spool directories.
+  AST parsed 182 maintained Python files; shared/inline JavaScript and installer
+  shell syntax passed; placeholder truth gate passed. The single secret-pattern
+  hit is an existing synthetic PEM test string. Historical return ZIP unchanged.
+- Updated README, AI handoff, installation/operation guidance and source inventory.
+  Isolated PostgreSQL test server stopped. No new return package, commit or push.
+  Linux service behavior, power-cut recovery and production burst/sustained
+  throughput remain unqualified. Next: qualify these on the intended host.
+
+## 2026-11-24 — Record UI visibility and daily workflow candidates
+
+Status: DOCUMENTATION ONLY; candidates awaiting prioritization/implementation
+authorization. Owner asked to record the seven visibility findings, then asked
+about smoother operator workflows.
+
+- UX_REVIEW.md records IV-1..IV-7: stage status, source overview, retry detail,
+  saved/running config, source assignment picker, real processing rates and
+  consistent Health colors/refresh. Suggested first group: IV-1/3/4/7.
+- Separately record OW-1..OW-7: investigation context, Save and next, visual
+  field search/reusable views, consistent incident time windows, rule edit/test/
+  save consistency, Settings drafts and onboarding through confirmed evidence.
+  Preserve existing related features; these are improvements, not a claim that
+  smart refresh, bulk actions, URL filters or draft tests are missing.
+- Updated AI handoff and source inventory. Verified documentation and inventory
+  against current files; no application code, tests, browser or production state
+  changed. No Git operations and no new delivery archive.
+
+## 2026-11-24 — Implement all fourteen collection/operator improvements
+
+Status: READY FOR OWNER REVIEW, with known historical search-test failures and
+the qualification limits below. Owner authorized "7+7一起改"; this supersedes the
+recording-only status above. Source: `C:\Users\mattlai\Projects\mini_siem`.
+
+- IV-1/2/3: independent collection stages, one Log sources overview, bounded
+  source/check retry detail and evidence/diagnostic links. Add read-only local
+  observations bound to the configured database, cached for five seconds.
+- IV-4/5: publish actual runtime generation/effective settings, compare every
+  processing setting with saved configuration, and select receive ownership
+  from observed sources with current worker/backlog details. Unconfirmed/stale
+  observations cannot report applied settings. Read-only config remains read-only.
+- IV-6/7: sample real receipt/storage/check counters and backlog changes; separate
+  latest completion delays and CPU-only estimates. Health Auto covers every
+  scheduled refresh, retains observations on failure and shows section freshness.
+- OW-1/2: carry alert entity, receipt-time incident window, evidence/sample and
+  return context into IP/host/account investigation and rule testing. Restore
+  filtered queue position. Save and next advances after confirmed save only.
+- OW-3/4: visual literal field/operator/value search, personal/shared named views,
+  shared-write admin checks, audited/CSRF-protected mutations and serialized JSON
+  updates. Pin incident periods for searches/investigations/exports; allow an
+  explicit event/received-time basis on PostgreSQL, preserving SQLite behavior.
+- OW-5/6: keep rule change summary/save/test controls visible, block unapplied
+  editor simulation, label tested draft state. Protect Settings drafts and clear
+  only fields from successful requests; failed saves retain data and field errors.
+  No credentials or Settings drafts are persisted in browser storage.
+- OW-7: continue enabled-cloud setup through new receipt, storage and completed
+  checks. No upstream data, failures and timeout remain distinct. This observer
+  does not poll providers or consume cursors. Same-named connectors explicitly
+  show combined progress; give them distinct names for separate qualification.
+
+Validation:
+
+- 23 selected modules, 331 collected checks: **318 PASS / 12 FAIL / 1 SKIP**.
+  One additional legacy in-memory ProcessIngest crash case deselected. New
+  operator backend (11), Node interaction (5), existing workflow interaction (4),
+  PostgreSQL integration (15), durable recovery (19), security, roles, detection
+  and alert checks passed. Reports are outside application source in
+  `C:\Users\mattlai\Documents\ChatGPT\dev project\work\mini-siem-ui-20261124\final-reports`.
+- Five failures are older repeated-field/concept-OR contracts in unchanged
+  test_log_search_logic.py. Seven are retired text-search helpers/SQL contracts
+  in unchanged test_text_search_backend.py. db.py matches the previous inventory.
+  No tests were deleted to hide failures; no exact full-suite before/after
+  baseline was run for this slice. Reconcile the supported search contract next.
+- Parsed 186 maintained Python files, checked 8 static JavaScript files and
+  16 rendered inline scripts across affected role/backend variants. Required-file
+  and placeholder truth checks passed. High-confidence secret review found only
+  the existing synthetic PEM fixture. Historical connector ZIP hash unchanged.
+- Authenticated disposable browser preview exercised source/evidence navigation,
+  literal search, host/account incident windows, return context, committed Save
+  and next and rule editor/test semantics. Native-confirm interaction stalled
+  later Settings QA; no complete browser Settings-save/restart result claimed.
+  Node checks cover selective save clearing, failed-save retention and Auto.
+
+Deployment/limits:
+
+- Deploy matching complete source/static/templates, restart listener and dashboard,
+  then reload browser assets. Keep config, credentials, database and journal.
+  Journal progress/runtime metadata initializes automatically; no main migration
+  beyond 45 or role-grant change in this follow-up. Inventory: 433 files.
+- Source observations local-host scoped, at most 500 groups/50 failed work rows.
+  Named investigations expose newest 200 matching events and mark capped results.
+  Archive context remains bounded; original IDs use archive-aware Log Search.
+  Forwarding checks never claim a remote destination acknowledgement.
+- Temporary preview/PostgreSQL services stopped. No production/provider state,
+  Git action, new ZIP, load benchmark, power-loss or Linux-service qualification.
+  Next: resolve historical search-test contracts and finish browser Settings,
+  service-permissions/outage and burst qualification on the intended host.

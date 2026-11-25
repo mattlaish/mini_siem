@@ -68,6 +68,8 @@ def inspect(config_path: Path, cred_path: Path, identity: str):
         result = dict(row)
         result["guard_triggers"] = int(trigger["c"] if isinstance(trigger, dict) else trigger[0])
         result["identity"] = identity
+        from event_work import verify_privileges
+        result["durable_ingest"] = verify_privileges(conn, identity)
         expected_delete = identity == "maintenance"
         expected_archive_write = identity == "maintenance"
         expected_event_insert = identity == "listener"

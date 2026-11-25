@@ -9,12 +9,14 @@
 {% endblock %}
 {% block content %}
 <div class="detect-wrap" id="detectionApp" data-mode="{{ mode }}" data-edit="{{ 'yes' if can_edit else 'no' }}"><datalist id="timeZoneList"></datalist>
-  <section class="detect-panel" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+  <section class="detect-panel" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:20;">
     <div style="flex:1;min-width:260px;">
       <strong id="detectStatus" role="status" aria-live="polite">Loading detection settings…</strong>
+      <div id="detectChanges" class="detect-muted" role="status"></div>
       <div class="detect-muted">Changes apply only after you choose Save changes. Detection updates within five seconds. Administrators can save; other signed-in users can view settings and test sample events.</div>
     </div>
     <button id="saveDetection" type="button" {% if not can_edit %}disabled{% endif %}>Save changes</button><button id="reloadDetection" type="button">Reload saved settings</button>
+    {% if mode == 'detection-rules' %}<button id="testDraftTop" type="button">Test current draft</button>{% endif %}
   </section>
   {% if mode == 'detection-rules' %}
   <section class="detect-panel"><h2>Detection rules</h2><p class="detect-muted">Turn rules on or off, adjust how many matching events cause an alert, or add your own conditions. <strong>Every condition must match.</strong> Choose Windows activity or All log sources. For a source-specific field, use <code>field.</code> followed by its name, for example <code>field.action</code>. Repeated matches from the same host and source can be grouped into one alert. The web-server rule is always Critical: it detects programs launched by a web server, apart from approved programs you explicitly exclude. Approved-hours exceptions never suppress this rule.</p><button id="newRule" type="button">Add detection rule</button><div class="detect-scroll"><table><thead><tr><th>Rule</th><th>Applies to</th><th>Severity</th><th>Enabled</th><th>Controls</th></tr></thead><tbody id="ruleRows"></tbody></table></div></section>

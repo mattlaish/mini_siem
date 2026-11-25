@@ -1,8 +1,82 @@
 # Operator experience and product language review
 
-Updated: 2026-10-18, Taiwan (UTC+8).
+Latest review: 2026-11-24, Taiwan (UTC+8). Earlier reviews below are historical.
 
-## Scope and current assessment
+## Implementation checkpoint — 2026-11-24
+
+All fourteen IV/OW items below are implemented after the owner's "7+7一起改"
+authorization. Active source is `C:\Users\mattlai\Projects\mini_siem`. The
+original observations remain as rationale; the outcomes now describe this slice.
+
+Verification: 318 passed, 12 failed, 1 skipped across 23 selected test modules;
+one legacy memory-queue crash test deselected. The 12 failures concern older
+search contracts in test_log_search_logic.py (5) and test_text_search_backend.py
+(7), not an all-green release result. The new operator backend/UI tests and all
+15 PostgreSQL integration tests passed. See AI_HANDOFF.md for exact boundaries.
+
+Disposable browser checks confirmed source-to-logs, literal filters, alert entity
+investigations, incident time/return context, Save and next and rule draft/test
+behavior. A native-confirm dialog interrupted further Settings interaction;
+Settings save/restart activation still needs a complete browser round trip.
+Node interaction checks cover field-specific save clearing, failed-save retention,
+Health Auto and rule-test input. Syntax gates cover 186 Python, 8 static JS and
+16 rendered inline scripts; placeholder and required-file gates passed.
+
+No production/provider or Git state changed; test services have been stopped.
+No new ZIP or performance rating. Main database remains at migration 45.
+Collection observations are local to the shared journal, capped at 500 source
+groups and 50 failed work rows and marked when partial. Rates are observed
+completions; forwarding completion does not prove receipt by a remote system.
+Same-named cloud connections show combined progress and cannot qualify separately.
+Named host/account investigations cap evidence at 200 events. Browser credentials
+are not persisted in draft storage.
+
+## Ingest visibility follow-ups — 2026-11-24
+
+Status: IMPLEMENTED FOR OWNER REVIEW. Initially recorded as candidates; the owner
+subsequently authorized all seven. Partial browser qualification is described above.
+
+| ID | Original gap | Implemented outcome |
+| --- | --- | --- |
+| IV-1 | Global collection status can show receiving while detection or forwarding is delayed. | Show independent reception, storage, detection, IOC and forwarding states, with the delayed step identified. Derive states from actual progress and freshness. |
+| IV-2 | Source settings, connection results, delivery checks and processing status are spread across pages. | One source overview with last receipt, backlog, receive owner and links to its logs/checks. |
+| IV-3 | Health shows retry/backlog totals without source or failed-stage detail. | Expand into affected sources/stages, redacted reason, next retry and an appropriate diagnostic action. Add backend observations as necessary. |
+| IV-4 | Pending-restart comparison covers receive process/thread counts only. | Compare the complete effective settings, including detection workers, buffer and assignments; distinguish saved, running and awaiting restart. Confirm activation from the running receiver. |
+| IV-5 | Source assignment requires manually entering source=worker lines. | Select observed senders/connectors and automatic or explicit ownership; show worker load and validate assignments. Preserve advanced configuration access. |
+| IV-6 | Capacity measurement is CPU-only and excludes durable journal and database IO. | Separate that estimate from observed reception/storage/processing rates, backlog trend and delay. Do not imply an end-to-end EPS rating. |
+| IV-7 | Health status colors and automatic-refresh behavior are inconsistent. | Recognize normal READY/RUNNING states, preserve unknown/stale meaning, make Auto govern every scheduled refresh, and show per-section freshness. |
+
+Implemented together through collection_status.py, the workflow blueprint, local
+journal progress metadata, runtime heartbeat settings/rate reports, Log sources
+and the shared header/Health/Settings observations. Backend states accompany the
+UI. Observed worker assignments remain unconfirmed until a matching live generation.
+
+## Daily operator workflow candidates — 2026-11-24
+
+Status: IMPLEMENTED FOR OWNER REVIEW. Existing smart refresh, bulk triage,
+keyboard shortcuts, URL filters, rule draft guards and connector draft tests
+remain the basis of the improved paths.
+
+| ID | Original task friction | Implemented outcome |
+| --- | --- | --- |
+| OW-1 | Alert detail links to related IDs, while investigation and rule testing require rebuilding context. | Open an investigation with the relevant entity, anchor/window, alert reference and evidence; return to the original filtered queue and position. Extend backend time/context support where needed. |
+| OW-2 | Saving a disposition reloads/reopens the same alert, including when it leaves the open queue. | Offer Save and next, a queue-position indicator, and an explicit finished state; only advance after confirmed save. Keep the draft on failure. |
+| OW-3 | General field search still asks users to type field=value and remember special operators; URL bookmarks already work. | Field/operator/value controls, suggestions and readable chips, plus named reusable views with clearly defined personal/shared permissions. Preserve literal values and existing search semantics. |
+| OW-4 | Search uses date inputs and investigation uses a retrospective window ending now. | Common time presets and clear absolute/relative windows; carry the same incident period across logs, investigations and evidence exports. Preserve pinned pagination and ID-based evidence access. |
+| OW-5 | Rule editing has Apply to draft followed by Save changes; simulation sends config even when editorDirty, so unapplied form edits are not the tested values. | Make draft/test/saved states explicit and keep test input identical to the visible edit. Block simulation until applied, or validate and include the editor values. Provide a persistent save/test bar and readable change summary. |
+| OW-6 | Rule/alert drafts have leave protection, but Settings does not register equivalent page-wide dirty guards. | Guard changed settings sections, preserve input on failed requests, show pending changes and Save/Discard consistently. Do not persist credentials in browser storage. |
+| OW-7 | Cloud setup already supports draft tests, saved tests and enabling, but successful polling is not confirmation of searchable/check-completed evidence. | Continue the same workflow through first accepted event, storage and checks, then open that source's logs. Distinguish no upstream events, buffering, failure and timeout; do not promise an event will exist. |
+
+OW-5 uses the explicit Apply-to-draft step: simulation blocks unapplied editor
+changes, then tests the applied draft and labels it as saved/unsaved. OW-6 offers
+the existing section save actions and a common leave/reload guard; successful
+requests clear only their saved fields. OW-7 observes local progress for two
+minutes without extra provider reads or cursor changes. Personal views are scoped
+to the signed-in username; only admins can change shared views. Time windows stay
+pinned for pagination and export; source/incident links choose receipt time.
+No measured click-count or usability-study claim is made.
+
+## Earlier product-language review (historical)
 
 Authoritative source: `C:\Users\mattlai\Projects\mini_siem`.
 This pass read/scanned all 376 safe text files present at the initial audit,

@@ -146,13 +146,16 @@
     <span class="status-line" id="portsStatus"></span>
 
     <h3 style="font-size:13px;margin:22px 0 6px;">Processing received logs</h3>
-    <p class="sub">How many processes and threads store and check incoming logs. <strong>Auto</strong> sizes this from the machine each time the log collection service starts; see <a href="/health">System Health → Processing capacity</a> for the scan and reasons. <strong>Restart the log collection service after saving.</strong></p>
+    <p class="sub">Incoming logs wait safely on local disk until saved. Receive workers store them, and detection workers check them separately. <strong>Auto</strong> sizes receive processing from this machine. <strong>Restart the log collection service after saving.</strong></p>
     <p class="sub" id="ingRec" aria-live="polite"></p>
     <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;">
       <div class="fld"><label for="ingProcesses">Ingest processes</label>
-        <select id="ingProcesses"><option value="auto">Auto — size from this machine</option>{% for n in range(1, 17) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select></div>
+        <select id="ingProcesses"><option value="auto">Auto — size from this machine</option>{% for n in range(1, 33) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select></div>
       <div class="fld"><label for="ingThreads">Worker threads <span class="hint">(one process only)</span></label><input type="number" id="ingThreads" class="mono" min="1" max="16"></div>
-      <div class="fld"><label for="ingQueue">Queued messages per process <span class="hint">(UDP beyond this is dropped)</span></label><input type="number" id="ingQueue" class="mono" min="100" max="200000"></div>
+      <div class="fld"><label for="ingBuffer">Receive buffer limit (MiB)</label><input type="number" id="ingBuffer" class="mono" min="1" max="1048576"><span class="hint">Waiting event payloads. Allow extra disk space for the journal and indexes.</span></div>
+      <div class="fld"><label for="ingDetection">Detection workers</label><input type="number" id="ingDetection" class="mono" min="1" max="32"></div>
+      <div class="fld full"><p>Use <a href="/sources">Log sources</a> to select observed sources and receive owners, with their waiting workload.</p><details><summary>Advanced: enter assignments manually</summary><label for="ingAssignments">Sources assigned to receive workers (optional)</label><textarea id="ingAssignments" class="mono" rows="3" placeholder="192.0.2.10=1&#10;sophos-central=2"></textarea><span class="hint">One sender address or connector name per line, followed by = and a worker number starting at 1. Other sources are assigned automatically.</span></details></div>
+      <div id="ingActivation" class="fld full" role="status"></div>
       <div class="fld full"><button id="ingSave" type="button">Save processing settings</button> <button class="secondary" id="ingUseRec" type="button">Use recommended</button><span class="status-line" id="ingStatus"></span></div>
     </div>
   </div>
@@ -1029,7 +1032,7 @@ loadListenPorts();
 // ---- Processing received logs (ingest processes/threads/queue) ----
 let ingCapacity = null;
 function ingSync(){
-  const multi = $('ingProcesses').value !== 'auto' && Number($('ingProcesses').value) > 1;
+  const multi = ($('ingProcesses').value === 'auto' ? ingCapacity?.recommendation.processes : Number($('ingProcesses').value)) > 1;
   $('ingThreads').disabled = multi;   // each extra process handles its share one message at a time
 }
 async function loadIngest(){
@@ -1039,10 +1042,15 @@ async function loadIngest(){
     const saved = d.saved || {}, cfg = d.configured || {}, r = d.recommendation, cpu = d.scan.cpu, mem = d.scan.memory;
     $('ingProcesses').value = String(saved.processes || (cfg.source && cfg.source.processes === 'default' ? 1 : 'auto'));
     $('ingThreads').value = saved.threads || cfg.threads || r.threads;
-    $('ingQueue').value = saved.queue_size || cfg.queue_size || r.queue_size;
+    $('ingBuffer').value = (saved.spool_max_bytes || 4294967296) / 1048576;
+    $('ingDetection').value = saved.detection_workers || 1;
+    $('ingAssignments').value = Object.entries(saved.source_assignments || {}).map(([source, worker]) => `${source}=${worker + 1}`).join('\n');
     ingSync();
+    const activation=d.collection?.settings;
+    if(activation)$('ingActivation').textContent=activation.state==='applied'?'Saved settings are running.':activation.state==='restart_required'?'Restart required to apply: '+activation.pending_changes.map(MS.label).join(', ')+'.':'Running settings have not been confirmed; check the listener.';
+    $('ingSave').disabled=d.config_writable===false;
     $('ingRec').textContent = `This machine: ${cpu.effective} usable CPU core(s), ${mem.available_mb == null ? 'unknown' : mem.available_mb + ' MB'} memory free, ${d.scan.database.backend}. `
-      + `Recommended: ${r.processes} process${r.processes === 1 ? ` with ${r.threads} threads` : 'es'}, ${r.queue_size} queued messages each.`
+      + `Recommended: ${r.processes} receive process${r.processes === 1 ? ` with ${r.threads} threads` : 'es'}.`
       + (r.warnings.length ? ' ' + r.warnings.join(' ') : '')
       + (d.config_writable === false ? ' Settings cannot be saved from this console (settings file is read-only).' : '');
   } catch (e) { MS.failed('ingRec', e, loadIngest, 'the processing recommendation'); }
@@ -1051,16 +1059,25 @@ $('ingProcesses').addEventListener('change', ingSync);
 $('ingUseRec').addEventListener('click', () => {
   if (!ingCapacity) return;
   const r = ingCapacity.recommendation;
-  $('ingProcesses').value = 'auto'; $('ingThreads').value = r.threads; $('ingQueue').value = r.queue_size; ingSync();
+  $('ingProcesses').value = 'auto'; $('ingThreads').value = r.threads; ingSync();
   $('ingStatus').textContent = 'Recommended values filled in. Save to apply.'; $('ingStatus').className = 'status-line';
 });
 $('ingSave').addEventListener('click', async () => {
   const st = $('ingStatus'), btn = $('ingSave');
   btn.disabled = true; st.textContent = 'Saving…'; st.className = 'status-line';
   try {
-    const body = {processes: $('ingProcesses').value, threads: $('ingThreads').value, queue_size: $('ingQueue').value};
+    const assignments = {};
+    for (const line of $('ingAssignments').value.split('\n').map(v => v.trim()).filter(Boolean)) {
+      const match = line.match(/^(.+?)\s*=\s*([1-9][0-9]*)$/);
+      if (!match || Object.hasOwn(assignments, match[1].trim())) throw new Error('Enter each source once, for example 192.0.2.10=1.');
+      assignments[match[1].trim()] = Number(match[2]) - 1;
+    }
+    const body = {processes: $('ingProcesses').value, threads: $('ingThreads').value,
+      spool_max_bytes: Number($('ingBuffer').value) * 1048576,
+      detection_workers: Number($('ingDetection').value), source_assignments: assignments};
     await MS.getJSON('/api/ingest-settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     st.textContent = 'Saved. Restart the log collection service to apply (sudo systemctl restart mini-siem-listener).'; st.className = 'status-line ok';
+    await loadIngest();
   } catch (e) { st.textContent = e.message; st.className = 'status-line err'; }
   finally { btn.disabled = false; }
 });
@@ -1068,6 +1085,26 @@ loadIngest();
 
 // ---- Cloud log connections ----
 function pFmtTime(s){ if(!s) return '—'; try{ return MS.fmtTime(s); }catch(e){ return s; } }
+let collectionWatch=0;
+async function watchCollection(name,started=Date.now()){
+  const token=++collectionWatch,box=$('pTestResult'),end=Date.now()+120000;
+  box.hidden=false;box.textContent='Collection is on. Waiting for a new event, then confirming saving and checks…';
+  async function check(){if(token!==collectionWatch)return;
+    if(document.hidden){setTimeout(check,3000);return;}
+    try{
+      const d=await MS.getJSON('/api/collection'),s=d.sources.find(s=>s.source===name.trim().toLowerCase());
+      if(s?.connections?.length>1){box.textContent='Several connections share this source name. Progress is combined and cannot confirm this connection separately. Give each connection a distinct name in Settings.';const a=document.createElement('a');a.href='/sources';a.textContent=' View combined progress';box.append(a);return;}
+      if(s?.state==='complete'&&s.last_received_at&&new Date(s.last_received_at).getTime()>=started){
+        box.replaceChildren();const p=document.createElement('p');p.textContent='A new event was received, saved and its checks completed.';const a=document.createElement('a');a.href='/?'+new URLSearchParams({peer:s.source,time_preset:'1440',clock:'received'});a.textContent='View this source’s logs →';box.append(p,a);return;
+      }
+      box.textContent=s?.reason||(s?.state==='buffering'?'Events received; waiting to be saved.':s?.state==='checking'?'Events saved; checks are still running.':'No new searchable event confirmed yet. The upstream service may have no new events.');
+      const a=document.createElement('a');a.href='/sources';a.textContent=' View collection progress';box.append(a);
+    }catch(e){box.textContent='Progress could not be confirmed: '+e.message;}
+    if(Date.now()<end)setTimeout(()=>MS.background(check),3000);
+    else {const p=document.createElement('p');p.textContent='The confirmation window ended. Collection stays enabled; no new event has been confirmed. ';const b=document.createElement('button');b.type='button';b.textContent='Check progress again';b.onclick=()=>watchCollection(name);p.append(b);box.append(p);}
+  }
+  await check();
+}
 const POLLER_PRESETS = {
   sophos: {scheme: 'oauth2_sophos', name: 'sophos-central', token: 'https://id.sophos.com/api/v2/oauth2/token',
            whoami: 'https://api.central.sophos.com/whoami/v1', events: '/siem/v1/events', scope: 'token',
@@ -1112,10 +1149,12 @@ function renderTest(box, p, d){
   box.innerHTML = html;
   const on = $('pTurnOn'), again = $('pRetest');
   if (on) on.onclick = async () => {
+    const enabledAt=Date.now();
     on.disabled = true;
     if (await act('/api/pollers/' + p.id, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled: true})})) {
       box.innerHTML = `<h3>${esc(p.name)}: collection is on</h3><p class="why">The first check runs within about ten seconds. The Collection column below changes to “Receiving” once events arrive.</p>`;
       loadPollers();
+      watchCollection(p.name,enabledAt);
     } else on.disabled = false;
   };
   if (again) again.onclick = () => testPoller(p);
@@ -1151,13 +1190,15 @@ async function loadPollers(){
       `<td>${p.interval_seconds}s</td>`+
       `<td><span style="color:${color};">${state}</span>${p.last_error?`<br><span style="font-size:11px;color:var(--warn);word-break:break-word;white-space:normal;">${esc(p.last_error)}</span>`:''}</td>`+
       `<td style="font-size:12px;">${pFmtTime(p.last_poll_at)}${p.pulled_count?`<br><span class="muted">${p.pulled_count} events collected</span>`:''}</td>`+
-      `<td><div class="row-actions"><button data-id="${p.id}" class="pTest secondary small">Test</button> <button data-id="${p.id}" data-en="${p.enabled}" class="pTgl secondary small">${p.enabled?'Turn off':'Turn on'}</button> <button data-id="${p.id}" class="pDel danger small">Delete</button></div></td>`;
+      `<td><div class="row-actions"><button data-id="${p.id}" class="pTest secondary small">Test</button> <button data-id="${p.id}" data-en="${p.enabled}" class="pTgl secondary small">${p.enabled?'Turn off':'Turn on'}</button> <button data-id="${p.id}" class="pDel danger small">Delete</button> <a href="/sources">View evidence progress</a></div></td>`;
     tb.appendChild(tr);
   });
   tb.querySelectorAll('.pTest').forEach(b=>b.addEventListener('click',()=>testPoller(rows.find(r=>String(r.id)===b.dataset.id), b)));
   tb.querySelectorAll('.pTgl').forEach(b=>b.addEventListener('click',async()=>{
-    await act('/api/pollers/'+b.dataset.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled: b.dataset.en=='1'?false:true})});
+    const started=Date.now(),on=b.dataset.en!='1';
+    const saved=await act('/api/pollers/'+b.dataset.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:on})});
     loadPollers();
+    if(saved&&on)watchCollection(rows.find(p=>String(p.id)===b.dataset.id).name,started);
   }));
   tb.querySelectorAll('.pDel').forEach(b=>b.addEventListener('click',async()=>{
     if(!confirm('Delete this connection? Logs already collected stay in mini-SIEM.')) return;
@@ -1238,6 +1279,7 @@ async function loadPollers(){
       $('pPreset').value=''; $('pPresetHelp').hidden=true;
       await loadPollers();
       if (d.id) await testPoller({id: d.id, name: body.name.trim(), enabled: body.enabled});
+      if(body.enabled)watchCollection(body.name.trim(),Date.now()-60000);
     }catch(e){ out.textContent=e.message; out.className='status-line err'; }
     finally{ pollerDraftBusy=false;btn.disabled=false;draftBtn.disabled=false; }
   });

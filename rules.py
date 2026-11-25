@@ -61,10 +61,21 @@ class ThresholdRule(Rule):
             key = extract_ip(text)
         key = key or event.get("source_ip") or "unknown"
 
-        now = time.time()
+        # Queued events use their receive clock so draining a long backlog
+        # cannot turn hours of ordinary activity into one synthetic burst.
+        from datetime import datetime
+        try:
+            now = datetime.fromisoformat(str(event.get("received_at", "")).replace("Z", "+00:00")).timestamp()
+        except (ValueError, TypeError):
+            now = time.time()
         dq = self._hits[key]
+        latest = max(now, dq[-1][0] if dq else now)
+        if now < latest - self.window_seconds:
+            return None
         dq.append((now, log_id))
-        cutoff = now - self.window_seconds
+        if len(dq) > 1 and dq[-2][0] > now:
+            dq = self._hits[key] = deque(sorted(dq))
+        cutoff = latest - self.window_seconds
         while dq and dq[0][0] < cutoff:
             dq.popleft()
 
@@ -303,7 +314,7 @@ class RuleEngine:
         normalize_windows(event)
         normalized = resolve_host_time(event, self.config)
         if self._monitor and normalized:
-            self._monitor.observe(normalized)
+            self._monitor.observe(normalized, received_at=event.get("received_at"))
         enabled = {r["id"] for r in self.config["rules"] if r["enabled"]}
         for rule in self.rules:
             if rule.name not in enabled:

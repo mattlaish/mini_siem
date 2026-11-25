@@ -45,9 +45,11 @@ H = {"X-CSRF-Token": "t"}
 
 
 def test_windows_events_get_a_readable_summary_and_syslog_does_not(app_db):
-    dashboard, _ = app_db
+    dashboard, cfg = app_db
     dashboard._ingest_raw(WIN_4688, "10.0.0.40")
     dashboard._ingest_raw("<134>Oct 17 09:20:00 app01 nginx: GET /health 200", "10.0.0.30")
+    from session_helpers import flush_received
+    flush_received(cfg)
     rows = client(dashboard).get("/api/logs?limit=10").get_json()
     by_host = {r["hostname"]: r for r in rows}
     summary = by_host["HMSWEB1"]["summary"]
@@ -61,6 +63,9 @@ def test_ingest_status_states(app_db):
     c = client(dashboard)
     assert c.get("/api/ingest-status").get_json()["state"] == "no_data"
     dashboard._ingest_raw("<134>Oct 17 09:20:00 app01 nginx: GET /health 200", "10.0.0.30")
+    assert c.get("/api/ingest-status").get_json()["state"] == "buffering"
+    from session_helpers import flush_received
+    flush_received(cfg)
     live = c.get("/api/ingest-status").get_json()
     assert live["state"] == "receiving" and live["events_last_5m"] == 1 and live["last_event_age_seconds"] < 60
     conn = db.connect(cfg)
@@ -71,7 +76,9 @@ def test_ingest_status_states(app_db):
                            updated_at=datetime.now(timezone.utc).isoformat())
     conn.commit(); conn.close()
     quiet = c.get("/api/ingest-status").get_json()
-    assert quiet["state"] == "quiet" and quiet["listener"] == "READY"
+    # A listener-only heartbeat does not prove that its separate check workers
+    # are healthy. Preserve the uncertainty rather than showing a quiet success.
+    assert quiet["state"] == "processing_unknown" and quiet["listener"] == "READY"
 
 
 def _alerts(cfg, *rows):

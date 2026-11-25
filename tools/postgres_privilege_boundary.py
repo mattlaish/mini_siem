@@ -81,6 +81,7 @@ def _assert_roles_do_not_own_protected_tables(cur, roles):
           JOIN pg_roles r ON r.oid=c.relowner
          WHERE n.nspname='public' AND c.relname IN (
              'logs','schema_migrations','ai_usage_audit','security_events','assets','identities','log_source_last_seen',
+             'ingest_receipts','event_work',
              'dashboard_reader_tokens','dashboard_export_counters','dashboard_export_records',
              'dashboard_export_snapshots','dashboard_export_snapshot_records')
         """
@@ -363,6 +364,15 @@ def _apply_grants(raw, *, runtime_role, ingest_role, dashboard_role, maintenance
                 ).format(table, role))
             cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(table, runtime))
 
+        for table_name in ('ingest_receipts', 'event_work'):
+            table = sql.Identifier('public', table_name)
+            cur.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC").format(table))
+            for role in (runtime, ingest, dashboard, maintenance):
+                cur.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE {} FROM {}").format(table, role))
+            cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(table, runtime))
+        cur.execute(sql.SQL("GRANT INSERT ON TABLE public.ingest_receipts TO {}").format(ingest))
+        cur.execute(sql.SQL("GRANT INSERT, UPDATE, DELETE ON TABLE public.event_work TO {}").format(ingest))
+
         # INSERT on logs is already shared across these components. The
         # invoker trigger needs only summary read/append/update, not deletion.
         for role in (runtime, ingest, dashboard, maintenance):
@@ -596,6 +606,8 @@ def _verify_login(base_cfg: dict, cred_path: Path, identity: str):
         if bool(data["can_manage_event_partitions"]) != (identity == "maintenance"):
             raise RuntimeError(f"{identity} partition-maintenance privilege mismatch: {data}")
         dbmod.ensure_runtime_ready(cfg)
+        from event_work import verify_privileges
+        data["durable_ingest"] = verify_privileges(conn, identity)
         return data
     finally:
         conn.close()

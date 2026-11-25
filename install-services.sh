@@ -77,6 +77,7 @@ FRESH_STATE_PATH="${MINISIEM_FRESH_STATE_PATH:-}"
 FRESH_RESUME_SECRET_PATH="${MINISIEM_FRESH_RESUME_SECRET_PATH:-}"
 INSTALL_RESUME="${MINISIEM_INSTALL_RESUME:-0}"
 AI_SECRET_MASTER="${SERVICE_HOME}/ai-secret-master.key"
+INGEST_SPOOL="${SERVICE_HOME}/ingest-spool"
 CAPTURE_HELPER="/usr/local/libexec/mini-siem-syslog-capture"
 CAPTURE_CONFIG_DIR="/etc/mini-siem"
 CAPTURE_CONFIG="${CAPTURE_CONFIG_DIR}/syslog-capture.json"
@@ -615,6 +616,12 @@ if ! command -v tcpdump >/dev/null 2>&1; then
     echo "On CentOS/RHEL install it with: sudo dnf install -y tcpdump"
 fi
 
+install -d -o "${LISTENER_USER}" -g "${SHARED_GROUP}" -m 2770 "${INGEST_SPOOL}"
+# Existing journals and WAL/SHM files must remain accessible to both service
+# identities after a manual root launch. The source tree is not involved.
+find "${INGEST_SPOOL}" -maxdepth 1 -type f -exec chgrp "${SHARED_GROUP}" {} +
+find "${INGEST_SPOOL}" -maxdepth 1 -type f -exec chmod 0660 {} +
+
 # Runtime write paths used by the listener sandbox. PostgreSQL deliberately
 # does not punch a write hole through the application source tree.
 LISTENER_READWRITE_PATHS="${SERVICE_HOME}"
@@ -648,10 +655,12 @@ SupplementaryGroups=${SHARED_GROUP}
 UMask=0002
 Environment=HOME=${SERVICE_HOME}
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=MINISIEM_INGEST_SPOOL=${INGEST_SPOOL}
 WorkingDirectory=${SCRIPT_DIR}
 ExecStart=${PYTHON_BIN} ${SCRIPT_DIR}/listener.py --db ${SCRIPT_DIR}/siem.db --db-config ${SCRIPT_DIR}/db-config.json --port ${SYSLOG_PORT} ${LISTENER_DB_EXTRA}
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=45
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
@@ -685,6 +694,7 @@ UMask=0002
 Environment=HOME=${SERVICE_HOME}
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=MINISIEM_AI_SECRET_MASTER_FILE=${AI_SECRET_MASTER}
+Environment=MINISIEM_INGEST_SPOOL=${INGEST_SPOOL}
 WorkingDirectory=${SCRIPT_DIR}
 ExecStart=${PYTHON_BIN} ${SCRIPT_DIR}/dashboard.py --db ${SCRIPT_DIR}/siem.db --db-config ${SCRIPT_DIR}/db-config.json --host ${DASH_HOST} --port ${DASH_PORT} ${DASHBOARD_DB_EXTRA}
 Restart=on-failure

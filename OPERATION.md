@@ -301,24 +301,28 @@ a CPU-only throughput figure. On a headless host run
 logs, or `db-config.json`:
 
 ```json
-"ingest": {"processes": "auto", "threads": 2, "queue_size": 10000, "udp_buffer_kb": 4096}
+"ingest": {"processes": "auto", "threads": 2, "detection_workers": 1, "spool_max_bytes": 4294967296, "udp_buffer_kb": 4096}
 ```
 
 `processes` is a number or `auto` (sized from the machine each time the log
 collection service starts). Command-line flags `--ingest-processes`,
-`--ingest-threads` and `--ingest-queue` override the file. Restart the log
+and `--ingest-threads` override the file. Restart the log
 collection service after a change. System Health → Running now shows what is
-actually running, queue depth, drops and process restarts.
+actually running, receive buffer use, oldest waiting age, pending checks and
+process restarts. See [log collection](INGEST.md) for source assignments,
+transaction receipts, HTTP 202 acknowledgements and recovery.
 
-- **One process (default):** receive threads only queue messages; worker
-  threads store and check them. Each sender's messages stay in order.
-- **Several processes (PostgreSQL):** the listener parses each message and
-  routes it by the address repeated-activity rules count, so "5 failed logins
-  in 60 s" stays correct when several devices report the same attacker. A
-  process that exits is restarted. SQLite allows one writer at a time, so
+- **One process (default):** events first enter the local disk journal.
+  Source-owned receive threads store batches, and separate event threads
+  run rules, IOC matching and forwarding.
+- **Several processes (PostgreSQL):** sources are divided among receive
+  processes. Rule work is routed separately by the repeated-activity key,
+  preserving counts across devices. A process that exits is restarted and
+  pending journal/work entries resume. SQLite allows one writer at a time, so
   `auto` always chooses one process for SQLite.
-- **When the queue is full:** UDP messages are dropped and counted; TCP
-  senders are slowed for up to two seconds before a message is dropped.
+- **When the receive buffer is full:** UDP input is refused and counted.
+  TCP waits up to two seconds for space, then closes on refusal. Previously
+  accepted journal entries remain available for processing.
 - **Kernel drops:** the kernel discards UDP datagrams when a socket buffer
   fills, before mini-SIEM sees them (`RcvbufErrors`, shown on System Health).
   The listener asks for a 4 MB buffer. If System Health reports a lower

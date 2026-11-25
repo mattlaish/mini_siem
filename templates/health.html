@@ -43,6 +43,9 @@
 
   <div class="section-title">Service health</div>
   <div class="grid" id="runtimeGrid"></div>
+  <div class="section-title">Collection progress</div>
+  <div id="collectionFresh" class="muted" role="status"></div><div id="collectionFlow"></div>
+  <p><a href="/sources">View sources, waiting work and recovery checks →</a></p>
 
   <div class="section-title">Database access and upgrade checks</div>
   <div class="grid" id="postgresSecurityGrid">
@@ -52,7 +55,7 @@
   {% if is_admin %}
   <div class="section-title">Processing capacity</div>
   <div class="bar" style="margin-top:-4px;">
-    <button id="capMeasure" type="button">Measure this machine (about 5 seconds)</button>
+    <button id="capMeasure" type="button">Measure CPU work (about 5 seconds)</button>
     <span class="muted" id="capNote">How many ingest processes this machine can run, and what is running now. Change the settings in <a href="/setup#sec-listen">Settings → Receive device logs</a>.</span>
   </div>
   <div class="grid" id="capGrid"><div class="card"><div class="note">Scanning this machine…</div></div></div>
@@ -112,7 +115,7 @@ function bps(n){ return n==null?'—':bytes(n)+'/s'; }
 function cls(p,a,w){ return p>=w?'warn':p>=a?'amber':'ok'; }
 function esc(v){ return String(v==null?'—':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function pill(v, good){ return `<span class="pill ${good?'ok':'warn'}">${esc(MS.label(v))}</span>`; }
-function statusPill(v){ const x=String(v||'UNKNOWN').toUpperCase(); return pill(x, x==='HEALTHY'||x==='PASS'); }
+function statusPill(v){ return `<span class="pill ${MS.stateTone(v)}">${esc(MS.label(v||'UNKNOWN'))}</span>`; }
 function yesNo(v, invert=false){ const good=invert?!v:!!v; return pill(v?'YES':'NO',good); }
 function fmtTime(v){ if(!v) return '—'; const d=new Date(v); return Number.isNaN(d.getTime())?esc(v):MS.fmtTime(v); }
 
@@ -231,7 +234,7 @@ async function load(){
   $('updated').classList.remove('stale');
 }
 
-$('refreshNow').addEventListener('click', () => { load(); loadPostgresSecurity(); loadArchiveStatus(); loadDiagnostics(false); });$('autoToggle').addEventListener('click', () => {
+$('refreshNow').addEventListener('click', () => { load(); loadDbFile(); loadPostgresSecurity(); loadArchiveStatus(); loadDiagnostics(false); loadCapacity(); loadCollection(); });$('autoToggle').addEventListener('click', () => {
   auto = !auto; const b=$('autoToggle');
   b.textContent = 'Auto: ' + (auto?'ON':'OFF');
   b.style.background = auto?'var(--ok-soft)':'var(--canvas)';
@@ -247,7 +250,8 @@ async function loadPostgresSecurity(){
   try {
     const resp = await fetch('/api/postgres/security-status');
     if(resp.status===403){ grid.innerHTML='<div class="card"><div class="note">Administrator access is required for database privilege details.</div></div>'; return; }
-    const d = await resp.json();
+    if(!resp.ok)throw new Error('Database access checks could not be refreshed ('+resp.status+').');
+    const d = await resp.json();stamp('postgresSecurityGrid');
     if(d.backend !== 'postgres' || d.applicable === false){
       grid.innerHTML='<div class="card"><h3>Not applicable</h3><div class="note">This installation uses SQLite. PostgreSQL access checks do not apply.</div></div>'; return;
     }
@@ -277,7 +281,7 @@ async function loadPostgresSecurity(){
         ['Application can change archive records', yesNo(d.can_write_archive_catalog,true)],
         ['Administrator action', sc.ready?pill('not required',true):pill('required',false)],
       ]);
-  } catch(e){ grid.innerHTML='<div class="card"><h3>Status</h3><span class="pill warn">unavailable</span></div>'; }
+  } catch(e){ stale('postgresSecurityGrid',e); }
 }
 
 async function loadArchiveStatus(){
@@ -286,7 +290,8 @@ async function loadArchiveStatus(){
   try {
     const resp=await fetch('/api/archive/status');
     if(resp.status===403){ grid.innerHTML='<div class="card"><div class="note">Administrator access is required for archive/maintenance details.</div></div>'; return; }
-    const d=await resp.json();
+    if(!resp.ok)throw new Error('Archive status could not be refreshed ('+resp.status+').');
+    const d=await resp.json();stamp('archiveGrid');
     if(d.error){ grid.innerHTML=`<div class="card"><h3>Archive status</h3>${pill('ERROR',false)}<div class="sub">${esc(d.error)}</div></div>`; return; }
     const p=d.policy||{}, s=d.summary||{}, l=d.latest_segment||{}, v=d.seal_verification||{}, b=d.privilege_boundary||{}, m=d.last_maintenance||{};
     const errs=d.errors||{};
@@ -316,7 +321,7 @@ async function loadArchiveStatus(){
         ['Archive execution from Web', yesNo(b.archive_execution_from_web,true)],
       ]) +
       `<div class="card"><h3>Maintenance errors</h3><div class="sub">${errs.maintenance?esc(errs.maintenance):'No maintenance error recorded.'}</div><div class="sub">${errs.archive?esc(errs.archive):'No archive error recorded.'}</div><div class="note" style="margin-top:8px;">Archives are managed by the scheduled maintenance service or your administrator. This page shows their status and does not run archiving.</div></div>`;
-  } catch(e){ grid.innerHTML='<div class="card"><h3>Archive status</h3><span class="pill warn">unavailable</span></div>'; }
+  } catch(e){ stale('archiveGrid',e); }
 }
 
 async function loadDiagnostics(explicitRun){
@@ -331,7 +336,8 @@ async function loadDiagnostics(explicitRun){
       grid.innerHTML='<div class="card"><div class="note">Administrator access is required for consolidated incident diagnostics.</div></div>';
       dep.innerHTML='<div class="card"><div class="note">Dependency details are administrator-only.</div></div>'; return;
     }
-    const d=await resp.json();
+    if(!resp.ok)throw new Error('Diagnostics could not be refreshed ('+resp.status+').');
+    const d=await resp.json();stamp('diagnosticsGrid');stamp('dependencyGrid');
     if(d.error){ throw new Error(d.error); }
     const comps=Array.isArray(d.components)?d.components:[];
     grid.innerHTML = `<div class="card"><h3>Overall</h3><div class="metric">${statusPill(d.overall)}</div><div class="sub">${fmtTime(d.timestamp)}</div><div class="note" style="margin-top:8px;">These checks do not change settings or repair services. Share any recommended action with your administrator.</div></div>` +
@@ -340,7 +346,7 @@ async function loadDiagnostics(explicitRun){
     dep.innerHTML = deps.map(x=>kvCard(x.name,[['Status',statusPill(x.status)],['Depends on',esc((x.depends_on||[]).join(' → ')||'none')]])).join('') || '<div class="card"><div class="note">No dependency data.</div></div>';
     $('diagnosticsUpdated').textContent = (explicitRun?'Diagnostic run completed ':'Updated ') + MS.fmtTime(new Date().toISOString()).slice(11);
   } catch(e){
-    grid.innerHTML='<div class="card"><h3>Diagnostics</h3><span class="pill warn">unavailable</span><div class="sub">'+esc(e.message||'')+'</div></div>';
+    stale('diagnosticsGrid',e);stale('dependencyGrid',e);
   }
 }
 const runDiagnosticsBtn=$('runDiagnosticsBtn');
@@ -348,7 +354,7 @@ if(runDiagnosticsBtn) runDiagnosticsBtn.addEventListener('click', async()=>{ run
 
 async function loadDbFile(){
   try {
-    const d = await (await fetch('/api/db/integrity')).json();
+    const d = await MS.read('Database file status','/api/db/integrity',undefined,loadDbFile);stamp('dbGrid');
     const f = d.file || {};
     if (f.backend === 'postgres') {
       document.getElementById('dbFileInfo').innerHTML = 'Database: <strong>PostgreSQL</strong> — integrity managed by the server.';
@@ -360,7 +366,7 @@ async function loadDbFile(){
       `<div class="kv"><span>Path</span><span class="v" style="font-size:11px;">${f.path||'—'}</span></div>`
       + `<div class="kv"><span>Size</span><span class="v">${fmtBytes(f.size_bytes)}</span></div>`
       + `<div class="kv"><span>Recent database changes</span><span class="v">${fmtBytes(f.wal_bytes)}</span></div>`;
-  } catch(e){}
+  } catch(e){stale('dbGrid',e);}
 }
 function paintIntegrity(d){
   const el = document.getElementById('dbIntegrity');
@@ -397,34 +403,39 @@ function capCard(d){
     ['UDP buffer ceiling', s.udp&&s.udp.rmem_max_kb!=null?esc(s.udp.rmem_max_kb)+' KB':'—'],
   ]);
   const recCard=`<div class="card"><h3>Recommended</h3><div class="metric">${esc(r.processes)} <span class="unit">ingest process${r.processes===1?'':'es'}</span></div>`
-    +`<div class="sub">${r.processes===1?esc(r.threads)+' worker threads · ':''}${esc(r.queue_size)} queued messages per process`
+    +`<div class="sub">${r.processes===1?esc(r.threads)+' receive threads · ':''}Local disk receive buffer`
     +(r.estimated_events_per_second?` · CPU ceiling ≈ ${Number(r.estimated_events_per_second).toLocaleString()} events/s`:'')+`</div>`
     +list(r.reasons)+(r.warnings.length?'<div class="note" style="color:var(--warn);margin-top:6px;">'+r.warnings.map(esc).join('<br>')+'</div>':'')
-    +(d.measured&&d.measured.measured_at?`<div class="note" style="margin-top:6px;">Measured ${fmtTime(d.measured.measured_at)}: ${esc(d.measured.process_mb)} MB per process at start, ${Number(d.measured.benchmark.events_per_second).toLocaleString()} events/s per process (CPU only).</div>`:'<div class="note" style="margin-top:6px;">Estimate. Measure this machine for memory and throughput figures.</div>')+'</div>';
+    +(d.measured&&d.measured.measured_at?`<div class="note" style="margin-top:6px;">Measured ${fmtTime(d.measured.measured_at)}: ${esc(d.measured.process_mb)} MB per process at start, ${Number(d.measured.benchmark.events_per_second).toLocaleString()} events/s per process (CPU only).</div>`:'<div class="note" style="margin-top:6px;">CPU-work estimate. This excludes journal commits, database writes and forwarding. Observed runtime rates appear under Collection progress.</div>')+'</div>';
   const mode=run.ingest_mode?(run.ingest_mode==='processes'?`${esc(run.ingest_workers)} processes`:`1 process · ${esc(run.ingest_workers)} threads`):esc(run.worker||'unknown');
-  const pending=cfg&&run.ingest_mode&&((cfg.mode!==run.ingest_mode)||(cfg.mode==='processes'?cfg.processes!==run.ingest_workers:cfg.threads!==run.ingest_workers));
+  const activation=d.collection?.settings, pending=activation?.state==='restart_required';
   const runCard=kvCard('Running now',[
     ['Listener', statusPill(run.ingest||run.listener)],
     ['Mode', mode+(run.ingest_workers_alive!=null&&run.ingest_workers_alive<run.ingest_workers?` <span class="pill warn">${esc(run.ingest_workers_alive)} alive</span>`:'')],
     ['Queued', run.queue_depth==null?'—':esc(run.queue_depth)+(run.queue_capacity?` / ${esc(run.queue_capacity)}`:'')],
+    ['Receive buffer used', run.journal ? esc((run.journal.bytes / 1048576).toFixed(1)) + ' / ' + esc((run.journal.max_bytes / 1048576).toFixed(0)) + ' MiB' : '—'],
+    ['Oldest waiting log', run.journal ? esc(Math.round(run.journal.oldest_seconds)) + ' seconds' : '—'],
+    ['Sources awaiting retry', run.journal ? esc(run.journal.blocked_sources) : '—'],
+    ['Events awaiting checks', run.event_work ? esc(run.event_work.pending) + ' (' + esc(run.event_work.retrying) + ' retrying)' : '—'],
+    ['Detection workers', run.detection_workers == null ? '—' : esc(run.detection_workers_alive) + ' / ' + esc(run.detection_workers)],
     ['Dropped (full queue)', esc(run.dropped_events||0)+(run.dropped_tcp?` <span class="muted">(${esc(run.dropped_tcp)} TCP)</span>`:'')],
     ['Process restarts', esc(run.ingest_restarts||0)],
     ['Saved setting', cfg?(cfg.mode==='processes'?esc(cfg.processes)+' processes':'1 process · '+esc(cfg.threads)+' threads')+' <span class="muted">('+esc(cfg.source.processes)+')</span>':'—'],
-  ])+(pending?'<div class="card"><div class="note" style="color:var(--warn);">The saved setting differs from what is running. Restart the log collection service to apply it.</div></div>':'');
+  ])+(pending?'<div class="card"><div class="note" style="color:var(--warn);">Saved changes await restart: '+esc(activation.pending_changes.map(MS.label).join(', '))+'. Restart the log collection service, then confirm activation here.</div></div>':'');
   const jobs=d.jobs==null?'<div class="card"><h3>Background jobs</h3><div class="note">Job leases are not set up in this database yet; every job runs in each dashboard process. Run schema initialization with the owner identity.</div></div>'
     :`<div class="card"><h3>Background jobs</h3>${d.jobs.length?d.jobs.map(j=>`<div class="kv"><span>${esc(j.job)}</span><span class="v" title="${esc(j.owner)}">${j.state==='held'?(j.owner===d.this_process?'this process':esc(String(j.owner).split(':').slice(0,2).join(' pid '))):'<span class="muted">free</span>'}</span></div>`).join(''):'<div class="note">No background job has run yet.</div>'}<div class="note" style="margin-top:6px;">Each job runs in one process at a time; another process takes over if its holder stops.</div></div>`;
   return machine+recCard+runCard+jobs;
 }
 async function loadCapacity(){
   const grid=$('capGrid'); if(!grid||!IS_ADMIN) return;
-  try { grid.innerHTML=capCard(await MS.getJSON('/api/capacity')); }
-  catch(e){ MS.failed(grid,e,loadCapacity,'processing capacity'); }
+  try { grid.innerHTML=capCard(await MS.read('Processing capacity','/api/capacity',undefined,loadCapacity)); stamp('capGrid'); }
+  catch(e){ stale('capGrid',e); }
 }
 if($('capMeasure')) $('capMeasure').addEventListener('click', async()=>{
   const b=$('capMeasure'); b.disabled=true; b.textContent='Measuring…';
   try { $('capGrid').innerHTML=capCard(await MS.getJSON('/api/capacity/benchmark',{method:'POST'})); MS.toast('Measurement finished.','success'); }
   catch(e){ MS.toast(e.message,'error'); }
-  finally { b.disabled=false; b.textContent='Measure this machine (about 5 seconds)'; }
+  finally { b.disabled=false; b.textContent='Measure CPU work (about 5 seconds)'; }
 });
 loadCapacity();
 setInterval(()=>{ if(auto && !document.hidden) MS.background(loadCapacity); }, 15000);
@@ -435,10 +446,15 @@ loadDbFile();
 loadPostgresSecurity();
 loadArchiveStatus();
 loadDiagnostics(false);
-setInterval(()=>MS.background(loadDbFile), 30000);
-setInterval(()=>MS.background(loadPostgresSecurity), 15000);
-setInterval(()=>MS.background(loadArchiveStatus), 15000);
-setInterval(()=>{ if(auto) MS.background(()=>loadDiagnostics(false)); }, 15000);
+setInterval(()=>{if(auto&&!document.hidden)MS.background(loadDbFile);}, 30000);
+setInterval(()=>{if(auto&&!document.hidden)MS.background(loadPostgresSecurity);}, 15000);
+setInterval(()=>{if(auto&&!document.hidden)MS.background(loadArchiveStatus);}, 15000);
+setInterval(()=>{ if(auto&&!document.hidden) MS.background(()=>loadDiagnostics(false)); }, 15000);
+
+function stamp(id){const el=$(id);if(!el)return;let note=$(id+'Fresh');if(!note){note=document.createElement('p');note.id=id+'Fresh';note.className='muted';el.before(note);}note.textContent='Updated '+MS.fmtTime(new Date().toISOString());}
+function stale(id,e){let note=$(id+'Fresh');if(!note){note=document.createElement('p');note.id=id+'Fresh';note.className='muted';$(id)?.before(note);}note.textContent='Refresh failed — '+e.message+'. Any previous observations remain displayed; this section is not current.';}
+async function loadCollection(){try{const d=await MS.read('Collection progress','/api/collection',undefined,loadCollection);$('collectionFlow').innerHTML=MS.stageHTML(d);const r=d.rates||{};$('collectionFresh').textContent='Updated '+MS.fmtTime(d.observed_at)+(r.available?' · Received '+r.per_second.accepted+'/s · saved '+r.per_second.stored+'/s · backlog change '+r.receive_backlog_change:' · Waiting for two fresh rate samples');}catch(e){$('collectionFresh').textContent=e.message+' · Collection progress could not be refreshed.';}}
+loadCollection();setInterval(()=>{if(auto&&!document.hidden)MS.background(loadCollection);},15000);
 
 load();
 setInterval(()=>{ if(auto && !document.hidden) MS.background(load); }, 4000);

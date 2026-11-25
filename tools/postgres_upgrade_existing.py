@@ -183,6 +183,10 @@ def _upgrade_existing_owner_schema(cfg: dict):
         for version in range(34, len(migrations) + 1):
             if version in applied:
                 continue
+            if version == 45:
+                from event_work import schema_statements
+                for index, statement in enumerate(schema_statements(), start=1):
+                    _execute_upgrade_sql(conn, stage=f"durable-ingest-{index}", statement=statement)
             _execute_upgrade_sql(
                 conn,
                 stage=f"migration-v{version}",

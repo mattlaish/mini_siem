@@ -1,5 +1,53 @@
 # mini-SIEM
 
+## Collection and investigation workflows — 2026-11-24
+
+- **Log sources** brings receipt, saving, detection, IOC and forwarding-check
+  progress together. Open a source's logs, inspect retries, or assign its receive
+  worker. Rates come from recent activity; forwarding checks do not confirm
+  receipt at a remote destination.
+- **Alerts** opens IP, host or account investigations with the incident's fixed
+  time window. Return to the filtered queue and use **Save and next** after
+  recording your findings; a failed save keeps your draft.
+- **Log Search** offers field/operator/value controls and named personal views.
+  Administrators can publish shared views. Time shortcuts, fixed dates and the
+  event/received-time choice carry into searches and exports. Source and incident
+  links use received time to keep delayed events in the same investigation period.
+- **Detection Rules** keeps the change summary and save/test actions visible.
+  Apply editor changes to the draft before testing; testing the draft does not
+  activate it. **Save changes** activates it.
+- **Settings** warns before leaving changed sections. Failed saves retain input.
+  Saving processing settings shows whether they are running or need a collection-
+  service restart. Cloud setup follows new events through saving and checks;
+  no upstream events, a failed check and unconfirmed progress remain distinct.
+- **System Health** gives each section its own update time. Turning **Auto** off
+  stops scheduled refreshes; manual refresh remains available.
+
+Deploy the matching complete source, static files and templates, then restart
+both listener and dashboard and reload the browser. This follow-up adds local
+journal observation metadata automatically; the main database remains at
+migration 45. Preserve the existing database, credentials and journal directory.
+
+Local verification: 318 passed, 12 failed and 1 skipped across 23 selected test
+modules, plus one legacy in-memory crash test deselected. The failures concern
+older search contracts; this is **not** an all-green suite. PostgreSQL integration
+and the new operator workflows passed. See [workflow review](UX_REVIEW.md) and
+[handoff](AI_HANDOFF.md) for coverage and remaining qualification.
+
+## Durable log collection
+
+Incoming events now wait in a local disk journal before storage. Source-owned
+receive workers commit logs, receipts and pending checks together. Separate
+workers run detection, IOC matching and forwarding with retries. Settings and
+System Health expose processing capacity and backlogs. See [log collection](INGEST.md)
+for migration 45, service permissions, HTTP 202 responses and recovery.
+
+Local validation on 2026-11-24: 226 focused checks passed, including PostgreSQL
+16, killed-worker recovery and real UDP/TCP input through both startup scripts.
+One Windows symlink check was skipped and one legacy in-memory worker crash
+test was excluded. Sustained throughput and Linux service operation remain
+to be qualified on the deployment host.
+
 ## PostgreSQL search and storage
 
 New PostgreSQL installs use time-partitioned event and field tables, normalized

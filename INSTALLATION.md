@@ -1,5 +1,20 @@
 # mini-SIEM Installation Guide
 
+## Receive journal and processing upgrade
+
+Migration 45 adds durable ingest receipts and pending event work. Upgrade the
+matching source, run the documented database owner upgrade and grant refresh,
+then re-run service installation. The installer gives listener and Dashboard
+access to `/var/lib/mini-siem/ingest-spool` and configures both services to use
+that same directory. Preserve it during upgrades and backups. Manual startup
+requires a shared writable journal directory for the two accounts.
+
+The listener runs source-owned storage and separate event-processing workers.
+Standalone Dashboard API and pollers publish to its journal. HTTP ingestion
+returns 202 after local persistence, while search and alerts appear after
+processing. [Log collection and recovery](INGEST.md) describes settings,
+permissions, acknowledgements and recovery limits.
+
 ## Recommended Linux production installation
 
 The supported Linux production deployment uses `install-services.sh` and two systemd services.

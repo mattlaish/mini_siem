@@ -15,6 +15,11 @@ def test_runtime_secret_patterns_rejected():
     assert b._matches_runtime_secret("db-listener-credentials.json")
     assert b._matches_runtime_secret("state/siem.db")
     assert b._matches_runtime_secret("db-config.json")
+    assert b._matches_runtime_secret("siem.ingest/receive.sqlite3")
+    assert b._matches_runtime_secret("ingest-spool/receive.sqlite3-wal")
+    assert b._matches_runtime_secret("custom/receive.sqlite3-shm")
+    assert b._matches_runtime_secret("state/siem.ingest/supervisor.lock")
+    assert b._matches_runtime_secret("state/ingest-spool/generation.stop")
 
 
 def test_collect_files_rejects_symlink(tmp_path):
@@ -47,4 +52,6 @@ def test_zip_non_entrypoint_preserves_regular_mode(tmp_path):
     path.write_text("hello\n")
     path.chmod(0o640)
     info = b._zip_info_for_path(path, "README.md")
-    assert ((info.external_attr >> 16) & 0o777) == 0o640
+    # Windows reports its supported permissions after chmod. The archive must
+    # preserve that actual mode, just as it preserves 0640 on POSIX.
+    assert ((info.external_attr >> 16) & 0o777) == (path.stat().st_mode & 0o777)

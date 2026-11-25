@@ -99,15 +99,19 @@
 
   <div class="panel" id="investigatePanel">
     <h2>Investigate</h2>
-    <p class="sub">Enter an IP address, choose the time period, and decide how many related connection steps to follow. Results include activity involving that address as a sender, receiver or endpoint.</p>
+    <p class="sub">Choose an IP address, host or account and the incident period. IP investigations can also follow related connections.</p>
+    <p id="investigateContext" class="muted"></p>
     <div class="investigate-grid">
+      <div class="fld"><label for="iEntityType">Investigate</label><select id="iEntityType"><option value="ip">IP address</option><option value="host">Host</option><option value="account">Account</option></select></div>
       <div class="fld full">
-        <label>IP to investigate</label>
+        <label for="iIp">Address, host or account</label>
         <input type="text" id="iIp" class="mono" placeholder="e.g. 10.20.30.40" autocomplete="off" spellcheck="false">
       </div>
+      <div class="fld full"><label for="iTimePreset">Time period</label><select id="iTimePreset"><option value="stage">Use Short / Medium / Long below</option></select>
+        <label for="iFrom">From</label><input id="iFrom" type="datetime-local" step="1"><label for="iTo">To</label><input id="iTo" type="datetime-local" step="1"><span class="muted">Fixed periods stay anchored to the incident, including historical alerts. Maximum 31 days.</span></div>
 
       <div class="fld">
-        <label>Investigation window <span class="hint">(retrospective, ending now)</span></label>
+        <label>Relative investigation window</label>
         <input type="range" id="iStage" min="0" max="2" step="1" value="1" class="scope-slider">
         <div class="slider-labels"><span>Short</span><span>Medium</span><span>Long</span></div>
         <div class="scope-readout" id="iStageReadout"></div>
@@ -125,7 +129,7 @@
       </div>
 
       <div class="fld full">
-        <button id="runInvestigate">Investigate IP</button>
+        <button id="runInvestigate">Run investigation</button>
         <span class="status-line" id="investigateStatus"></span>
       </div>
     </div>
@@ -197,18 +201,31 @@ function hopExample(hops) {
 function syncInvestigateScope() {
   const w = INVESTIGATION_WINDOWS[parseInt($('iStage').value, 10) || 0];
   const hops = parseInt($('iHops').value, 10) || 0;
-  $('iStageReadout').innerHTML = `<strong>${w.label}</strong> · ${w.text} · ends now`;
-  $('iHopReadout').innerHTML = `<strong>${hops} hop${hops === 1 ? '' : 's'}</strong> · ${esc(hopExample(hops))} · each connected address must later send traffic during this period`;
+  const fixed=$('iTimePreset').value!=='stage';
+  $('iStage').disabled=fixed;
+  $('iStageReadout').textContent = fixed?'Use the selected dates/time period above.':`${w.label} · ${w.text} · ends now`;
+  $('iHops').disabled=$('iEntityType').value!=='ip';
+  $('iHopReadout').innerHTML = $('iEntityType').value==='ip'?`<strong>${hops} hop${hops === 1 ? '' : 's'}</strong> · ${esc(hopExample(hops))} · each connected address must later send traffic during this period`:'Connection steps apply to IP investigations; host/account investigations show matching evidence directly.';
 }
 $('iStage').addEventListener('input', syncInvestigateScope);
 $('iHops').addEventListener('input', syncInvestigateScope);
+syncInvestigateScope();
+$('iTimePreset').insertAdjacentHTML('beforeend',MS.timeOptions);
+const incidentQuery=new URLSearchParams(location.search);
+if(['ip','host','account'].includes(incidentQuery.get('entity_type')))$('iEntityType').value=incidentQuery.get('entity_type');
+$('iIp').value=incidentQuery.get('entity')||incidentQuery.get('ip')||'';
+if(incidentQuery.get('from')&&incidentQuery.get('to')){$('iTimePreset').value='custom';$('iFrom').value=MS.localInput(incidentQuery.get('from'));$('iTo').value=MS.localInput(incidentQuery.get('to'));}
+$('investigateContext').textContent=incidentQuery.get('alert')?'Investigation from alert #'+incidentQuery.get('alert')+'. The incident period is preserved.':'';
+$('iTimePreset').onchange=()=>{const mins=Number($('iTimePreset').value);if(mins){const w=MS.timeWindow(mins);$('iFrom').value=MS.localInput(w.from);$('iTo').value=MS.localInput(w.to);}syncInvestigateScope();};
+['iFrom','iTo'].forEach(id=>$(id).oninput=()=>{$('iTimePreset').value='custom';syncInvestigateScope();});
+$('iEntityType').onchange=()=>{if($('iEntityType').value!=='ip'&&$('iTimePreset').value==='stage'){$('iTimePreset').value='1440';$('iTimePreset').onchange();}syncInvestigateScope();};
 syncInvestigateScope();
 
 $('runInvestigate').addEventListener('click', async () => {
   const ip = $('iIp').value.trim();
   const status = $('investigateStatus');
   if (!ip) {
-    status.textContent = 'Enter an IP address to investigate.';
+    status.textContent = 'Enter an address, host or account to investigate.';
     status.className = 'status-line err';
     return;
   }
@@ -218,9 +235,15 @@ $('runInvestigate').addEventListener('click', async () => {
   status.className = 'status-line';
   $('runInvestigate').disabled = true;
   try {
+    const body={ip,stage:w.stage,hops,entity_type:$('iEntityType').value};
+    const preset=$('iTimePreset').value;
+    if(preset!=='stage'){
+      const period=Number(preset)?MS.timeWindow(Number(preset)):{from:new Date($('iFrom').value).toISOString(),to:new Date($('iTo').value).toISOString()};
+      Object.assign(body,period);
+    }
     const r = await fetch('/api/investigate/ip', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ip, stage: w.stage, hops })
+      body: JSON.stringify(body)
     });
     const data = await r.json();
     if (!r.ok || data.error) {
@@ -229,9 +252,10 @@ $('runInvestigate').addEventListener('click', async () => {
       return;
     }
     status.textContent = '';
+    const u=new URLSearchParams(location.search);u.set('entity',ip);u.set('entity_type',body.entity_type);u.set('from',data.window_start);u.set('to',data.window_end);history.replaceState({},'',location.pathname+'?'+u);
     renderInvestigation(data);
     $('resultsPanel').scrollIntoView({ behavior: 'smooth' });
-  } finally {
+  } catch(e){ status.textContent='Investigation could not finish: '+e.message;status.className='status-line err'; } finally {
     $('runInvestigate').disabled = false;
   }
 });
@@ -239,7 +263,11 @@ $('runInvestigate').addEventListener('click', async () => {
 function renderInvestigation(data) {
   const mins = data.lookback_minutes || 0;
   const span = mins >= 60 ? `${(mins / 60).toFixed(mins % 60 ? 1 : 0)}h` : `${mins}m`;
-  let html = `<p class="muted"><strong>IP investigation:</strong> ${esc(data.root_entity)}</p>`;
+  let html = `<p class="muted"><strong>${esc(data.entity_type||'IP')} investigation:</strong> ${esc(data.root_entity)} · ${MS.timeHTML(data.window_start)} → ${MS.timeHTML(data.window_end)}</p>`;
+  if(data.candidate_count_capped)html+='<p class="muted">Showing the newest 200 matching events; narrow the period for more detail.</p>';
+  const logParams=new URLSearchParams({from:data.window_start,to:data.window_end,clock:'received',return:location.pathname+location.search});
+  if(data.entity_type==='host')logParams.set('host',data.root_entity);else if(data.entity_type==='account')logParams.set('feq_user.name',data.root_entity);else logParams.set('entity_ip',data.root_entity);
+  html+=`<p><a href="/?${logParams.toString()}">Search this incident period →</a></p>`;
   html += `<div class="scope-summary">
     <div class="scope-stat"><strong>WINDOW</strong>${esc(data.stage_label)} · ${span}</div>
     <div class="scope-stat"><strong>CONNECTION STEPS</strong>${data.entity_expansion_max_depth}</div>
@@ -261,7 +289,7 @@ function renderInvestigation(data) {
       `<a href="/?ids=${h.relationship_event_id}" target="_blank">#${h.relationship_event_id}</a><div class="sample">${esc(short(h.relationship_seen_at))}</div>`,
       `<a href="/?ids=${h.source_proof_event_id}" target="_blank">#${h.source_proof_event_id}</a><div class="sample">${esc(short(h.source_proof_seen_at))}</div>`
     ])));
-  } else {
+  } else if(!data.entity_type||data.entity_type==='ip') {
     html += '<p class="muted">No additional connections met the follow-up requirement. Try a longer time period or review the original address activity.</p>';
   }
 
@@ -269,7 +297,7 @@ function renderInvestigation(data) {
   if (events.length) {
     html += '<h3 style="font-size:13px;margin:16px 0 6px;">Investigation evidence</h3>';
     html += tableWrap(['#', 'Time', 'Source', 'Destination', 'Severity', 'App', 'Message'], events.map(e => row([
-      `<a href="/?ids=${e.id}" target="_blank">#${e.id}</a>`, mono(short(e.received_at)), mono(e.source_ip || '—'), mono(e.destination || '—'),
+      `<a href="/?ids=${e.id}" target="_blank">#${e.id}</a>`, MS.timeHTML(e.received_at), mono(e.source_ip || '—'), mono(e.destination || '—'),
       esc(e.severity || '—'), esc(e.app_name || '—'), `<div class="sample">${esc(e.message || '')}</div>`
     ])));
   } else {

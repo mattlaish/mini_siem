@@ -40,6 +40,11 @@ RUNTIME_SECRET_PATTERNS = (
     "*.db",
     "*.db-wal",
     "*.db-shm",
+    "*.sqlite3",
+    "*.sqlite3-wal",
+    "*.sqlite3-shm",
+    "*.ingest/*",
+    "ingest-spool/*",
 )
 REQUIRED_FILES = {
     "README.md": 100,
@@ -51,6 +56,15 @@ REQUIRED_FILES = {
     "DEPLOYMENT.md": 100,
     "db.py": 1000,
     "listener.py": 100,
+    "ingest_journal.py": 1000,
+    "event_work.py": 1000,
+    "durable_ingest.py": 1000,
+    "collection_status.py": 1000,
+    "web_blueprints/workflow.py": 1000,
+    "static/workflow.js": 1000,
+    "static/sources.js": 1000,
+    "static/log_workflow.js": 1000,
+    "templates/sources.html": 1000,
     "dashboard.py": 100,
     "configure-db.py": 500,
     "install-services.sh": 1000,
@@ -111,7 +125,11 @@ def sha256(path: Path) -> str:
 
 def _matches_runtime_secret(rel: str) -> bool:
     name = Path(rel).name
-    return any(fnmatch.fnmatch(name, pat) for pat in RUNTIME_SECRET_PATTERNS)
+    # Match directories too: lock/stop files reveal runtime state even when
+    # their basenames do not have a SQLite suffix.
+    return (any(part == "ingest-spool" or part.endswith(".ingest") for part in Path(rel).parts[:-1])
+            or any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(rel, pat)
+                   for pat in RUNTIME_SECRET_PATTERNS))
 
 
 def _zip_info_for_path(path: Path, rel: str) -> zipfile.ZipInfo:

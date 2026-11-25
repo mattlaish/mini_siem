@@ -638,7 +638,7 @@ class Storage:
         dbmod.ensure_runtime_ready(cfg)
         self.conn = dbmod.connect(cfg)
         self.backend = self.conn.backend
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
 
         # --- Commit batching (defends slow-disk servers against per-event
         # fsync cost). Insert stays synchronous so log_id is available for
@@ -1074,6 +1074,7 @@ class ListenerRuntimeReporter:
         self._sources = {}
         self._thread = threading.Thread(target=self._run, daemon=True, name="runtime-health")
         self._pipeline = None
+        self._previous_sample = None
 
     def set_threads(self, threads):
         self._threads = list(threads or [])
@@ -1141,6 +1142,20 @@ class ListenerRuntimeReporter:
                             "ingest_mode": stats["mode"], "ingest_workers": stats["workers"],
                             "ingest_workers_alive": stats["workers_alive"],
                             "ingest_restarts": stats.get("restarts", 0)})
+            if "journal" in stats:
+                payload.update(journal=stats["journal"], event_work=stats["event_work"],
+                               detection_workers=stats["detection_workers"],
+                               detection_workers_alive=stats["detection_workers_alive"])
+                from collection_status import local_snapshot, sample_rates
+                observation = local_snapshot(self.db_config, include_sources=False)
+                payload["effective_settings"] = stats.get("effective_settings")
+                payload["generation"] = stats.get("generation")
+                payload["rates"], self._previous_sample = sample_rates(observation, self._previous_sample)
+                if (stats["worker_errors"] or stats["journal"]["blocked_sources"]
+                        or stats["event_work"] is None or stats["event_work"]["retrying"]
+                        or stats["detection_workers_alive"] < stats["detection_workers"]):
+                    ingest_state = "DEGRADED"
+                payload["processed_events"], payload["failed_events"] = stats["processed"], stats["failed"]
             if stats["mode"] == "processes":
                 # Children store and detect; their counters are authoritative.
                 payload["processed_events"], payload["failed_events"] = stats["processed"], stats["failed"]
@@ -1203,7 +1218,7 @@ def main():
     ap.add_argument("--ingest-processes", default=None,
                     help='ingest processes: a number, or "auto" to size from this machine (overrides db-config.json "ingest")')
     ap.add_argument("--ingest-threads", default=None, help="worker threads when running one ingest process")
-    ap.add_argument("--ingest-queue", default=None, help="queued messages per ingest process before UDP drops")
+    ap.add_argument("--ingest-queue", default=None, help="legacy memory-queue setting; durable reception uses ingest.spool_max_bytes")
     args = ap.parse_args()
 
     db_cfg = dbmod.load_config(args.db_config, sqlite_fallback=args.db,
@@ -1235,51 +1250,19 @@ def main():
     for warning in ingest["warnings"]:
         print(f"[ingest] warning: {warning}")
     if ingest["mode"] == "processes":
-        print(f"[ingest] {ingest['processes']} processes, {ingest['queue_size']} queued messages each "
+        print(f"[ingest] {ingest['processes']} source-owned receive processes "
               f"(processes: {ingest['source']['processes']})")
     else:
-        print(f"[ingest] 1 process, {ingest['threads']} worker threads, {ingest['queue_size']} queued messages "
+        print(f"[ingest] 1 process, {ingest['threads']} source-owned receive threads "
               f"(threads: {ingest['source']['threads']})")
 
-    storage = Storage(db_config=db_cfg)
-    fields = FieldIndexer(storage)      # also keeps the parser's source profiles current
+    from durable_ingest import DurableIngest
+    pipeline = DurableIngest(db_cfg, processes=ingest['processes'], threads=ingest['threads'], listen_port=ports[0])
+    print(f"[ingest] journal payload limit {pipeline.journal.limit} bytes; {pipeline.detection_count} event workers")
+    if pipeline.owner is None:
+        raise RuntimeError('Another receive-worker generation still owns this spool; wait for it to stop')
     runtime_reporter = ListenerRuntimeReporter(db_cfg)
-    engine = None
 
-    if ingest["mode"] == "processes":
-        from ingest_workers import ProcessIngest
-        pipeline = ProcessIngest(db_cfg, ingest["processes"], ingest["queue_size"], listen_port=ports[0])
-    else:
-        engine = RuleEngine(storage)
-        engine.start_monitor()
-        forwarders = ForwarderManager(storage, listen_port=ports[0])
-        ioc = IOCMatcher(storage)
-
-        def process_message(raw, source_ip, received_at=None):
-            try:
-                event = parse_syslog(raw, source_ip)
-                if received_at:
-                    event["received_at"] = received_at
-                extracted_fields = fields.extract(event)
-                log_id = storage.insert_log(event, fields=extracted_fields)
-                # Preserve unidentified-source diagnostics without a second write
-                # path; raw/log_fields/security_events were committed together.
-                try:
-                    fields._maybe_capture_unidentified(log_id, event, len(extracted_fields))
-                except Exception:
-                    pass
-                engine.process(log_id, event, fields=extracted_fields)
-                ioc.process(log_id, event)
-                forwarders.forward(event)  # relay the original raw message downstream
-                runtime_reporter.record_success(event.get("received_at"), source_ip=source_ip)
-                sev = event["severity"] or "-"
-                print(f"[{event['received_at']}] {source_ip} [{sev}] {event['message'][:120]}")
-            except Exception as exc:
-                runtime_reporter.record_failure(exc, source_ip=source_ip)
-                raise
-
-        pipeline = IngestPipeline(storage, worker_count=ingest["threads"], queue_size=ingest["queue_size"],
-                                  process=process_message)
     runtime_reporter.set_pipeline(pipeline)
 
     def receiver(transport):
@@ -1288,10 +1271,12 @@ def main():
         def on_message(raw, source_ip):
             received_at = datetime.now(timezone.utc).isoformat()
             accepted = pipeline.submit(raw, source_ip, transport=transport, received_at=received_at)
-            if accepted and ingest["mode"] == "processes":
+            if accepted:
                 runtime_reporter.record_success(received_at, source_ip=source_ip)   # per-sender arrival
             elif not accepted:
                 runtime_reporter.record_drop(source_ip)
+                if transport == "tcp":
+                    raise OSError("Receive buffer is full")
         return on_message
 
     threads = []
@@ -1319,14 +1304,10 @@ def main():
     try:
         while True:
             time.sleep(1)
-            if ingest["mode"] == "processes":
-                pipeline.supervise()
     except KeyboardInterrupt:
-        print("\nShutting down: finishing queued messages (up to 10 seconds).")
+        print("\nShutting down: completing active transactions; queued work resumes on restart.")
     finally:
-        pipeline.stop(drain=True, timeout=10)
-        if engine is not None:
-            engine.stop_monitor()
+        pipeline.stop(drain=True, timeout=30)
         runtime_reporter.stop()
 
 

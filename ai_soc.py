@@ -756,8 +756,37 @@ _MANUAL_INVESTIGATION_MAX_HOPS = 4
 _MANUAL_INVESTIGATION_MAX_ENTITIES = 24
 
 
+def investigation_window(start, end):
+    """Explicit incident windows are UTC, bounded and independent of wall time."""
+    a, b = _parse_utc(start), _parse_utc(end)
+    if not a or not b or b <= a:
+        raise ValueError("Choose valid start/end timestamps with the end after the start")
+    if b - a > timedelta(days=31):
+        raise ValueError("Investigations support at most 31 days per request")
+    return a, b
+
+
+def gather_named_investigation(conn, entity, kind, time_from, time_to):
+    """Bounded host/account evidence using the same receipt clock as IP pivots."""
+    if kind not in {"host", "account"} or not isinstance(entity, str) or not 1 <= len(entity.strip()) <= 256:
+        raise ValueError("Choose a host or account using 1–256 characters")
+    a, b = investigation_window(time_from, time_to)
+    predicate = ("LOWER(l.hostname)=?" if kind == "host" else
+        "EXISTS (SELECT 1 FROM log_fields f WHERE f.log_id=l.id AND f.field IN ('user.name','user','username','usr','suser') AND f.value_norm=?)")
+    sql = ("SELECT l.id,l.received_at,l.source_ip,l.peer_ip,l.destination,l.hostname,l.app_name,l.severity,l.message "
+           "FROM logs l WHERE " + predicate + " AND l.received_at>=? AND l.received_at<=? ORDER BY l.received_at DESC,l.id DESC LIMIT 201")
+    rows = [dict(row) for row in conn.execute(sql, (entity.strip().casefold(), a.isoformat(), b.isoformat()))]
+    events = rows[:200]
+    return {"type": "entity_investigation", "root_entity": entity.strip(), "entity_type": kind,
+            "stage": "custom", "stage_label": "Incident window", "lookback_minutes": (b-a).total_seconds()/60,
+            "window_start": a.isoformat(), "window_end": b.isoformat(), "requested_hops": 0,
+            "entity_expansion_max_depth": 0, "entity_expansion_max_entities": 1,
+            "investigation_entities": [entity.strip()], "entity_hops": [], "events": events,
+            "evidence_count": len(events), "candidate_count": len(rows), "candidate_count_capped": len(rows) > 200}
+
+
 def gather_ip_investigation(conn, entity_ip: str, stage: str = "medium", max_depth: int = 1,
-                            *, anchor=None):
+                            *, anchor=None, time_from=None, time_to=None):
     """Run a bounded, deterministic manual investigation starting from one IP.
 
     This is the server-side engine behind /correlate -> Investigate.  Unlike
@@ -797,6 +826,9 @@ def gather_ip_investigation(conn, entity_ip: str, stage: str = "medium", max_dep
     lookback_minutes = _MANUAL_INVESTIGATION_LOOKBACK_MINUTES[stage]
     window_start = anchor_dt - timedelta(minutes=lookback_minutes)
     window_end = anchor_dt
+    if time_from is not None or time_to is not None:
+        window_start, window_end = investigation_window(time_from, time_to)
+        lookback_minutes = (window_end - window_start).total_seconds() / 60
     stage_window = inv_profiles.PROFILES["generic"].stages[stage]
     max_entities = min(_MANUAL_INVESTIGATION_MAX_ENTITIES, max(1, 1 + max_depth * 5))
 
@@ -861,6 +893,7 @@ def gather_ip_investigation(conn, entity_ip: str, stage: str = "medium", max_dep
     return {
         "type": "ip_investigation",
         "root_entity": root,
+        "entity_type": "ip",
         "stage": stage,
         "stage_label": stage.title(),
         "lookback_minutes": lookback_minutes,

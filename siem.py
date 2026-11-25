@@ -16,8 +16,8 @@ Options (all optional):
     --dashboard-port 8080
     --no-dashboard          run the listener only
 
-The individual scripts (listener.py / dashboard.py) still work on their
-own if you ever want to run them on separate machines.
+The individual scripts (listener.py / dashboard.py) still work as separate
+services on one host. They must share the same local receive journal.
 
 Note: running this combined process with sudo (for port 514) means the
 dashboard also runs as root. Keep --dashboard-host on 127.0.0.1 and use
@@ -26,15 +26,13 @@ options in the README to avoid root entirely.
 """
 
 import argparse
+from datetime import datetime, timezone
+import signal
 import sys
 import threading
 import time
 
-from listener import Storage, parse_syslog, tcp_listener, udp_listener
-from rules import RuleEngine
-from forwarder import ForwarderManager
-from threatintel import IOCMatcher
-from normalize import FieldIndexer
+from listener import ListenerRuntimeReporter, tcp_listener, udp_listener
 import dashboard
 import db as dbmod
 
@@ -79,39 +77,45 @@ def main():
     if not ports:
         ports = [514]
     print(f"[listen] syslog ports: {', '.join(map(str, ports))}")
-    storage = Storage(db_config=db_cfg)
-    engine = RuleEngine(storage)
-    engine.start_monitor()
-    forwarders = ForwarderManager(storage, listen_port=ports[0])
-    ioc = IOCMatcher(storage)
-    fields = FieldIndexer(storage)
+    import capacity
+    from durable_ingest import DurableIngest
+    ingest = capacity.ingest_settings(db_cfg)
+    pipeline = DurableIngest(db_cfg, processes=ingest["processes"], threads=ingest["threads"], listen_port=ports[0])
+    if pipeline.owner is None:
+        raise RuntimeError("Another receive-worker generation still owns this spool; wait for it to stop")
+    runtime_reporter = ListenerRuntimeReporter(db_cfg)
+    runtime_reporter.set_pipeline(pipeline)
 
-    def on_message(raw: str, source_ip: str):
-        event = parse_syslog(raw, source_ip)
-        extracted = fields.extract(event)
-        log_id = storage.insert_log(event, fields=extracted)
-        engine.process(log_id, event, fields=extracted)
-        ioc.process(log_id, event)
-        forwarders.forward(event)
-        sev = event["severity"] or "-"
-        print(f"[{event['received_at']}] {source_ip} [{sev}] {event['message'][:120]}")
+    def receiver(transport):
+        def on_message(raw, source_ip):
+            received_at = datetime.now(timezone.utc).isoformat()
+            accepted = pipeline.submit(raw, source_ip, transport=transport, received_at=received_at)
+            if accepted:
+                runtime_reporter.record_success(received_at, source_ip=source_ip)
+            else:
+                runtime_reporter.record_drop(source_ip)
+                if transport != "udp":
+                    raise OSError("Receive buffer is full")
+            return accepted
+        return on_message
 
     threads = []
     for p in ports:
         if args.protocol in ("udp", "both"):
             threads.append(threading.Thread(
-                target=udp_listener, args=(args.host, p, on_message), daemon=True))
+                target=udp_listener, args=(args.host, p, receiver("udp"), ingest["udp_buffer_kb"] * 1024), daemon=True))
         if args.protocol in ("tcp", "both"):
             threads.append(threading.Thread(
-                target=tcp_listener, args=(args.host, p, on_message), daemon=True))
+                target=tcp_listener, args=(args.host, p, receiver("tcp")), daemon=True))
+
+    runtime_reporter.set_threads(threads)
 
     if not args.no_dashboard:
         dashboard.DB_CONFIG = db_cfg
         dashboard.init_auth(args.auth_config)
-        # Let the dashboard's HTTP API receiver push logs through the SAME
-        # pipeline the syslog listener uses (parse->store->rules->ioc->fields->
-        # forward), so API-ingested logs are processed identically.
-        dashboard.set_ingest_hook(on_message, storage)
+        # API acceptance persists to the same journal; storage and checks run
+        # independently, just as they do for device syslog.
+        dashboard.set_ingest_hook(receiver("api"), None)
         dashboard.start_triage_worker()
         dashboard.start_automation_workers()
         def run_dashboard():
@@ -123,18 +127,24 @@ def main():
 
     for t in threads:
         t.start()
+    runtime_reporter.start()
 
     dash = ("disabled" if args.no_dashboard
             else f"http://{args.dashboard_host}:{args.dashboard_port}")
     print(f"mini-SIEM running — syslog {args.protocol} on {args.host}:{','.join(map(str, ports))}, "
           f"dashboard: {dash}, db: {dbmod.describe(db_cfg)}")
     print("Press Ctrl+C to stop.")
+    def terminate(_signum, _frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, terminate)
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
         print("\nShutting down.")
-        sys.exit(0)
+    finally:
+        pipeline.stop()
+        runtime_reporter.stop()
 
 
 if __name__ == "__main__":

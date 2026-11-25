@@ -212,6 +212,78 @@ def test_index_design_applied(pg_cfg):
     assert {"idx_se_message_terms_gin", "idx_lf_exact_digest", "idx_lf_prefix_v2"} <= idx
 
 
+def test_durable_ingest_receipts_jobs_and_split_permissions(pg_cfg, tmp_path):
+    from psycopg2 import sql
+    from ingest_journal import Journal
+    from event_work import EventWorker, store_batch
+    from listener import Storage
+    from tools.postgres_privilege_boundary import _apply_grants
+    from tools.postgres_upgrade_existing import _upgrade_existing_owner_schema
+
+    db.initialize(pg_cfg)
+    conn = db.connect(pg_cfg)
+    conn.execute("DROP TABLE event_work, ingest_receipts")
+    conn.execute("DELETE FROM schema_migrations WHERE version=45")
+    conn.commit()
+    conn.close()
+    assert 45 in _upgrade_existing_owner_schema(pg_cfg)
+    pg_cfg["ingest"] = {"spool_directory": str(tmp_path / "journal")}
+    roles = {name: name + "_" + pg_cfg["postgres"]["dbname"].rsplit("_", 1)[-1]
+             for name in ("runtime", "ingest", "dashboard", "maintenance")}
+    raw = psycopg2.connect(dbname=pg_cfg["postgres"]["dbname"], **_admin())
+    try:
+        _apply_grants(raw, **{name + "_role": role for name, role in roles.items()})
+        with raw.cursor() as cur:
+            cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["dashboard"])))
+            cur.execute("SELECT has_table_privilege(current_user,'event_work','UPDATE'), "
+                        "has_table_privilege(current_user,'ingest_receipts','INSERT')")
+            assert cur.fetchone() == (False, False)
+        raw.rollback()
+    finally:
+        raw.close()
+    journal = Journal(pg_cfg)
+    journal.submit("critical evidence", "192.0.2.1")
+    rows = journal.next_batch(0, 1)
+    store = Storage(db_config=pg_cfg)
+    try:
+        store.conn.execute_raw('SET ROLE "' + roles["ingest"] + '"')
+        store.conn.commit()
+        store_batch(store, rows, lambda _: {})
+        store_batch(store, rows, lambda _: {})
+        assert store.conn.execute("SELECT COUNT(*) n FROM logs").fetchone()["n"] == 1
+        store.conn.commit()
+    finally:
+        store.close()
+    worker = EventWorker(pg_cfg)
+    try:
+        worker.real.execute_raw('SET ROLE "' + roles["ingest"] + '"')
+        worker.real.commit()
+        for stage in ("rules", "ioc", "forward"):
+            assert worker.run_once(stage)
+        assert worker.real.execute("SELECT log_id FROM event_work").fetchone() is None
+    finally:
+        worker.close()
+
+
+def test_one_rule_counter_owner_across_postgres_receive_pools(pg_cfg):
+    from event_work import EventWorker
+    db.initialize(pg_cfg)
+    first = EventWorker(pg_cfg)
+    second = EventWorker(pg_cfg)
+    try:
+        assert len(first.owned_buckets) == 256
+        assert not second.owned_buckets
+        assert second.run_once("rules") is False
+        first.close()
+        first = None
+        second._claim_rule_buckets()
+        assert len(second.owned_buckets) == 256
+    finally:
+        if first:
+            first.close()
+        second.close()
+
+
 def test_compact_search_fields_clock_and_literal_filters(pg_cfg, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from urllib.parse import urlencode
@@ -425,5 +497,57 @@ def test_detection_config_and_concurrent_duplicate_evidence(pg_cfg):
         row = store.conn.execute("SELECT log_ids,description FROM alerts WHERE id=?", (emitted[0],)).fetchone()
         assert set(map(int, row["log_ids"].split(","))) == set(ids)
         assert detection.describe_alert(dict(row))["detection_evidence"]["occurrences"] == 2
+    finally:
+        store.close()
+
+
+def test_operator_receipt_clock_literal_filters_and_cloud_source(pg_cfg, monkeypatch):
+    """An incident window must survive a skewed device clock and field lookup."""
+    from datetime import datetime, timedelta, timezone
+    import dashboard
+    from listener import Storage, parse_syslog
+    db.initialize(pg_cfg)
+    store = Storage(db_config=pg_cfg)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    try:
+        event = parse_syslog("cloud evidence", "cloud-source")
+        event.update(received_at=now.isoformat(), device_timestamp=(now-timedelta(days=2)).isoformat(), hostname="WEB1")
+        log_id = store.insert_log(event, fields={"query": "!special*%", "user.name": "alice"})
+        monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+        args = {"clock": "received", "from": (now-timedelta(minutes=5)).isoformat(), "to": (now+timedelta(minutes=5)).isoformat(),
+                "peer": "cloud-source", "fields": "query,user.name"}
+        for key, value in (("feq_query", "!special*%"), ("fpre_query", "!special*"), ("fcontains_query", "special*%")):
+            rows = dashboard._query_logs_extracted({**args, key: value}, 10, "id,received_at,peer_ip,hostname")
+            assert [row["id"] for row in rows] == [log_id]
+            assert datetime.fromisoformat(rows[0]["received_at"]) == now
+            assert rows[0]["extracted"]["user.name"] == "alice"
+        from urllib.parse import urlencode
+        with dashboard.app.test_request_context("/api/logs/facets?"+urlencode({**args,"field":"query"})):
+            values = dashboard.api_logs_facets().get_json()["values"]
+            assert values == [{"value":"!special*%","count":1}]
+        import ai_soc
+        result=ai_soc.gather_named_investigation(store.conn,"alice","account",args["from"],args["to"])
+        assert [row["id"] for row in result["events"]] == [log_id]
+    finally:
+        store.close()
+
+
+def test_operator_work_observations_use_original_receive_source(pg_cfg, tmp_path):
+    import collection_status
+    from ingest_journal import Journal
+    from listener import Storage
+    from event_work import store_batch
+    db.initialize(pg_cfg)
+    pg_cfg["ingest"] = {"spool_directory": str(tmp_path / "spool")}
+    journal=Journal(pg_cfg)
+    journal.submit("actor 203.0.113.5", "Cloud-Source")
+    store=Storage(db_config=pg_cfg)
+    try:
+        batch=journal.next_batch(0,1)
+        store_batch(store,batch,lambda _: {})
+        journal.acknowledge(batch)
+        rows,partial,failures=collection_status.work_snapshot(store.conn)
+        assert rows[0]["source"]=="cloud-source" and rows[0]["rules_pending"]==1
+        assert not partial and not failures
     finally:
         store.close()

@@ -164,7 +164,7 @@
     drawer.hidden = false; $('aqWrap').classList.add('drawer-open');
     drawer.innerHTML = '<p class="muted">Loading alert…</p>';
     try {
-      const [wf, ev] = await Promise.all([api(`/api/alerts/${id}/workflow`), api(`/api/detection/alerts/${id}/evidence`)]);
+      const [wf, ev, context] = await Promise.all([api(`/api/alerts/${id}/workflow`), api(`/api/detection/alerts/${id}/evidence`),api(`/api/alerts/${id}/context`).catch(()=>null)]);
       if (openId !== id) return;
       const a = {...wf.alert, ...(ev.alert || {})};
       const st = status(a);
@@ -174,8 +174,16 @@
         || '<div class="muted">No status or assignment changes yet.</div>';
       const options = [st, ...(NEXT[st] || [])].map(s => `<option value="${s}"${s === st ? ' selected' : ''}>${s === st ? MS.label(s) + ' (current)' : MS.label(s)}</option>`).join('');
       const events = (ev.events || []).map(e => `#${e.id} · received ${MS.fmtTime(e.received_at)}\n${e.raw}`).join('\n\n');
+      let contextLinks='';
+      if(context?.window){
+        const back=location.pathname+location.search;
+        contextLinks='<div class="aq-context-links">'+(context.entities||[]).map(entity=>`<a class="aq-context" href="/correlate?${esc(new URLSearchParams({entity:entity.value,entity_type:entity.kind,...context.window,alert:id,return:back}).toString())}">Investigate ${esc(entity.kind)}: ${esc(entity.value)}</a>`).join('')
+          +`<a class="aq-context" href="/detection-rules?${esc(new URLSearchParams({sample_alert:id,rule:context.rule_id,return:back}).toString())}">Test the rule with this event</a></div>`;
+      }
+      const position=rows.findIndex(row=>row.id===id);
       drawer.innerHTML = `
         <h2><span>Alert #${a.id}</span><button type="button" id="aqClose" aria-label="Close detail">Close</button></h2>
+        <p class="muted">${position>=0?`Alert ${position+1} of ${rows.length} loaded`:'This alert is outside the current filters'}</p>${contextLinks}
         <div><span class="badge sev-${esc(a.severity)}">${esc(MS.alertSeverity(a.severity))}</span> <strong>${esc(MS.label(a.rule_name))}</strong></div>
         <p style="font-size:13px;line-height:1.5;">${esc(a.description)}</p>
         <dl><dt>Created</dt><dd>${MS.timeHTML(a.created_at, true)}</dd><dt>Source</dt><dd>${esc(a.source_ip || '—')}</dd>
@@ -184,7 +192,7 @@
           <label>Status<select name="status">${options}</select></label>
           <label>Assignee<input name="assignee" value="${esc(a.workflow_assignee || '')}" placeholder="unassigned"></label>
           <label>Note<textarea name="note" rows="2" placeholder="What you found / why"></textarea></label>
-          <div><button type="submit" class="btn-primary">Save</button>
+          <div><button type="submit" class="btn-primary">Save</button><button type="submit" name="next" value="1">Save and next</button>
             <a href="/?ids=${esc(a.log_ids || '')}" style="margin-left:10px;font-size:12px;">Open related logs →</a></div>
         </form>` : `<p class="muted">Read-only: analyst or administrator role is needed to change alerts. <a href="/?ids=${esc(a.log_ids || '')}">Open related logs →</a></p>`}
         <h3 style="font-size:13px;margin:14px 0 4px;">History</h3><div class="aq-hist">${history}</div>
@@ -192,15 +200,26 @@
         ${events ? `<pre>${esc(events)}</pre>` : '<p class="muted">No linked events are currently available here. Check Log Search for archived evidence.</p>'}
         <p class="muted" style="font-size:11px;">${esc(ev.note || '')}</p>`;
       $('aqClose').onclick = close;
+      if(context?.window)drawer.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{
+        const list=$('aqRows').closest('.table-scroll');
+        try{sessionStorage.setItem('mini-siem-alert-position',JSON.stringify({query:location.search,id,loaded:rows.length,scroll:list?.scrollTop||0}));}catch{}
+        if(a.getAttribute('href')?.startsWith('/?ids=')){const url=new URL(a.href,location.origin);url.searchParams.set('return',location.pathname+location.search);a.href=url.pathname+url.search;}
+      }));
       if($('aqForm'))['input','change'].forEach(event=>$('aqForm').addEventListener(event,()=>{drawerDirty=true;}));
       if ($('aqForm')) $('aqForm').onsubmit = async e => {
         e.preventDefault();
         const f = e.target, body = {status: f.status.value, assignee: f.assignee.value.trim(), note: f.note.value.trim()};
+        const advance=e.submitter?.name==='next',nextIds=rows.slice(Math.max(0,rows.findIndex(a=>a.id===id)+1)).map(a=>a.id);
         if(saving)return;saving=true;f.querySelectorAll('input,select,textarea,button').forEach(el=>el.disabled=true);
         try {
           await save(id, body);drawerDirty=false;
           MS.toast(`Alert #${id} saved (${MS.label(body.status)}).`, 'success');
-          await load();saving=false;open(id);
+          await load();saving=false;
+          if(advance){
+            const next=nextIds.find(candidate=>rows.some(a=>a.id===candidate));
+            if(next){select(rows.findIndex(a=>a.id===next));await open(next);}
+            else{openId=null;syncUrl();drawer.innerHTML='<h2>Finished this loaded queue</h2><p>No later alert remains in the current loaded results. Close this panel to change filters or load older alerts.</p><button id="aqClose" type="button">Close</button>';$('aqClose').onclick=close;}
+          }else open(id);
         } catch (err) { MS.toast(err.message, 'error'); } finally{saving=false;f.querySelectorAll('input,select,textarea,button').forEach(el=>el.disabled=false);}
       };
     } catch (err) {
@@ -284,7 +303,13 @@
     } catch (e) { /* rule filter stays "All rules" */ }
     const initial = restore();
     await load();
-    if (initial) open(+initial);
+    let previous=null;try{previous=JSON.parse(sessionStorage.getItem('mini-siem-alert-position')||'null');}catch{}
+    if(previous&&previous.query===location.search){
+      const wanted=Math.min(previous.loaded||500,5000);
+      while(rows.length<wanted&&!$('aqOlder').hidden){const before=rows.length;await load({append:true});if(rows.length===before)break;}
+    }
+    if (initial) await open(+initial);
+    try{const saved=JSON.parse(sessionStorage.getItem('mini-siem-alert-position')||'null');if(saved&&saved.query===location.search){const list=$('aqRows').closest('.table-scroll');if(list)list.scrollTop=saved.scroll;select(rows.findIndex(a=>a.id===saved.id));}}catch{}
     let busy = false;
     const tick = () => {
       if (busy || document.hidden) return;   // no stacked polls, none in a background tab

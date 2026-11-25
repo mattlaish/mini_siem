@@ -26,3 +26,28 @@ def set_role(dashboard, client, role):
     try:
         conn.execute("UPDATE users SET role=? WHERE username=?", (role, username)); conn.commit()
     finally: conn.close()
+
+
+def flush_received(config):
+    """Run the real receive and check stages before asserting search/alerts."""
+    from ingest_journal import Journal
+    from listener import Storage
+    from normalize import FieldIndexer
+    from event_work import EventWorker, STAGES, store_batch
+
+    journal = Journal(config)
+    store = Storage(db_config=config)
+    try:
+        fields = FieldIndexer(store, background=False)
+        while rows := journal.next_batch(0, 1):
+            store_batch(store, rows, fields.extract)
+            journal.acknowledge(rows)
+    finally:
+        store.close()
+    worker = EventWorker(config)
+    try:
+        while any([worker.run_once(stage) for stage in STAGES]):
+            pass
+        assert worker.real.execute("SELECT log_id FROM event_work LIMIT 1").fetchone() is None
+    finally:
+        worker.close()
