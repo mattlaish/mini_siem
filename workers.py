@@ -429,6 +429,10 @@ def fetch_feed(conn, feed: dict, resolve_key_fn=None):
     resolve_key_fn(feed) -> plaintext API key/token, if the feed needs one
     (caller decrypts from key_encrypted — see dashboard._resolve_feed_key)."""
     import threatintel as ti
+    import ioc_connector
+    import ioc_quality
+    if ioc_quality.get(conn, ioc_connector.PROFILE + str(feed["id"])):
+        return {"ok": False, "error": "JSON feeds must run as queued imports"}
     try:
         url, headers = _feed_auth(feed, resolve_key_fn)
         # max_bytes=None: feeds can be thousands of lines; the 2000-char
@@ -448,9 +452,13 @@ def fetch_feed(conn, feed: dict, resolve_key_fn=None):
         default_threat=feed.get("threat") or "",
         source=feed["name"], severity=feed.get("severity") or "warning")
     added, skipped = 0, 0
+    ioc_connector._lock_job(conn, feed["id"])
+    if ioc_quality.get(conn, ioc_connector.PROFILE + str(feed["id"])):
+        conn.rollback()
+        return {"ok": False, "error": "Feed changed to JSON while the request was running"}
+    ti.publication_lock(conn)
     for item in parsed:
-        dup = conn.execute("SELECT id FROM iocs WHERE ioc_type=? AND value_norm=?",
-                           (item["ioc_type"], item["value_norm"])).fetchone()
+        dup = ti.existing_indicator(conn, item["ioc_type"], item["value_norm"])
         if dup:
             skipped += 1
             continue
@@ -480,7 +488,17 @@ class FeedRefresher:
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._json_loop, daemon=True).start()
         print("[feeds] refresher started")
+
+    def _json_loop(self):
+        from ioc_connector import run_pending
+
+        while not self._stop.wait(3):
+            try:
+                run_pending(self.get_conn, lambda feed: _feed_auth(feed, self.resolve_key_fn))
+            except Exception:
+                print("[feeds] JSON job worker could not read or update the database")
 
     def stop(self):
         self._stop.set()
@@ -501,6 +519,9 @@ class FeedRefresher:
         return self.run_once()
 
     def run_once(self):
+        import ioc_connector
+        import ioc_quality
+
         conn = self.get_conn()
         try:
             feeds = [dict(r) for r in conn.execute(
@@ -512,6 +533,13 @@ class FeedRefresher:
                     age_h = (datetime.now(timezone.utc) - last).total_seconds() / 3600
                     due = age_h >= feed["refresh_hours"]
                 if due:
+                    if ioc_quality.get(conn, ioc_connector.PROFILE + str(feed["id"])):
+                        try:
+                            ioc_connector.enqueue(conn, feed["id"], "feed-refresher")
+                            conn.commit()
+                        except ValueError:
+                            conn.rollback()
+                        continue
                     r = fetch_feed(conn, feed, resolve_key_fn=self.resolve_key_fn)
                     print(f"[feeds] refreshed '{feed['name']}': {r}")
         finally:

@@ -6,7 +6,7 @@ content-addressing: every occurrence keeps its original log id and received_at,
 while identical event payloads (including raw text and extracted fields) are
 stored once.  ``mode=move`` may evict the *hot copy* only after a segment is
 committed, compacted, checksummed, cataloged, reopened, and verified.  The
-archived occurrence remains queryable through normal Log Search.
+archived occurrence remains readable from its sealed segment.
 
 This is intentionally lossless deduplication.  It does not collapse merely
 similar security events, because repetition can itself be detection evidence.
@@ -14,6 +14,7 @@ similar security events, because repetition can itself be detection evidence.
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -128,6 +129,13 @@ def _segment_schema(conn):
         CREATE INDEX IF NOT EXISTS idx_apf_payload ON archive_payload_fields(payload_id);
         CREATE INDEX IF NOT EXISTS idx_apf_field_value_norm
           ON archive_payload_fields(field, value_norm COLLATE NOCASE, payload_id);
+        CREATE TABLE IF NOT EXISTS archive_occurrence_fields (
+            occurrence_id INTEGER NOT NULL REFERENCES archive_occurrences(id),
+            original_id INTEGER NOT NULL,
+            payload_field_id INTEGER NOT NULL REFERENCES archive_payload_fields(id),
+            PRIMARY KEY(occurrence_id, original_id),
+            UNIQUE(occurrence_id, payload_field_id)
+        );
         DROP VIEW IF EXISTS logs;
         CREATE VIEW logs AS
           SELECT o.id AS id, o.received_at AS received_at,
@@ -138,9 +146,10 @@ def _segment_schema(conn):
           FROM archive_occurrences o JOIN archive_payloads p ON p.id=o.payload_id;
         DROP VIEW IF EXISTS log_fields;
         CREATE VIEW log_fields AS
-          SELECT pf.id AS id, o.id AS log_id, pf.field, pf.value, pf.value_norm
+          SELECT m.original_id AS id, o.id AS log_id, pf.field, pf.value, pf.value_norm
           FROM archive_occurrences o
-          JOIN archive_payload_fields pf ON pf.payload_id=o.payload_id;
+          JOIN archive_occurrence_fields m ON m.occurrence_id=o.id
+          JOIN archive_payload_fields pf ON pf.id=m.payload_field_id AND pf.payload_id=o.payload_id;
         """
     )
     try:
@@ -173,7 +182,7 @@ def _segment_schema(conn):
 def open_archive(path, readonly=True):
     path = str(path)
     if readonly:
-        raw = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True, check_same_thread=False)
+        raw = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False)
     else:
         raw = sqlite3.connect(path, check_same_thread=False)
     raw.row_factory = sqlite3.Row
@@ -204,8 +213,8 @@ def _canonical_payload(row, fields):
     )
     payload = {k: row[k] for k in keys}
     payload["fields"] = sorted(
-        [(str(f["field"]), "" if f["value"] is None else str(f["value"])) for f in fields],
-        key=lambda item: (item[0], item[1]),
+        [(f["field"], f["value"], f["value_norm"]) for f in fields],
+        key=lambda item: json.dumps(item, ensure_ascii=False, separators=(",", ":")),
     )
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")
@@ -243,12 +252,26 @@ def _insert_event(conn, row, fields):
     if have_fields is None and payload["fields"]:
         conn.executemany(
             "INSERT INTO archive_payload_fields(payload_id,field,value,value_norm) VALUES (?,?,?,?)",
-            [(payload_id, name, value, value.lower()) for name, value in payload["fields"]],
+            [(payload_id, name, value, norm) for name, value, norm in payload["fields"]],
         )
     conn.execute(
         "INSERT OR IGNORE INTO archive_occurrences(id,received_at,payload_id) VALUES (?,?,?)",
         (int(row["id"]), str(row["received_at"]), payload_id),
     )
+    # Content dedup remains independent of the per-occurrence original IDs.
+    # Map duplicate field tuples individually; no collapse of multiplicity.
+    slots = defaultdict(deque)
+    for f in conn.execute("SELECT id,field,value,value_norm FROM archive_payload_fields WHERE payload_id=? ORDER BY id", (payload_id,)):
+        slots[(f['field'], f['value'], f['value_norm'])].append(f['id'])
+    mappings = []
+    for f in sorted(fields, key=lambda r: int(r['id'])):
+        key = (f['field'], f['value'], f['value_norm'])
+        if int(f['id']) <= 0 or not slots[key]:
+            raise ArchiveError("Archive original field identity mismatch")
+        mappings.append((int(row['id']), int(f['id']), slots[key].popleft()))
+    if any(slots.values()):
+        raise ArchiveError("Archive field multiplicity mismatch")
+    conn.executemany("INSERT INTO archive_occurrence_fields(occurrence_id,original_id,payload_field_id) VALUES(?,?,?)", mappings)
     return payload_id
 
 
@@ -280,20 +303,37 @@ def _write_manifest(segment_path, meta):
     return path
 
 
+def _sync_sealed_segment(segment_path, manifest_path, new_dirs=()):
+    """Flush the sealed file, manifest and directory entries before catalog commit.
+
+    Archive storage is an operator-owned local filesystem. Fail closed if the
+    filesystem cannot provide the required fsync; do not claim power-loss proof.
+    """
+    for path in (segment_path, manifest_path):
+        with open(path, "r+b" if os.name == "nt" else "rb") as fh:
+            os.fsync(fh.fileno())
+    # Python cannot fsync a Windows directory handle through os.open.
+    if os.name == "nt":
+        return
+    # Flush the containing directory and the parents of directories created
+    # by this cycle, without opening unrelated pre-existing ancestors.
+    directory = Path(segment_path).resolve().parent
+    directories = dict.fromkeys((directory, *(Path(p).resolve().parent for p in new_dirs)))
+    for path in directories:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def _catalog_segment(storage, meta, ids):
     storage.conn.execute(
         """INSERT INTO archive_segments
            (segment_id,path,manifest_path,state,mode,created_at,start_at,end_at,
             min_log_id,max_log_id,event_count,unique_payloads,duplicate_occurrences,
             sha256,bytes)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-           ON CONFLICT(segment_id) DO UPDATE SET
-             path=excluded.path,manifest_path=excluded.manifest_path,state=excluded.state,
-             mode=excluded.mode,created_at=excluded.created_at,start_at=excluded.start_at,
-             end_at=excluded.end_at,min_log_id=excluded.min_log_id,max_log_id=excluded.max_log_id,
-             event_count=excluded.event_count,unique_payloads=excluded.unique_payloads,
-             duplicate_occurrences=excluded.duplicate_occurrences,sha256=excluded.sha256,
-             bytes=excluded.bytes""",
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             meta["segment_id"], meta["path"], meta["manifest_path"], "SEALED",
             meta["mode"], meta["created_at"], meta["start_at"], meta["end_at"],
@@ -305,7 +345,7 @@ def _catalog_segment(storage, meta, ids):
     archived_at = _utc_now().isoformat()
     storage.conn.executemany(
         """INSERT INTO archive_occurrence_catalog(log_id,segment_id,archived_at)
-           VALUES (?,?,?) ON CONFLICT(log_id) DO NOTHING""",
+           VALUES (?,?,?)""",
         [(int(log_id), meta["segment_id"], archived_at) for log_id in ids],
     )
 
@@ -313,14 +353,14 @@ def _catalog_segment(storage, meta, ids):
 def _load_fields(conn, ids):
     if not ids:
         return {}
-    sql, params = select_in(
-        "log_fields", "log_id,field,value", "log_id", ids,
-        suffix=" ORDER BY log_id,field",
-    )
-    rows = conn.execute(sql, params).fetchall()
     out = {}
-    for row in rows:
-        out.setdefault(int(row["log_id"]), []).append(row)
+    for start in range(0, len(ids), 500):
+        sql, params = select_in(
+            "log_fields", "log_id,field,value,value_norm,id", "log_id", ids[start:start + 500],
+            suffix=" ORDER BY log_id,field,id",
+        )
+        for row in conn.execute(sql, params):
+            out.setdefault(int(row["log_id"]), []).append(row)
     return out
 
 
@@ -347,8 +387,8 @@ def _remove_hot_copies_locked(storage, ids):
         storage.conn.execute(fields_sql, fields_params)
         cur = storage.conn.execute(logs_sql, logs_params)
         total += max(0, int(getattr(cur, "rowcount", 0) or 0))
-    # total_logs / hourly / source_last_seen intentionally remain unchanged:
-    # evidence still exists and remains searchable in the archive.
+    # The archive catalog and IOC/alert evidence survive hot eviction.
+    # Current Dashboard totals measure hot storage, not lifetime event counts.
     return total
 
 
@@ -358,17 +398,62 @@ def _verify_segment(path, expected_ids=None, expected_sha=None):
     conn = open_archive(path, readonly=True)
     try:
         if expected_ids:
-            sql, params = select_in(
-                "archive_occurrences", "COUNT(*) c", "id", expected_ids,
-            )
-            count = conn.execute(sql, params).fetchone()["c"]
-            if int(count) != len(expected_ids):
-                raise ArchiveError("archive occurrence verification failed")
+            for start in range(0, len(expected_ids), 500):
+                batch = expected_ids[start:start + 500]
+                sql, params = select_in("archive_occurrences", "COUNT(*) c", "id", batch)
+                if int(conn.execute(sql, params).fetchone()["c"]) != len(batch):
+                    raise ArchiveError("archive occurrence verification failed")
         row = conn.execute("SELECT COUNT(*) c FROM archive_occurrences").fetchone()
         return int(row["c"] or 0)
     finally:
         conn.close()
 
+
+
+# Separate from the ingest and detection advisory-lock namespaces.
+_FIELD_MUTATION_LOCK = (1297302616, 0)
+
+
+def lock_field_mutation(conn, *, evict=False):
+    """Serialize MOVE against reindex transactions without locking new inserts."""
+    if conn.backend == "postgres":
+        if evict:
+            held = conn.execute("SELECT pg_try_advisory_xact_lock(?,?) AS held",
+                                _FIELD_MUTATION_LOCK).fetchone()["held"]
+            if not held:
+                raise ArchiveError("Field update or archive MOVE is active; hot evidence retained")
+        else:
+            conn.execute("SELECT pg_advisory_xact_lock_shared(?,?)", _FIELD_MUTATION_LOCK)
+    elif not conn.raw.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def _assert_hot_copy_matches(storage, path, ids):
+    """Compare sealed content within the transaction that will remove hot data."""
+    conn = storage.conn
+    ac = open_archive(path)
+    try:
+        has_field_ids = bool(ac.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_occurrence_fields'"
+        ).fetchone())
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            sql, params = select_in("logs", "*", "id", chunk)
+            hot = {int(r["id"]): r for r in conn.execute(sql, params).fetchall()}
+            cold = {int(r["id"]): r for r in ac.execute(sql, params).fetchall()}
+            if set(hot) != set(chunk) or set(cold) != set(chunk):
+                raise ArchiveError("Archive MOVE occurrence mismatch; hot evidence retained")
+            hf, cf = _load_fields(conn, chunk), _load_fields(ac, chunk)
+            for log_id in chunk:
+                if (str(hot[log_id]["received_at"]) != str(cold[log_id]["received_at"]) or
+                        _canonical_payload(hot[log_id], hf.get(log_id, []))[1] !=
+                        _canonical_payload(cold[log_id], cf.get(log_id, []))[1]):
+                    raise ArchiveError("Archive MOVE content mismatch; hot evidence retained")
+                identity = lambda rows: sorted((int(f['id']), f['field'], f['value'], f['value_norm']) for f in rows)
+                if has_field_ids and identity(hf.get(log_id, [])) != identity(cf.get(log_id, [])):
+                    raise ArchiveError("Archive MOVE field identity mismatch; hot evidence retained")
+    finally:
+        ac.close()
 
 
 def _evict_verified_existing_copies(storage, cutoff_iso, limit):
@@ -396,11 +481,17 @@ def _evict_verified_existing_copies(storage, cutoff_iso, limit):
         by_segment.setdefault(row["segment_id"], {
             "path": row["path"], "sha256": row["sha256"], "ids": []
         })["ids"].append(int(row["id"]))
+    # Seal/check file data before acquiring the database write guard. Archive
+    # files are immutable once cataloged and live in an operator-owned directory.
     for seg in by_segment.values():
         _verify_segment(seg["path"], expected_ids=seg["ids"], expected_sha=seg["sha256"])
+        _sync_sealed_segment(seg["path"], _manifest_path(seg["path"]))
     ids = [int(r["id"]) for r in rows]
     with storage.lock:
         try:
+            lock_field_mutation(storage.conn, evict=True)
+            for seg in by_segment.values():
+                _assert_hot_copy_matches(storage, seg["path"], seg["ids"])
             removed = _remove_hot_copies_locked(storage, ids)
             storage.conn.commit()
             storage._pending = 0
@@ -446,24 +537,39 @@ def run_archive_cycle(storage, config, now=None):
             status["hot_evicted_existing"] = _evict_verified_existing_copies(
                 storage, cutoff.isoformat(), max_rows)
         with storage.lock:
-            if getattr(storage, "_pending", 0) > 0:
+            # End the Storage-owned transaction (including pending ingest) before
+            # opening a consistent read snapshot. No disk sealing within it.
+            storage.commit_locked()
+            try:
+                if storage.conn.backend == "postgres":
+                    storage.conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                else:
+                    storage.conn.execute("BEGIN")
+                rows = storage.conn.execute(
+                    """SELECT id,received_at,source_ip,peer_ip,format,priority,facility,severity,
+                              device_timestamp,hostname,destination,app_name,proc_id,msg_id,message,raw
+                       FROM logs l WHERE received_at < ?
+                         AND NOT EXISTS (SELECT 1 FROM archive_occurrence_catalog ac WHERE ac.log_id=l.id)
+                       ORDER BY received_at ASC,id ASC LIMIT ?""",
+                    (cutoff.isoformat(), max_rows),
+                ).fetchall()
+                ids = [int(r["id"]) for r in rows]
+                fields = _load_fields(storage.conn, ids)
                 storage.commit_locked()
-            rows = storage.conn.execute(
-                """SELECT id,received_at,source_ip,peer_ip,format,priority,facility,severity,
-                          device_timestamp,hostname,destination,app_name,proc_id,msg_id,message,raw
-                   FROM logs l WHERE received_at < ?
-                     AND NOT EXISTS (SELECT 1 FROM archive_occurrence_catalog ac WHERE ac.log_id=l.id)
-                   ORDER BY received_at ASC,id ASC LIMIT ?""",
-                (cutoff.isoformat(), max_rows),
-            ).fetchall()
-            ids = [int(r["id"]) for r in rows]
-            fields = _load_fields(storage.conn, ids)
+            except Exception:
+                storage.rollback_locked()
+                raise
         if not rows:
             status["finished_at"] = _utc_now().isoformat()
             return status
 
         archive_dir = _archive_dir(config)
         existed = archive_dir.exists()
+        new_dirs = []
+        candidate = archive_dir
+        while not candidate.exists():
+            new_dirs.append(candidate)
+            candidate = candidate.parent
         archive_dir.mkdir(parents=True, exist_ok=True)
         if not existed:
             try:
@@ -475,7 +581,10 @@ def run_archive_cycle(storage, config, now=None):
             created.strftime("%Y%m%dT%H%M%S.%fZ")
             + f"-{ids[0]}-{ids[-1]}"
         )
-        segment_path = archive_dir / f"segment-{segment_id}.sqlite3"
+        target = archive_dir / f"segment-{segment_id}.sqlite3"
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+        os.close(fd)
+        segment_path = target
         raw = sqlite3.connect(str(segment_path))
         raw.row_factory = sqlite3.Row
         try:
@@ -506,6 +615,7 @@ def run_archive_cycle(storage, config, now=None):
         digest = _sha256(segment_path)
         meta = {
             "format": "mini-siem-archive-v1",
+            "field_identity": "original-per-occurrence-v1",
             "segment_id": segment_id,
             "path": str(segment_path.resolve()),
             "mode": mode,
@@ -521,23 +631,29 @@ def run_archive_cycle(storage, config, now=None):
             "bytes": os.path.getsize(segment_path),
         }
         meta["manifest_path"] = _write_manifest(segment_path, meta)
-        if bool(cfg.get("verify_on_create", True)):
+        _sync_sealed_segment(segment_path, meta["manifest_path"], new_dirs)
+        verified = mode == "move" or bool(cfg.get("verify_on_create", True))
+        if verified:
             _verify_segment(segment_path, expected_ids=ids, expected_sha=digest)
 
         with storage.lock:
             try:
+                if mode == "move":
+                    lock_field_mutation(storage.conn, evict=True)
+                    _assert_hot_copy_matches(storage, segment_path, ids)
                 _catalog_segment(storage, meta, ids)
+                removed = 0
                 if mode == "move":
                     # The segment is already sealed and verified. A crash before
                     # this commit leaves duplicate hot+archive copies, never lost
                     # evidence; the unique occurrence id makes a retry idempotent.
-                    status["hot_evicted"] = _remove_hot_copies_locked(storage, ids)
+                    removed = _remove_hot_copies_locked(storage, ids)
                 now_iso = _utc_now().isoformat()
                 dbmod.runtime_stat_upsert(
                     storage.conn, "archive_status", value_text=json.dumps(meta, separators=(",", ":"), sort_keys=True),
                     updated_at=now_iso,
                 )
-                if bool(cfg.get("verify_on_create", True)):
+                if verified:
                     verification = {
                         "ok": True, "mode": "on_create", "checked_segments": 1,
                         "failed_segments": 0, "segment_id": segment_id,
@@ -548,6 +664,7 @@ def run_archive_cycle(storage, config, now=None):
                         updated_at=now_iso,
                     )
                 storage.conn.commit()
+                status["hot_evicted"] = removed
                 storage._pending = 0
                 storage._last_commit = time.time()
             except Exception:

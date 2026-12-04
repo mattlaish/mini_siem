@@ -2,12 +2,11 @@
 
 ## Purpose
 
-Latest implementation: 2026-11-24 fourteen collection and operator workflow improvements. See the dated
-entry at the end and POSTGRES_SEARCH.md; older slice statuses are historical
-where explicitly superseded. Owner handles Git synchronization manually.
+Latest implementation: 2026-12-04 IOC stages 2–4 and SAAC. See the dated
+entry at the end. Owner handles Git synchronization manually.
 
-Latest documentation: 2026-11-24 UI/workflow implementation and qualification
-recorded in UX_REVIEW.md and AI_HANDOFF.md after the owner's "7+7一起改" approval.
+Latest documentation: 2026-12-04 IOC and SAAC behavior recorded in AI_HANDOFF.md
+and ROADMAP.md.
 
 This file is the persistent implementation ledger for AI-assisted development.
 It complements, but does not replace, Git history:
@@ -1113,3 +1112,53 @@ Deployment/limits:
   Git action, new ZIP, load benchmark, power-loss or Linux-service qualification.
   Next: resolve historical search-test contracts and finish browser Settings,
   service-permissions/outage and burst qualification on the intended host.
+
+## 2026-11-29 — Schema 45 corrective backport
+
+Implemented with owner approval to retain schema 45.
+
+- Isolate the login cookie and pause same-origin dashboard API refreshes after a
+  confirmed 401. Keep the return location in the sign-in link.
+- Limit background log polling and PostgreSQL query duration. Sample expensive
+  work statistics instead of running exact aggregations on every request and
+  heartbeat. Expose sampling times and prevent stale completion confirmation.
+- Read the journal through a read-only snapshot. Validate ACK source, receipt,
+  checksum and size before counting removals. Retain retry state on replay.
+- Seal archive files before cataloging, take one evidence snapshot, retain field
+  identities, reject catalog conflicts and verify evidence before MOVE. Guard
+  reindex and MOVE with the same transaction lock protocol. Preserve PostgreSQL
+  MOVE with the existing maintenance role. Sync files on Windows and file plus
+  directory entries on POSIX.
+
+Selected verification was 84 distinct PASS, 2 FAIL, 1 SKIP, including 17 native
+PostgreSQL 16 integration checks. A focused repeat confirmed MOVE with the
+restricted maintenance role. The two failures remain in the unmodified
+`tests/test_evidence_archive_phase6.py` and reference obsolete rollups and a
+missing query-telemetry/archive-search contract. Previous search failures and
+the full browser/service/production load qualification were outside this run.
+Update matching files and restart all consumers together. Schema remains 45
+with the existing grants, and the historical connector archive is preserved.
+
+## 2026-12-03 — Persist staged receive assignments
+
+- Dashboard Save writes to the active database instead of the root-owned config
+  file. ADMIN and CSRF checks remain enforced. State and audit persist atomically.
+- Both listener entry points load the staged configuration on startup. Keep
+  legacy pins, apply only explicitly changed Sources mappings, and refuse
+  worker reductions that would invalidate a pin. Reject stale full-map edits.
+- Schema 45 and existing PostgreSQL grants are sufficient. Verified 61 selected
+  local checks and one native PostgreSQL role check. The legacy memory-worker
+  crash test was deselected. No Git or production access.
+
+## 2026-12-04 — IOC stages 2–4 and SAAC
+
+- Canonical exact IOC matching, transactional match and alert references,
+  provider confidence and enrichment, admin alert policy and expiring
+  suppression, plus an exact lookup and investigation UI.
+- Per-rule opt-in, first-event bounded and identity-complete correlation for
+  managed detections. Separate alerts when identity is uncertain. Evidence
+  revisions protect acknowledge, resolve and close under concurrent writes.
+  Reopened high-risk evidence is visible through durable workflow notices.
+- Schema 45. Provider JSON publication accepts explicitly CLEAR/WHITE records.
+  Live SOCA collection and pagination remain outside this slice. See the handoff
+  for validation results and release boundaries.

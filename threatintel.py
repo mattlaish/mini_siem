@@ -22,16 +22,22 @@ same Storage.insert_alert path, so they flow into correlation, the alert
 feed, and AI auto-triage like any other detection.
 """
 
+import ipaddress
+import json
 import re
+from urllib.parse import urlsplit
+
+import ioc_quality
+import saac
 import threading
 import time
 from datetime import datetime, timezone
 
 IOC_TYPES = ("ip", "domain", "url", "hash")
 
-_IPV4 = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
+_IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.])")
 _HASH = re.compile(r"\b([a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\b")
-_DOMAIN = re.compile(r"\b([a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z0-9\-]{2,})+)\b", re.IGNORECASE)
+_DOMAIN = re.compile(r"(?<![\w.-])([a-z0-9-]+(?:\.[a-z0-9-]+)+)\.?(?![\w.-])", re.IGNORECASE)
 
 
 # --------------------------------------------------------------------------
@@ -74,23 +80,105 @@ class MultiPatternMatcher:
 
 
 def normalize_ioc(ioc_type: str, value: str) -> str:
-    """Canonical form used for matching and dedupe."""
-    v = (value or "").strip().lower()
+    """Match the typed whole value. URL path and query remain case-sensitive."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 4096:
+        raise ValueError("Invalid indicator value")
+    value = value.strip()
+    if any(ch.isspace() or ord(ch) < 32 for ch in value):
+        raise ValueError("Indicator cannot contain whitespace or control characters")
+    if ioc_type == "ip":
+        if "%" in value:
+            raise ValueError("Scope IDs are not valid IOC addresses")
+        return str(ipaddress.ip_address(value))
+    if ioc_type == "hash" and _HASH.fullmatch(value):
+        return value.lower()
+    if ioc_type == "domain":
+        domain = value.removesuffix(".").encode("idna").decode("ascii").lower()
+        if len(domain) <= 253 and _DOMAIN.fullmatch(domain) and all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in domain.split(".")
+        ):
+            return domain
     if ioc_type == "url":
-        v = v.rstrip("/")
-    return v
+        parts = urlsplit(value)
+        if (parts.scheme in {"http", "https"} and parts.hostname and
+                parts.username is None and parts.password is None and "\\" not in value):
+            _ = parts.port  # reject invalid ports
+            return parts.scheme + "://" + parts.netloc.lower() + value[len(parts.scheme) + 3 + len(parts.netloc):]
+    raise ValueError(f"Invalid {ioc_type} indicator format")
 
 
 def guess_type(value: str) -> str:
-    """Best-effort classification when a feed doesn't specify the type."""
-    v = (value or "").strip()
-    if _IPV4.fullmatch(v):
+    try:
+        normalize_ioc("ip", value)
         return "ip"
-    if re.fullmatch(r"[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", v):
+    except ValueError:
+        pass
+    if _HASH.fullmatch(value.strip()):
         return "hash"
-    if v.lower().startswith(("http://", "https://")) or "/" in v:
-        return "url"
-    return "domain"
+    return "url" if "://" in value else "domain"
+
+
+_URL_TOKEN = re.compile(r'https?://[^\s<>"\']+', re.IGNORECASE)
+_IP_TOKEN = re.compile(r'(?<![\w:.])(?:[\da-fA-F]{0,4}:){2,}[\da-fA-F:.]*(?![\w:.])')
+
+
+def event_candidates(event, fields):
+    for label, names, kind in (
+        ("source_ip", ("source_ip", "src_ip", "srcip", "src", "source.ip"), "ip"),
+        ("destination_ip", ("destination_ip", "dst_ip", "dstip", "dst", "destination.ip", "destination"), "ip"),
+        ("domain", ("domain", "dns.question.name", "query", "hostname"), "domain"),
+        ("url", ("url", "url.full", "request_url"), "url"),
+        ("file_hash", ("file_hash", "sha256", "sha1", "md5"), "hash"),
+    ):
+        for name in names:
+            for source in (event, fields):
+                value = source.get(name)
+                if isinstance(value, str) and value:
+                    yield kind, value, label
+    message = (event.get("message") or "")[:262144]
+    for match in _URL_TOKEN.finditer(message):
+        value = match.group()
+        yield "url", value, "message_token"
+        try:
+            hostname = urlsplit(value).hostname
+        except ValueError:
+            continue
+        if hostname:
+            yield "domain", hostname, "url_host"
+            yield "ip", hostname, "url_host"
+    without_urls = _URL_TOKEN.sub(" ", message)
+    for kind, pattern in (("ip", _IPV4), ("ip", _IP_TOKEN), ("hash", _HASH), ("domain", _DOMAIN)):
+        for token in pattern.findall(without_urls):
+            yield kind, token, "message_token"
+
+
+def publication_lock(conn):
+    # Serialize the shared check-and-insert path across feed and UI writers.
+    if conn.backend == "postgres":
+        conn.execute("SELECT pg_advisory_xact_lock(1297302617,0)")
+    elif not conn.raw.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def existing_indicator(conn, kind, key):
+    # Historical URL keys lowercased the entire URL. Recheck their original value
+    # and never merge distinct path/query variants based on the old index alone.
+    keys = [key]
+    if kind == "url":
+        keys.append(key.lower().rstrip("/"))
+    if kind in {"domain", "ip"}:
+        keys.append(key + ".")
+    from sql_helpers import placeholders
+    rows = conn.execute("SELECT * FROM iocs WHERE ioc_type=? AND value_norm IN (" +
+                        placeholders(len(keys)) + ") ORDER BY id", (kind, *keys))
+    for row in rows:
+        try:
+            if normalize_ioc(kind, row["value"]) == key:
+                return row
+        except ValueError:
+            continue
+    return None
 
 
 class IOCMatcher:
@@ -128,15 +216,11 @@ class IOCMatcher:
         ips, domains, urls, hashes = {}, {}, {}, {}
         for r in rows:
             t = r["ioc_type"]
-            key = r["value_norm"]
-            if t == "ip":
-                ips[key] = r
-            elif t == "domain":
-                domains[key] = r
-            elif t == "url":
-                urls[key] = r
-            elif t == "hash":
-                hashes[key] = r
+            try:
+                key = normalize_ioc(t, r["value"])
+            except ValueError:
+                continue
+            {"ip": ips, "domain": domains, "url": urls, "hash": hashes}[t].setdefault(key, []).append(r)
         with self._lock:
             self._ips, self._domains, self._urls, self._hashes = ips, domains, urls, hashes
             self._count = len(rows)
@@ -147,78 +231,74 @@ class IOCMatcher:
 
     # -- matching ----------------------------------------------------------
 
-    def check(self, event: dict):
-        """Return a list of match dicts (usually 0 or 1) for one event."""
+    def check(self, event: dict, fields=None):
         with self._lock:
-            if self._count == 0:
+            if not self._count:
                 return []
-            ips, domains, urls, hashes = self._ips, self._domains, self._urls, self._hashes
+            indexes = {"ip": self._ips, "domain": self._domains,
+                       "url": self._urls, "hash": self._hashes}
+        hits = {}
+        for kind, value, label in event_candidates(event, fields or {}):
+            try:
+                key = normalize_ioc(kind, value)
+            except ValueError:
+                continue
+            for ioc in indexes[kind].get(key, ()):
+                hit = hits.setdefault(ioc["id"], {**ioc, "matched_fields": set()})
+                hit["matched_fields"].add(label)
+        return [hits[key] for key in sorted(hits)]
 
-        msg = event.get("message", "") or ""
-        msg_l = msg.lower()
-        matches = []
-        seen = set()
-
-        # IP: check source_ip, hostname, and IPs in the message
-        candidate_ips = set()
-        for f in (event.get("source_ip"), event.get("hostname")):
-            if f:
-                candidate_ips.add(str(f).strip().lower())
-        for m in _IPV4.findall(msg):
-            candidate_ips.add(m.lower())
-        for ip in candidate_ips:
-            if ip in ips and ("ip", ip) not in seen:
-                seen.add(("ip", ip)); matches.append(ips[ip])
-
-        # hash: tokens in the message
-        for h in _HASH.findall(msg):
-            hn = h.lower()
-            if hn in hashes and ("hash", hn) not in seen:
-                seen.add(("hash", hn)); matches.append(hashes[hn])
-
-        # url: substring
-        for key, ioc in urls.items():
-            if key and key in msg_l and ("url", key) not in seen:
-                seen.add(("url", key)); matches.append(ioc)
-
-        # domain: substring against message + hostname
-        host_l = (event.get("hostname") or "").lower()
-        for key, ioc in domains.items():
-            if key and (key in msg_l or key == host_l) and ("domain", key) not in seen:
-                seen.add(("domain", key)); matches.append(ioc)
-
-        return matches
-
-    def process(self, log_id: int, event: dict):
-        """Check an event; on match, record it and raise an alert.
-        Returns the number of matches."""
-        matches = self.check(event)
-        if not matches:
-            return 0
-        for ioc in matches:
-            self._record(log_id, event, ioc)
-        return len(matches)
-
-    def _record(self, log_id: int, event: dict, ioc: dict):
-        threat = ioc.get("threat") or ioc.get("source") or "IOC hit"
+    def process(self, log_id: int, event: dict, fields=None):
         with self.storage.lock:
-            self.storage.conn.execute(
-                """INSERT INTO ioc_matches
-                   (matched_at, ioc_id, ioc_type, ioc_value, threat, log_id,
-                    source_ip, hostname, message)
-                   VALUES (?,?,?,?,?,?,?,?,?)""",
-                (datetime.now(timezone.utc).isoformat(), ioc.get("id"),
-                 ioc.get("ioc_type"), ioc.get("value"), threat, log_id,
-                 event.get("source_ip"), event.get("hostname"),
-                 (event.get("message") or "")[:500]))
-            self.storage.conn.commit()
-        self.storage.insert_alert(
-            rule_name="threat_intel_match",
-            severity=ioc.get("severity") or "warning",
-            source_ip=event.get("source_ip") or "",
-            description=f"IOC match ({ioc.get('ioc_type')}): {ioc.get('value')} — {threat}",
-            log_ids=[log_id])
-        print(f"  [IOC] {ioc.get('ioc_type')} {ioc.get('value')} matched log #{log_id} — {threat}")
+            matches = self.check(event, fields)
+            if not matches:
+                return 0
+            conn = self.storage.conn
+            policy = ioc_quality.policy(ioc_quality.get(conn, ioc_quality.POLICY_KEY))
+            count = sum(self._record(log_id, event, ioc, policy) for ioc in matches)
+            conn.commit()
+            return count
+
+    def _record(self, log_id, event, ioc, policy):
+        conn = self.storage.conn
+        sql = "SELECT enabled FROM iocs WHERE id=?"
+        if conn.backend == "postgres":
+            sql += " FOR UPDATE"
+        current = conn.execute(sql, (ioc["id"],)).fetchone()
+        if not current or not current["enabled"]:
+            return 0
+        quality = ioc_quality.get(conn, ioc_quality.quality_key(ioc["id"]))
+        suppression = ioc_quality.get(conn, ioc_quality.suppression_key(ioc["id"]))
+        at = ioc_quality.now()
+        if quality.get("expires_at") and quality["expires_at"] <= at.isoformat():
+            return 0
+        key = ioc_quality.evidence_key(log_id, ioc["id"])
+        if not conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                            (key, "{}")).rowcount:
+            return 0
+        threat = ioc.get("threat") or ioc.get("source") or "IOC hit"
+        reason = ioc_quality.decision(policy, suppression, ioc, quality.get("confidence"), at)
+        evidence = {"ioc_id": ioc["id"], "log_id": log_id, "received_at": event.get("received_at"),
+                    "matched_fields": sorted(ioc["matched_fields"]), "ioc_type": ioc["ioc_type"],
+                    "severity": ioc.get("severity") or "warning", "confidence": quality.get("confidence"),
+                    "provenance": quality.get("provenance", "UNKNOWN"), "tlp": quality.get("tlp"),
+                    "policy": policy, "decision": reason, "alert_id": None}
+        match_id = conn.insert_returning_id(
+            """INSERT INTO ioc_matches(matched_at,ioc_id,ioc_type,ioc_value,threat,log_id,source_ip,hostname,message)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (at.isoformat(), ioc["id"], ioc["ioc_type"], ioc["value"], threat, log_id,
+             event.get("source_ip"), event.get("hostname"), (event.get("message") or "")[:500]))
+        evidence["match_id"] = match_id
+        if reason == "PROMOTED":
+            summary = f"IOC match ({ioc['ioc_type']}): {ioc['value']} — {threat}"
+            detail = {"ioc_match_id": match_id, "matched_fields": evidence["matched_fields"],
+                      "evidence_revision": 1, "reviewed_revision": 0, "occurrences": 1}
+            evidence["alert_id"] = conn.insert_returning_id(
+                "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids) VALUES(?,?,?,?,?,?)",
+                (at.isoformat(), "threat_intel_match", evidence["severity"], event.get("source_ip") or "",
+                 summary + saac.MARKER + json.dumps(detail), str(log_id)))
+        ioc_quality.put(conn, key, evidence)
+        return 1
 
 
 # --------------------------------------------------------------------------
@@ -241,10 +321,14 @@ def parse_feed_text(text: str, default_type: str = "", default_threat: str = "",
         threat = (parts[2] if len(parts) > 2 and parts[2] else default_threat)
         if ioc_type not in IOC_TYPES:
             ioc_type = guess_type(value)
+        try:
+            key = normalize_ioc(ioc_type, value)
+        except ValueError:
+            continue
         out.append({
             "ioc_type": ioc_type,
             "value": value,
-            "value_norm": normalize_ioc(ioc_type, value),
+            "value_norm": key,
             "threat": threat,
             "source": source,
             "severity": severity,

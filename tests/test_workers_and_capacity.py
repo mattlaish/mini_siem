@@ -301,7 +301,8 @@ def app(tmp_path, monkeypatch):
     dashboard.init_auth(None)
     db.initialize(config)
     path = tmp_path / "db-config.json"
-    path.write_text(json.dumps({"backend": "sqlite", "ingest": {"udp_buffer_kb": 8192}}))
+    config["ingest"] = {"udp_buffer_kb": 8192}
+    path.write_text(json.dumps({"backend": "sqlite", "ingest": config["ingest"]}))
     monkeypatch.setattr(dashboard, "_config_file_path", lambda: str(path))
     return dashboard, config, path
 
@@ -329,14 +330,37 @@ def test_ingest_settings_are_validated_saved_and_audited(app):
     assert c.post("/api/ingest-settings", json={"threads": 2}, headers=H).status_code == 400
     r = c.post("/api/ingest-settings", json={"processes": "auto", "threads": "4", "queue_size": 20000}, headers=H)
     assert r.status_code == 200 and r.get_json()["restart_required"]
-    saved = json.loads(path.read_text())
-    assert saved["ingest"] == {"processes": "auto", "threads": 4, "queue_size": 20000, "udp_buffer_kb": 8192}
-    assert saved["backend"] == "sqlite"                                 # rest of the file untouched
+    from ingest_settings_store import for_listener
+    assert for_listener(config)["ingest"] == {"processes": "auto", "threads": 4, "queue_size": 20000, "udp_buffer_kb": 8192}
+    assert json.loads(path.read_text()) == {"backend": "sqlite", "ingest": {"udp_buffer_kb": 8192}}
     conn = db.connect(config)
     detail = conn.execute("SELECT detail FROM audit_log WHERE action='ingest_settings_changed'").fetchone()["detail"]
     conn.close()
     assert "processes=auto" in detail
     assert client(dashboard, "analyst").post("/api/ingest-settings", json={"processes": 2}, headers=H).status_code == 403
+
+
+def test_stage_source_changes_preserves_unedited_owners_and_loads_on_restart(app):
+    from durable_ingest import DurableIngest
+    from ingest_settings_store import for_listener
+
+    dashboard, config, path = app
+    config["ingest"].update(threads=3, source_assignments={"192.0.2.1": 2, "192.0.2.2": 0})
+    before = path.read_bytes()
+    c = client(dashboard)
+    endpoint = "/api/ingest-settings"
+    assert c.post(endpoint, json={"assignment_changes": {"192.0.2.2": 1}}).status_code == 403
+    assert c.post(endpoint, headers=H, json={"assignment_changes": {"192.0.2.2": 1}}).get_json()["state"] == "staged"
+    assert c.post(endpoint, headers=H, json={"assignment_changes": {"192.0.2.3": 0}}).status_code == 200
+    assert c.post(endpoint, headers=H, json={"processes": 1, "source_assignments": {},
+                 "expected_source_assignments": {"192.0.2.1": 2}}).status_code == 400
+    assert c.post(endpoint, headers=H, json={"processes": 1, "threads": 2}).status_code == 400
+    assert path.read_bytes() == before
+    expected = {"192.0.2.1": 2, "192.0.2.2": 1, "192.0.2.3": 0}
+    assert c.get("/api/collection").get_json()["settings"]["saved_input"]["source_assignments"] == expected
+    runtime = for_listener(config)
+    pipeline = DurableIngest(runtime, processes=1, threads=runtime["ingest"]["threads"], start=False)
+    assert pipeline.assignments == expected
 
 
 def test_listener_health_reports_the_pipeline(cfg):

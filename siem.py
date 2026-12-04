@@ -79,11 +79,13 @@ def main():
     print(f"[listen] syslog ports: {', '.join(map(str, ports))}")
     import capacity
     from durable_ingest import DurableIngest
-    ingest = capacity.ingest_settings(db_cfg)
-    pipeline = DurableIngest(db_cfg, processes=ingest["processes"], threads=ingest["threads"], listen_port=ports[0])
+    from ingest_settings_store import for_listener
+    runtime_cfg = for_listener(db_cfg)
+    ingest = capacity.ingest_settings(runtime_cfg)
+    pipeline = DurableIngest(runtime_cfg, processes=ingest["processes"], threads=ingest["threads"], listen_port=ports[0])
     if pipeline.owner is None:
         raise RuntimeError("Another receive-worker generation still owns this spool; wait for it to stop")
-    runtime_reporter = ListenerRuntimeReporter(db_cfg)
+    runtime_reporter = ListenerRuntimeReporter(runtime_cfg)
     runtime_reporter.set_pipeline(pipeline)
 
     def receiver(transport):

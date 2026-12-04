@@ -119,6 +119,13 @@
     if('required_role'in r){const roles=[...new Set([...knownRoles(),r.required_role])];input(p,'required_role','Required host role',r.required_role,'text',roles.map(v=>({value:v,label:ROLE_HELP[v]?`${v} — ${ROLE_HELP[v].split(':')[0]}`:v})));}
     ['parents','scoped_parents','excluded_children','children'].forEach(k=>{if(k in r)input(p,k,({parents:'Web server programs',scoped_parents:'Programs that require a host role',required_role:'Required host role',excluded_children:'Approved programs to exclude',children:'Programs to watch (listed mode only)'}[k]||k.replaceAll('_',' '))+' (comma-separated)',r[k]);});
     if(r.kind==='match'){const scope=input(p,'scope','Applies to',r.scope||'windows','text',['windows','all']);scope.options[0].textContent='Windows program and script activity';scope.options[1].textContent='All log sources';}
+    if(r.kind!=='builtin'){
+      input(p,'correlationWindow','Correlation seconds (blank for separate alerts)',r.correlation?.window_seconds ?? '', 'number');
+      for(const role of ['actor','target','session','operation']){
+        const field=input(p,'correlation_'+role,MS.label(role)+' identity field',r.correlation?.fields?.[role] || '');
+        field.setAttribute('list','conditionFieldList');
+      }
+    }
     $('addCondition').hidden=r.kind!=='match';
     if(r.kind==='match')r.conditions.forEach(condition);
     $('ruleEditor').hidden=false;$('ruleEditor').scrollIntoView({behavior:'smooth'});
@@ -185,7 +192,29 @@
   if($('newRule')){
     $('newRule').disabled=!editable;$('newRule').onclick=()=>{if(!MS.confirmDiscard(editorDirty))return;editorDirty=false;config.rules.push({id:'custom_'+Date.now(),name:'New detection rule',kind:'match',scope:'windows',enabled:true,severity:'warning',conditions:[{field:'process.name',op:'equals',value:'cmd.exe'}]});draft();editRule(config.rules.length-1,true);};
     $('addCondition').onclick=()=>{condition();editorDirty=true;};$('cancelRule').onclick=()=>{if(!MS.confirmDiscard(editorDirty))return;editorDirty=false;if(editingRule.isNew){config.rules.splice(editingRule.i,1);draft();}$('ruleEditor').hidden=true;};
-    $('ruleForm').onsubmit=e=>{e.preventDefault();const r=config.rules[editingRule.i],f=e.target;r.name=value(f,'name');r.severity=value(f,'severity');['threshold','window_seconds'].forEach(k=>{if(k in r)r[k]=Number(value(f,k));});['children','parents','scoped_parents','excluded_children'].forEach(k=>{if(k in r)r[k]=csv(value(f,k));});if(r.kind==='web_shell')r.child_match=value(f,'child_match');if('required_role'in r)r.required_role=value(f,'required_role');if(r.kind==='match')r.scope=value(f,'scope');if(r.kind==='match')r.conditions=[...$('conditionRows').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(el=>[el.dataset.key,el.value])));$('ruleEditor').hidden=true;editorDirty=false;draft();};
+    $('ruleForm').onsubmit=e=>{
+      e.preventDefault();
+      const r=config.rules[editingRule.i],f=e.target;
+      if(r.kind!=='builtin'){
+        const rawWindow=value(f,'correlationWindow'), windowSeconds=Number(rawWindow);
+        const fields=Object.fromEntries(['actor','target','session','operation'].map(role=>[role,value(f,'correlation_'+role).trim()]));
+        if(rawWindow && (!Number.isInteger(windowSeconds)||windowSeconds<1||windowSeconds>300||
+            Object.values(fields).some(key=>!key)||new Set(Object.values(fields)).size!==4)){
+          MS.toast('Provide 1–300 seconds and four distinct identity fields.', 'error');return;
+        }
+        if(rawWindow)r.correlation={window_seconds:windowSeconds,fields};else delete r.correlation;
+      }
+      r.name=value(f,'name');r.severity=value(f,'severity');
+      ['threshold','window_seconds'].forEach(k=>{if(k in r)r[k]=Number(value(f,k));});
+      ['children','parents','scoped_parents','excluded_children'].forEach(k=>{if(k in r)r[k]=csv(value(f,k));});
+      if(r.kind==='web_shell')r.child_match=value(f,'child_match');
+      if('required_role'in r)r.required_role=value(f,'required_role');
+      if(r.kind==='match'){
+        r.scope=value(f,'scope');
+        r.conditions=[...$('conditionRows').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(el=>[el.dataset.key,el.value])));
+      }
+      $('ruleEditor').hidden=true;editorDirty=false;draft();
+    };
     $('simulationEvent').value=JSON.stringify({EventID:4688,Channel:'Security',SourceName:'Microsoft-Windows-Security-Auditing',Hostname:'HMSWEB1',EventTime:'2026-10-15T22:56:35+08:00',NewProcessName:'C:\\Windows\\System32\\cmd.exe',ParentProcessName:'C:\\Tomcat\\tomcat7.exe',NewProcessId:'0x2bc',ProcessId:'0xe74',CommandLine:'cmd.exe /c whoami',SubjectUserName:'SYSTEM'},null,2);
     $('simulateRule').onclick=async()=>{if(editorDirty){$('simulationSummary').textContent='Apply the open editor to the draft first. No test was sent; these edits have not been included.';return;}try{const d=await api('/api/detection/simulate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify((()=>{const t=$('simulationEvent').value;let parsed=null;try{parsed=JSON.parse(t);}catch{}return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?{event:parsed,config}:{raw:t,config};})())});const summary=$('simulationSummary');summary.replaceChildren();
       summary.append(text('p',dirty?'Tested the current unsaved draft. Save changes to activate it.':'Tested the saved version.'));

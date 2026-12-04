@@ -16,7 +16,9 @@ from windows_events import basename, find_host_profile, host_matches, timestamp
 
 CONFIG_KEY = "detection_config_v1"
 STATE_KEY = "detection_replay_v1"
-EVIDENCE_MARKER = "\n\nDetection evidence: "
+import saac
+
+EVIDENCE_MARKER = saac.MARKER
 SHELLS = ["cmd.exe", "powershell.exe", "pwsh.exe"]
 # Tomcat 8+ installs as a Windows service named tomcatN.exe (procrun hosts the
 # JVM in-process), so tomcat7.exe alone misses every modern Tomcat service.
@@ -150,10 +152,13 @@ def validate_config(config, strict=False):
         raise ValueError("Keep built-in rule entries; disable instead of deleting them")
     for rule in config["rules"]:
         kind = rule.get("kind")
+        saac.validate_policy(rule.get("correlation"))
         if type(rule.get("enabled")) is not bool or rule.get("severity") not in SEVERITIES:
             raise ValueError("Rule enabled must be boolean and severity must be supported")
         _strings([rule.get("name")], "rule name", 1)
         if rule["id"] in BUILTINS:
+            if rule.get("correlation") is not None:
+                raise ValueError("This built-in uses its own detection window")
             if kind != "builtin":
                 raise ValueError("Built-in rule kind cannot change")
             if rule["id"] == "nxlog_severity_event" and rule["severity"] != "warning":
@@ -372,6 +377,7 @@ def generic_fields(event, extracted=None):
     layered on top by the caller."""
     out = {"host.name": event.get("hostname"), "message": event.get("message"),
            "source.ip": event.get("source_ip"), "event.severity": event.get("severity"),
+           "event.time": event.get("received_at"),
            "app.name": event.get("app_name"), "log.format": event.get("format")}
     for key, value in (extracted or {}).items():
         name = "field." + str(key).casefold()
@@ -469,6 +475,7 @@ def evaluate(config, fields, now=None):
             continue
         findings.append({"rule_id": rule["id"], "severity": rule["severity"], "reason": reason,
                          "config_revision": config["revision"], "fields": dict(fields),
+                         "correlation": rule.get("correlation"),
                          "event_time_utc": dt.isoformat() if dt else None})
     return {"findings": findings, "suppressed": suppressed,
             "time_status": "valid" if dt else "unknown: supply an offset or host timezone",
@@ -477,29 +484,7 @@ def evaluate(config, fields, now=None):
 
 
 def _fingerprint(finding):
-    """Return (key, mode) for duplicate linking, or (None, None).
-
-    process: cross-source identity needs host+PID+path+parent plus a close
-    event-time comparison. GUID is extra evidence, never required, because
-    Security 4688 has no GUID. Missing identity fails to no-dedup.
-    stream: an all-events field match on a non-Windows event links into one
-    alert per rule/host/source while it keeps firing (five-minute idle
-    horizon), so a noisy match cannot flood the alert table.
-    Script blocks stay individual alerts.
-    """
-    f = finding["fields"]
-    kind = f.get("event.kind")
-    if kind == "process_creation":
-        keys = [f.get(k, "").casefold() for k in ("host.name", "process.pid", "process.path", "process.parent.pid")]
-        if not all(keys) or not finding.get("event_time_utc"):
-            return None, None
-        keys += [finding["rule_id"], str(finding["config_revision"]), f.get("process.command_line", "").casefold()]
-        return hashlib.sha256(json.dumps(keys).encode()).hexdigest(), "process"
-    if kind in WINDOWS_KINDS:
-        return None, None
-    keys = ["stream", finding["rule_id"], str(finding["config_revision"]),
-            f.get("host.name", "").casefold(), f.get("source.ip", "")]
-    return hashlib.sha256(json.dumps(keys).encode()).hexdigest(), "stream"
+    return saac.fingerprint(finding)
 
 
 def emit(conn, finding, log_id, source_ip):
@@ -515,21 +500,43 @@ def emit(conn, finding, log_id, source_ip):
     key, mode = _fingerprint(finding)
     previous = state.get(key) if key else None
     old = None
-    if previous and mode == "process":
-        a, b = timestamp(finding.get("event_time_utc")), timestamp(previous.get("event_time"))
-        same = bool(a and b) and abs((a - b).total_seconds()) <= 2
-    else:
-        same = bool(previous) and mode == "stream"
-    if same:
-        old = conn.execute("SELECT id,description,log_ids,workflow_status FROM alerts WHERE id=?", (previous["alert_id"],)).fetchone()
-        if old and (old["workflow_status"] in {"resolved", "closed"} or EVIDENCE_MARKER not in (old["description"] or "")):
-            old = None
+    event_at = timestamp(finding.get("event_time_utc"))
+    first_event = timestamp(previous.get("event_time")) if previous else None
+    opened = timestamp(previous.get("opened_at")) if previous else None
+    if previous and first_event and event_at and opened:
+        elapsed = (event_at - first_event).total_seconds()
+        window = finding["correlation"]["window_seconds"]
+        if 0 <= elapsed <= window and 0 <= (now - opened).total_seconds() <= window:
+            candidate = saac.lock_alert(conn, previous["alert_id"])
+            if candidate and candidate["workflow_status"] not in {"resolved", "closed"}:
+                _, prior = saac.evidence(candidate["description"])
+                prior_ids = (candidate["log_ids"] or "").split(",")
+                if prior and mode == "identity" and prior.get("evidence_revision") and len(prior_ids) < 500:
+                    old = candidate
     evidence = {**finding, "fields": {k: str(v)[:16384] for k, v in finding["fields"].items()},
-                "field_preview_limit": 16384, "occurrences": 1, "first_seen": now.isoformat(), "last_seen": now.isoformat()}
+                "field_preview_limit": 16384, "occurrences": 1, "first_seen": now.isoformat(),
+                "last_seen": now.isoformat(), "evidence_revision": 1, "reviewed_revision": 0,
+                "correlation_decision": "new_" + (mode if key is None else "bounded_group")}
     ids = [log_id]
     if old:
-        evidence = json.loads(old["description"].split(EVIDENCE_MARKER, 1)[1])
+        _, evidence = saac.evidence(old["description"])
+        if str(log_id) in (old["log_ids"] or "").split(","):
+            conn.commit()
+            return old["id"]
         evidence["occurrences"] += 1
+        evidence["evidence_revision"] += 1
+        evidence["correlation_decision"] = "merged_verified_identity"
+        from severity import index_of
+        if (old["workflow_status"] in {"acknowledged", "investigating"} or
+                evidence.get("reviewed_revision") == evidence["evidence_revision"] - 1
+                ) and index_of(finding["severity"]) <= index_of("error"):
+            conn.execute("UPDATE alerts SET workflow_status='new',workflow_updated_at=?,workflow_updated_by='saac' WHERE id=?",
+                         (now.isoformat(), old["id"]))
+            conn.execute("""INSERT INTO alert_workflow_events(alert_id,at,actor,from_status,to_status,assignee,note)
+                            VALUES (?,?,'saac',?,'new',?,?)""",
+                         (old["id"], now.isoformat(), old["workflow_status"], old["workflow_assignee"] or "",
+                          f"New high-risk evidence requires review · revision {evidence['evidence_revision']}"))
+            evidence["renotify_revision"] = evidence["evidence_revision"]
         evidence["last_seen"] = now.isoformat()
         evidence["sources"] = sorted(set(evidence.get("sources", [])) | {finding["fields"].get("event.provider", "")})
         ids = list(dict.fromkeys([int(i) for i in old["log_ids"].split(",") if i] + [log_id]))[-500:]
@@ -544,10 +551,17 @@ def emit(conn, finding, log_id, source_ip):
     else:
         summary = f"{finding['reason']}: {f.get('host.name') or f.get('source.ip') or 'unknown'} | {f.get('message', '')[:160]}"
     evidence["evidence_reference_limit"] = 500
-    conn.execute("UPDATE alerts SET description=?,log_ids=? WHERE id=?",
-                 (summary + EVIDENCE_MARKER + json.dumps(evidence), ",".join(map(str, ids)), alert_id))
+    from severity import index_of
+    severity = min((old["severity"], finding["severity"]), key=index_of) if old else finding["severity"]
+    conn.execute("UPDATE alerts SET description=?,log_ids=?,severity=? WHERE id=?",
+                 (summary + EVIDENCE_MARKER + json.dumps(evidence), ",".join(map(str, ids)), severity, alert_id))
+    conn.execute("INSERT INTO audit_log(at,username,source_ip,action,target,detail) VALUES(?,?,?,?,?,?)",
+                 (now.isoformat(), "saac", source_ip or "", "alert_correlation", str(alert_id),
+                  json.dumps({"decision": evidence["correlation_decision"], "log_id": log_id,
+                              "revision": evidence["evidence_revision"], "fingerprint": key})))
     if key:
-        state[key] = {"alert_id": alert_id, "event_time": finding["event_time_utc"], "seen_at": now.isoformat()}
+        state[key] = {"alert_id": alert_id, "event_time": previous["event_time"] if old else finding["event_time_utc"],
+                      "opened_at": previous["opened_at"] if old else now.isoformat(), "seen_at": now.isoformat()}
     state = dict(sorted(state.items(), key=lambda kv: kv[1]["seen_at"])[-512:])
     conn.execute("UPDATE app_config SET value=? WHERE key=?", (json.dumps(state), STATE_KEY))
     conn.commit()
@@ -555,12 +569,8 @@ def emit(conn, finding, log_id, source_ip):
 
 
 def describe_alert(row):
-    text = row.get("description") or ""
-    if EVIDENCE_MARKER in text:
-        summary, payload = text.split(EVIDENCE_MARKER, 1)
-        try:
-            row["detection_evidence"] = json.loads(payload)
-            row["description"] = summary
-        except ValueError:
-            pass
+    summary, detail = saac.evidence(row.get("description"))
+    if detail is not None:
+        row["description"] = summary
+        row["detection_evidence"] = detail
     return row

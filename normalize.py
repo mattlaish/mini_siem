@@ -250,11 +250,14 @@ def reindex(conn, batch_size: int = 500, progress=None):
     max_id = (row["m"] if row else None) or 0
     done_logs, done_fields = 0, 0
     last_id = 0
+    from archive import lock_field_mutation
     while last_id < max_id:
+        lock_field_mutation(conn)
         rows = conn.execute(
             "SELECT id, message, raw, source_ip, received_at FROM logs WHERE id > ? ORDER BY id ASC LIMIT ?",
             (last_id, batch_size)).fetchall()
         if not rows:
+            conn.commit()
             break
         for r in rows:
             last_id = r["id"]

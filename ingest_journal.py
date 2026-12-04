@@ -242,8 +242,20 @@ class Journal:
                          (source, record["received_at"], receipt))
         return receipt
 
+    @contextmanager
+    def read_snapshot(self):
+        """Short consistent WAL read; no write-mode PRAGMAs on idle polls."""
+        conn = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            yield conn
+        finally:
+            conn.close()
+
     def next_batch(self, index, count, assignments=None, limit=64):
-        with self.connect() as conn:
+        with self.read_snapshot() as conn:
             slots = [slot for slot in range(BUCKETS) if slot % count == index]
             eligible = "q.bucket IN (" + ",".join("?" for _ in slots) + ")"
             params = [time.time()] + slots
@@ -270,22 +282,33 @@ class Journal:
         return []
 
     def acknowledge(self, rows):
+        if not rows:
+            return
+        source = rows[0]["source"]
+        if any(row["source"] != source for row in rows):
+            raise ValueError("ACK batch must contain one source")
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            removed, size = 0, 0
             for row in rows:
-                changed = conn.execute("DELETE FROM receive_queue WHERE seq=? AND receipt_id=? AND sha256=?",
-                                       (row["seq"], row["receipt_id"], row["sha256"])).rowcount
+                # Size/source must match the durable row, not just caller metadata.
+                changed = conn.execute("DELETE FROM receive_queue WHERE seq=? AND receipt_id=? AND sha256=? AND source=? AND size=?",
+                                       (row["seq"], row["receipt_id"], row["sha256"], source, row["size"])).rowcount
                 if changed:
-                    conn.execute("UPDATE journal_stats SET queued=queued-1,bytes=bytes-?,stored=stored+1 WHERE id=1", (row["size"],))
-                    conn.execute("INSERT INTO source_progress(source,stored) VALUES(?,1) "
-                                 "ON CONFLICT(source) DO UPDATE SET stored=source_progress.stored+1", (row["source"],))
-            if rows:
-                conn.execute("DELETE FROM source_retries WHERE source=?", (rows[0]["source"],))
-                first = conn.execute("SELECT MIN(seq) FROM receive_queue WHERE source=?", (rows[0]["source"],)).fetchone()[0]
+                    removed += 1
+                    size += row["size"]
+                elif conn.execute("SELECT 1 FROM receive_queue WHERE seq=?", (row["seq"],)).fetchone():
+                    raise ValueError("ACK identity mismatch")
+            if removed:
+                conn.execute("UPDATE journal_stats SET queued=queued-?,bytes=bytes-?,stored=stored+? WHERE id=1", (removed, size, removed))
+                conn.execute("INSERT INTO source_progress(source,stored) VALUES(?,?) "
+                             "ON CONFLICT(source) DO UPDATE SET stored=source_progress.stored+excluded.stored", (source, removed))
+                conn.execute("DELETE FROM source_retries WHERE source=?", (source,))
+                first = conn.execute("SELECT MIN(seq) FROM receive_queue WHERE source=?", (source,)).fetchone()[0]
                 if first is None:
-                    conn.execute("DELETE FROM journal_sources WHERE source=?", (rows[0]["source"],))
+                    conn.execute("DELETE FROM journal_sources WHERE source=?", (source,))
                 else:
-                    conn.execute("UPDATE journal_sources SET first_seq=? WHERE source=?", (first, rows[0]["source"]))
+                    conn.execute("UPDATE journal_sources SET first_seq=? WHERE source=?", (first, source))
 
     def failed(self, source, exc):
         with self.connect() as conn:
@@ -305,7 +328,7 @@ class Journal:
                          (name, time.time(), error, json.dumps(telemetry or {})))
 
     def stats(self):
-        with self.connect() as conn:
+        with self.read_snapshot() as conn:
             result = dict(conn.execute("SELECT * FROM journal_stats WHERE id=1").fetchone())
             oldest = conn.execute("SELECT accepted_at FROM receive_queue ORDER BY seq LIMIT 1").fetchone()
             result["oldest_seconds"] = max(0, time.time() - oldest[0]) if oldest else 0

@@ -1179,23 +1179,37 @@ window.fetch = function(url, opts) {
   return _origFetch(url, opts);
 };
 
-let _refreshBusy = false, _lastGoodRefresh = '';
+const BACKGROUND_LOG_REFRESH_MS = 15000;
+let _refreshBusy = false, _lastGoodRefresh = '', _lastLogPoll = -Infinity;
+document.addEventListener('ms:session-ended', () => {
+  const status = document.getElementById('lastUpdated');
+  status.textContent = 'Session ended — showing the last loaded data.';
+  status.classList.add('stale');
+});
 function refreshAll(background) {
+  if (MS.sessionEnded) return;
   // Never stack polls: a slow server would otherwise queue overlapping refreshes.
   if (background && _refreshBusy) return;
   _refreshBusy = true;
   _bgPoll = !!background;
   let pending;
   try {
-    pending = Promise.allSettled([loadStats(), loadAlerts({background: !!background}),
-                                  loadLogs({background: !!background}), loadAiQueue()]);
+    const now = performance.now();
+    const pollLogs = !background || now - _lastLogPoll >= BACKGROUND_LOG_REFRESH_MS;
+    const requests = [loadStats(), loadAlerts({background: !!background}), loadAiQueue()];
+    if (pollLogs) {
+      _lastLogPoll = now;
+      requests.push(loadLogs({background: !!background}));
+    }
+    pending = Promise.allSettled(requests);
     // Only a refresh that actually loaded counts as "updated"; otherwise say
     // the data on screen is from the last successful refresh.
     pending.then(res => {
+      if (MS.sessionEnded) return;
       const el = document.getElementById('lastUpdated');
       const failed = res.some(x => x.status === 'rejected' || x.value === false);
       const now = MS.fmtTime(new Date().toISOString()).slice(11);
-      if (!failed) { _lastGoodRefresh = now; el.textContent = 'Last updated: ' + now; el.classList.remove('stale'); }
+      if (!failed) { _lastGoodRefresh = now; el.textContent = (pollLogs ? 'Last updated: ' : 'Overview updated: ') + now; el.classList.remove('stale'); }
       else { el.textContent = `Refresh failed at ${now}` + (_lastGoodRefresh ? ` — showing data from ${_lastGoodRefresh}` : '') + '. Retrying automatically.'; el.classList.add('stale'); }
     });
   } finally {

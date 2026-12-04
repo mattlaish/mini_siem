@@ -690,6 +690,27 @@ def is_statement_timeout(exc):
     return getattr(exc, "pgcode", None) == "57014"
 
 
+def apply_local_statement_timeout(conn, config, ceiling_ms):
+    """Limit queries within the current PostgreSQL transaction."""
+    configured_ms = int(config["postgres"].get("dashboard_statement_timeout_ms", 30000))
+    conn.execute("SELECT set_config(?, ?, true)", (
+        "statement_timeout", str(min(ceiling_ms, configured_ms)),
+    ))
+
+
+def read_dashboard_sample(conn, config, load):
+    """Bound a read sample without borrowing a second pooled connection."""
+    conn.execute("SAVEPOINT dashboard_sample")
+    try:
+        apply_local_statement_timeout(conn, config, 3000)
+        return load(conn)
+    finally:
+        # Discard the temporary timeout and recover the request transaction if
+        # a cancelled query left the savepoint in an error state.
+        conn.execute("ROLLBACK TO SAVEPOINT dashboard_sample")
+        conn.execute("RELEASE SAVEPOINT dashboard_sample")
+
+
 def connect_dashboard(config):
     """Use a separate PostgreSQL pool for interactive queries, not owner work."""
     if config.get("backend") != "postgres":

@@ -138,21 +138,22 @@ def test_scoped_backup_exception_and_expiry_preserve_other_rules():
     with pytest.raises(ValueError): detection.validate_config(cfg)
 
 
-def test_dedup_security_and_sysmon_links_both_raw_events(store):
-    cfg = config(); detection.save_config(store.conn, cfg, "analyst-admin")
+def test_security_and_sysmon_missing_operation_identity_stay_separate(store):
+    cfg = config()
+    detection.save_config(store.conn, cfg, "analyst-admin")
     engine = RuleEngine(store)
-    first = event(); first_id = store.insert_log(first, fields=first["_normalized"]); engine.process(first_id, first)
+    first = event()
+    first_id = store.insert_log(first, fields=first["_normalized"])
+    engine.process(first_id, first)
     second = event(EventID=1, Channel="Microsoft-Windows-Sysmon/Operational", SourceName="Microsoft-Windows-Sysmon",
-                   Image=first["_json"]["NewProcessName"], ParentImage=first["_json"]["ParentProcessName"], ProcessId="700", ParentProcessId="3700", ProcessGuid="{guid}")
-    second_id = store.insert_log(second, fields=second["_normalized"]); engine.process(second_id, second)
-    rows = store.conn.execute("SELECT * FROM alerts WHERE rule_name='web_server_shell'").fetchall()
-    assert len(rows) == 1
-    assert rows[0]["log_ids"] == f"{first_id},{second_id}"
-    assert detection.describe_alert(dict(rows[0]))["detection_evidence"]["occurrences"] == 2
+                   Image=first["_json"]["NewProcessName"], ParentImage=first["_json"]["ParentProcessName"],
+                   ProcessId="700", ParentProcessId="3700", ProcessGuid="{guid}")
+    second_id = store.insert_log(second, fields=second["_normalized"])
+    engine.process(second_id, second)
+    rows = store.conn.execute("SELECT * FROM alerts WHERE rule_name='web_server_shell' ORDER BY id").fetchall()
+    assert [row["log_ids"] for row in rows] == [str(first_id), str(second_id)]
+    assert all(detection.describe_alert(dict(row))["detection_evidence"]["evidence_revision"] == 1 for row in rows)
     assert store.conn.execute("SELECT COUNT(*) AS n FROM logs").fetchone()["n"] == 2
-    # Restarting the engine does not lose the bounded persisted duplicate key.
-    RuleEngine(store).process(second_id, second)
-    assert store.conn.execute("SELECT COUNT(*) AS n FROM alerts WHERE rule_name='web_server_shell'").fetchone()["n"] == 1
 
 
 def test_different_process_or_time_never_deduplicates(store):
@@ -224,8 +225,8 @@ def test_process_alert_uses_existing_notification_worker_once(store, monkeypatch
         return 201, '{"id":"fixture-ticket"}'
     monkeypatch.setattr(workers, "_http", fake_http)
     worker = workers.TicketWorker(lambda: db.connect(cfg), lambda: {"enabled": True, "url": "https://fixture.invalid/tickets", "min_severity": "warning"})
-    assert worker.run_once() == 1
-    assert worker.run_once() == 0 and len(sent) == 1
+    assert worker.run_once() == 2
+    assert worker.run_once() == 0 and len(sent) == 2
 
 
 def test_host_timezone_enters_index_and_typed_projection(store):

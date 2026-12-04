@@ -1,5 +1,131 @@
 # AI Handover Prompt - mini-SIEM
 
+## IOC stages 2–4 and SAAC — 2026-12-04
+
+Owner approved IOC 2–4 and the security-first alert correlation framework.
+The checked-out source is `C:\Users\mattlai\Projects\mini_siem`. Schema 45
+continues. The stage 1 live SOCA connector remains separate.
+
+- IOC matcher uses per-type canonical identities, including IPv6 and
+  case-sensitive HTTP URL path/query, and records all matched field roles.
+  Structured fields take precedence in the evidence list while exact message
+  tokens support existing sources. Invalid indicators do not enter the index.
+  New match, dedup marker, policy reason and optional alert commit together
+  in the durable IOC stage. Historical matches retain their original log ID
+  and have unknown match-field/alert association where no metadata exists.
+- Admin JSON publication accepts 1–1,000 pre-verified provider records with
+  explicitly CLEAR/WHITE TLP. Bounded allowlist enrichment and confidence
+  provenance support zero, unknown, invalid and conflicting scores. Opt-in
+  fill is limited to matching source, exact original indicator and TLP.
+  Existing manual/known scores and local suppression are preserved. The
+  API and UI expose policy and per-IOC suppression independently of matching.
+- Analyzer/administrator exact Explorer uses bounded recent match pages with
+  a cursor to search older pages, and links to real event and alert IDs.
+  Added app_config metadata rows per qualified indicator and per new IOC hit.
+  Production write amplification and historical legacy URL collapse are open
+  limitations. Existing collapsed URL variants are not reconstructed.
+- Managed detection rules default to separate alerts. Optional correlation
+  requires a named host plus distinct actor, target, session and operation
+  fields. Event and wall-clock limits are anchored to the first event. A
+  missing identity, full evidence page, or already resolved/closed alert
+  starts a new alert. Existing broad process and stream merge expectations were
+  replaced by tests for the new fail-safe behavior.
+- IOC and managed alert evidence includes a revision. PostgreSQL row locks
+  and SQLite writer serialization protect both the producer and review/close
+  paths. High-risk evidence arriving after review reopens active work, records
+  a workflow notice and triggers the dashboard/opt-in browser notification.
+  The external ticket worker retains its existing delivery semantics.
+
+Upgrade uses matching listener/dashboard/assets and the existing role grants.
+App config and evidence should be backed up with the database. Open protected
+alerts individually to review the currently displayed revision before resolving
+or closing. No data or schema rewrite is required.
+
+Selected tests passed on Windows (158 pass, 1 skipped) and isolated native
+PostgreSQL 16 (17 pass, plus a focused three-test repeat). The concurrency
+case holds the alert row during ACK and confirms that the next evidence commit
+reopens the same alert with the new revision. The three updated legacy tests
+exercise distinct alerts for operations whose correlation identity is unknown.
+Historical archive/search failures outside these modules, production load,
+notification delivery and interactive browser QA were outside this run.
+
+The clean-extract check passed CRC, path/duplicate guards, 441 file hashes, ZIP
+mode metadata, Bash/Python/JavaScript syntax, required files, placeholder truth
+and IOC/SAAC smoke. The full release gate requires extracted POSIX permissions.
+Windows unzip reported 0666 for the executable entrypoints instead of 0755,
+so no release ZIP was promoted.
+
+## Persistent staged source assignments — 2026-12-03
+
+`POST /api/ingest-settings` previously rewrote the dashboard script directory's
+`db-config.json`. Installed services intentionally keep that file root-owned
+and read-only to the Dashboard service account. Save now stages settings in
+`app_config` on the active SIEM database. The state update and audit entry
+commit together through the existing ADMIN and CSRF controls. The Sources page
+sends only edited mappings. Settings protects full map edits against stale form
+data and preserves assignments on unrelated changes.
+
+Both listener entry points read staged settings at startup. Legacy file
+assignments remain the baseline, and saved explicit worker indexes are
+preserved. Invalid worker reductions fail validation. Keep the same database
+target and worker topology across restart. Existing schema 45 and runtime
+grants support the change. Install the matching code and browser assets and
+restart Dashboard; restart listener when ready to activate staged values.
+
+Selected validation was 61 local and 1 isolated PostgreSQL 16 checks passed.
+The native test staged as the Dashboard role and read as the ingest role.
+One legacy memory-worker crash test was deselected. Production service restart
+and full browser validation were outside this run.
+
+## Corrective backport retaining schema 45 — 2026-11-29
+
+Owner approved bringing back the selected November 29 fixes while retaining
+schema 45. The source remains `C:\Users\mattlai\Projects\mini_siem`. Package
+SHA-256 for provenance:
+`6464e3b3bb00f4698e29c9137d54d19edca052350418a4d4046042cbf09d99bd`.
+
+- Use `minisiem_session` for browser sessions. A same-origin dashboard API 401
+  shows the sign-in link with return context, marks the display stale and stops
+  further scheduled API reads. Active users must sign in again after deployment.
+- Run background Log Search at most every 15 seconds, using a five-second
+  PostgreSQL statement ceiling. Dashboard and listener sample the existing
+  exact queue queries at 30-second intervals, three seconds per SQL statement.
+  Dashboard savepoints restore the request transaction and timeout even after a
+  cancelled or failed sample. Unknown data remains unknown. Source completion
+  also checks that stored progress has not advanced past its sampled queue.
+- Queue readers use short read-only WAL snapshots. Group ACK accounting follows
+  matching durable records only, and bad identity within a batch rolls back
+  the whole ACK. Repeated ACK retains newer retry state. Ingest commit and
+  submission contracts stay at schema 45.
+- Archive snapshot, exclusive segments, catalog conflict rollback, exact field
+  identity/content, seal synchronization and after-commit eviction reporting
+  ported without Hybrid modules. PostgreSQL MOVE remains available. Application
+  MOVE takes an exclusive transaction advisory lock and reindex takes a shared
+  lock before reading each batch. A competing reindex makes MOVE retain hot
+  evidence for a later retry. SQLite uses its writer reservation. Windows
+  synchronizes files and POSIX also synchronizes directories. Historical
+  segments are still readable. Their MOVE preflight uses stored content and
+  verifies field IDs where the original mapping exists. Missing or mismatched
+  evidence is retained hot. Standard Log Search covers hot evidence, so alert
+  text directs users to an administrator for moved IDs.
+
+Validation: **84 distinct checks passed, 2 failed, 1 skipped** across selected
+local and PostgreSQL runs. This includes 17 PostgreSQL 16 integration checks,
+a repeated MOVE case using the restricted maintenance role, two actual
+subprocess interruptions before and after commit, and SQLite sealing, collision,
+stale COPY and rollback checks. The two unchanged archive tests expect obsolete
+rollup tables and an old dashboard query-telemetry/archive-search interface.
+The earlier 12 search-contract failures were outside this run. Browser runtime
+was checked in Node. A full interactive browser and production NAS benchmark
+remain unqualified.
+
+Deploy the matching complete files and restart listener, dashboard and any
+archive/reindex processes together so the MOVE lock protocol is shared. Existing
+schema 45 needs no migration. The XML evidence and scratch test database are
+outside source. No Git actions, production service changes or replacement return
+ZIP. The schema 46–50 indexes/counters and experimental batch/scaling paths
+remain outside this backport.
+
 ## Fourteen collection/operator improvements implemented — 2026-11-24
 
 The owner's subsequent "7+7一起改" authorized all IV-1..IV-7 and OW-1..OW-7

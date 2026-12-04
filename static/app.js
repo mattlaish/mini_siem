@@ -72,6 +72,28 @@
     if(!MS.confirmDiscard(drafts.some(check=>check()))){e.preventDefault();e.stopImmediatePropagation();return;}
     leaving=true;setTimeout(()=>{leaving=false;},1000);
   },true);
+  MS.sessionEnded = false;
+  function sessionEndedError() {
+    const error = new Error('Your session has ended. Sign in again to continue.');
+    error.status = 401;
+    return error;
+  }
+  function markSessionEnded() {
+    if (MS.sessionEnded) return;
+    MS.sessionEnded = true;
+    const box = document.createElement('div');
+    box.id = 'sessionEndedNotice';
+    box.setAttribute('role', 'alert');
+    box.textContent = 'Your session has ended. Displayed monitoring data is stale. ';
+    const link = document.createElement('a');
+    link.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+    link.textContent = 'Sign in again';
+    box.append(link);
+    (document.querySelector('.wrap') || document.body).prepend(box);
+    const problems = document.getElementById('refreshProblems');
+    if (problems) problems.replaceChildren();
+    document.dispatchEvent(new CustomEvent('ms:session-ended'));
+  }
   const refreshStates = new Map();
   MS.read = async function (name,url,options,retry) {
     let state=refreshStates.get(name)||{};refreshStates.set(name,state);
@@ -88,7 +110,7 @@
       let box=document.getElementById('refreshProblems');
       if(!box){box=document.createElement('div');box.id='refreshProblems';box.setAttribute('role','status');(document.querySelector('.wrap')||document.body).prepend(box);}
       box.replaceChildren();
-      refreshStates.forEach((s,label)=>{
+      if (!MS.sessionEnded) refreshStates.forEach((s,label)=>{
         if(!s.error)return;
         const p=document.createElement('p');p.textContent=label+' could not refresh. Keeping the last displayed data. Last successful check: '+(s.at?MS.fmtTime(s.at):'not yet confirmed')+'. ';
         if(s.retry){const b=document.createElement('button');b.type='button';b.textContent='Retry';b.onclick=()=>Promise.resolve(s.retry()).catch(()=>{});p.append(b);}box.append(p);
@@ -193,7 +215,7 @@
 
   // ---- live ingestion status in the header (every page) -------------------
   var LABELS = {
-    receiving: function (d) { return 'Receiving · last event ' + MS.fmtAgo(d.last_event_at) + ' · ' + d.events_last_5m + ' in 5 min'; },
+    receiving: function (d) { return 'Receiving · last event ' + MS.fmtAgo(d.last_event_at) + (d.events_last_5m == null ? ' · 5 min count unavailable' : ' · ' + d.events_last_5m + ' in 5 min' + (d.events_last_5m_sampled_at ? ' (sampled)' : '')); },
     quiet: function (d) { return 'Collection service available · no events for ' + MS.fmtAgo(d.last_event_at).replace(' ago', ''); },
     listener_down: function (d) { return 'Collection service status overdue · last event ' + MS.fmtAgo(d.last_event_at); },
     no_data: function () { return 'No events received yet'; }
@@ -271,9 +293,16 @@
       headers.set('X-Background-Poll', '1');
       init.headers = headers;
     }
-    return pageFetch(input, init);
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href);
+    if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) return pageFetch(input, init);
+    if (MS.sessionEnded) return Promise.reject(sessionEndedError());
+    return pageFetch(input, init).then(response => {
+      if (response.status === 401) markSessionEnded();
+      if (MS.sessionEnded) throw sessionEndedError();
+      return response;
+    });
   };
-  MS.background = function (fn) { bgDepth++; try { return fn(); } finally { bgDepth--; } };
+  MS.background = function (fn) { if (MS.sessionEnded) return; bgDepth++; try { return fn(); } finally { bgDepth--; } };
 
   // ---- uniform request recovery --------------------------------------------
   // MS.getJSON throws an Error with operator wording (.message) and the
@@ -296,6 +325,7 @@
     var r, text = '', d = null;
     try { r = await fetch(url, opts); }
     catch (e) {
+      if (e.status === 401) throw e;
       var offline = new Error('mini-SIEM could not be reached. Check your connection and try again.');
       offline.detail = String((e && e.message) || e); offline.status = 0; throw offline;
     }
@@ -349,7 +379,7 @@
   MS.ingest = null;
   async function pollIngest() {
     var el = document.getElementById('ingestStatus');
-    if (!el) return;
+    if (!el || MS.sessionEnded) return;
     try {
       var r = await fetch('/api/ingest-status', { headers: { 'X-Background-Poll': '1' } });
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -367,7 +397,7 @@
       document.dispatchEvent(new CustomEvent('ms:ingest', { detail: d }));
     } catch (e) {
       el.dataset.state = 'unknown';
-      el.querySelector('.txt').textContent = 'Log collection status unavailable — open System Health';
+      el.querySelector('.txt').textContent = MS.sessionEnded ? 'Session ended — sign in again' : 'Log collection status unavailable — open System Health';
     }
   }
 
@@ -391,6 +421,7 @@
                  : 'Turn on desktop notifications for new high/critical alerts';
   }
   async function resetBaseline() {
+    if (MS.sessionEnded) return;
     try {
       var r = await fetch('/api/alerts?limit=1', BG);
       if (r.ok) { var d = await r.json(); baselineId = d.length ? d[0].id : 0; }
@@ -398,7 +429,7 @@
     notifiedCount = 0;
   }
   async function checkHiddenTab() {
-    if (!document.hidden || baselineId === null) return;
+    if (MS.sessionEnded || !document.hidden || baselineId === null) return;
     try {
       var r = await fetch('/api/alerts?after_id=' + baselineId + '&severity=' + HIGH_SEVERITIES + '&limit=100', BG);
       if (!r.ok) return;
@@ -430,10 +461,39 @@
     }
   });
 
+  let reviewNoticeId = null, reviewPollBusy = false;
+  async function pollReviewNotices() {
+    if (MS.sessionEnded || reviewPollBusy) return;
+    reviewPollBusy = true;
+    try {
+      const response = await fetch('/api/alert-review-notices', BG);
+      if (!response.ok) return;
+      const rows = await response.json();
+      const fresh = reviewNoticeId === null ? [] : rows.filter(row => row.id > reviewNoticeId);
+      reviewNoticeId = Math.max(reviewNoticeId || 0, ...rows.map(row => row.id));
+      if (!fresh.length) return;
+      const latest = fresh[0];
+      const message = 'Alert #' + latest.alert_id + ' has new high-risk evidence to review.';
+      if (document.hidden && notifyOn() && 'Notification' in window && Notification.permission === 'granted') {
+        const notice = new Notification(message, {tag: 'mini-siem-evidence'});
+        notice.onclick = () => {
+          window.focus();
+          window.location.href = '/security-alerts?id=' + encodeURIComponent(latest.alert_id);
+          notice.close();
+        };
+      } else {
+        MS.toast(message, 'warning');
+      }
+    } catch (error) { /* The next poll can retry. */ }
+    finally { reviewPollBusy = false; }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     pollIngest();
     setInterval(function () { if (!document.hidden) pollIngest(); }, 15000);
     if (document.getElementById('ingestStatus')) {           // signed-in shell only
+      pollReviewNotices();
+      setInterval(pollReviewNotices, 15000);
       resetBaseline();
       setInterval(checkHiddenTab, 60000);
       document.addEventListener('visibilitychange', function () {

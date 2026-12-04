@@ -2,8 +2,7 @@
 import copy
 import hashlib
 import json
-import os
-from pathlib import Path
+import ingest_settings_store
 import re
 import threading
 import time
@@ -15,11 +14,14 @@ import ipaddress
 from flask import Blueprint, jsonify, render_template, request
 import auth
 import collection_status
+import db
+from telemetry_sampling import SampleCache, SampleUnavailable
 
 bp = Blueprint("workflow", __name__)
 _svc = None
 _cache = {}
 _lock = threading.Lock()
+_work_samples = SampleCache()
 
 
 def configure(services):
@@ -34,7 +36,25 @@ def collection(conn, config, listener, saved):
         cached = _cache.get(key)
         if cached and time.monotonic() - cached[0] < 5:
             return copy.deepcopy(cached[1])
-    result = collection_status.describe(conn, config, listener, saved)
+    work_observation = None
+    if conn.backend == "postgres":
+        work_key = (key[0], key[2], key[3], config["postgres"].get("user"))
+        def read_work():
+            local = collection_status.local_snapshot(config)
+            stored = {row["source"]: row["stored"] for row in local["sources"]}
+            return db.read_dashboard_sample(conn, config, collection_status.work_snapshot), stored
+
+        try:
+            work_observation = _work_samples.get(
+                work_key, read_work
+            )
+        except SampleUnavailable:
+            work_observation = (None, None)
+        except Exception as exc:
+            if not db.is_statement_timeout(exc):
+                raise
+            work_observation = (None, None)
+    result = collection_status.describe(conn, config, listener, saved, work_observation)
     with _lock:
         if len(_cache) > 8:
             _cache.clear()
@@ -92,7 +112,7 @@ def alert_context(alert_id):
             sample = None
         return jsonify(alert_id=alert_id, rule_id=row["rule_name"], entities=entities,
                        window={"from": start.isoformat(), "to": end.isoformat()}, sample=sample,
-                       evidence_ids=ids, note="The preview uses available hot evidence. Original IDs remain accessible in archive-aware Log Search.")
+                       evidence_ids=ids, note="The preview uses available hot evidence. For events moved out of Log Search, ask an administrator to locate the original IDs in the archive.")
     finally:
         conn.close()
 
@@ -101,17 +121,11 @@ def alert_context(alert_id):
 def collection_api():
     import runtime_health
     config = _svc.db_config()
-    saved = config.get("ingest") or {}
-    path = Path(config.get("_path") or "db-config.json")
-    if path.is_file():
-        try:
-            saved = json.loads(path.read_text(encoding="utf-8")).get("ingest") or {}
-        except (OSError, ValueError):
-            return jsonify(error="Saved collection settings could not be read. Check the settings file."), 503
     conn = _svc.get_conn()
     try:
+        saved = ingest_settings_store.saved_settings(conn, config)
         result = collection(conn, config, runtime_health.listener_snapshot_from_db(conn), saved)
-        result["settings"]["writable"] = os.access(path if path.exists() else path.absolute().parent, os.W_OK)
+        result["settings"]["writable"] = True
         if auth.current_role() != "admin":
             result["settings"] = {"state": result["settings"]["state"]}
         return jsonify(result)

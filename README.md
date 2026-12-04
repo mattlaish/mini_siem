@@ -1,5 +1,24 @@
 # mini-SIEM
 
+## Schema 45 corrective update — 2026-11-29
+
+The database stays at schema 45. Browser login now uses the mini-SIEM session
+cookie. Existing browser sessions need to sign in again. When a session expires,
+the dashboard labels displayed data as stale and pauses background requests.
+
+PostgreSQL collection statistics are sampled every 30 seconds per process and
+show their sample time. Background Log Search runs at most once every 15 seconds
+and uses a shorter PostgreSQL statement timeout. Manual searches remain available.
+
+Receive acknowledgements validate the original queued records before updating
+the totals. Archive COPY reads evidence and fields from one snapshot. MOVE
+verifies the saved copy before removing hot evidence and coordinates with field
+reindexing. See [collection and recovery](INGEST.md) and [validation](AI_HANDOFF.md).
+
+Deploy the matching source, templates and static files, restart all affected
+services together, and reload the dashboard. This update requires no database
+migration for an installation already on schema 45.
+
 ## Collection and investigation workflows — 2026-11-24
 
 - **Log sources** brings receipt, saving, detection, IOC and forwarding-check

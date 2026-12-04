@@ -1241,7 +1241,9 @@ def main():
     print(f"[listen] syslog ports: {', '.join(map(str, ports))}")
 
     import capacity
+    from ingest_settings_store import for_listener
     try:
+        db_cfg = for_listener(db_cfg)
         ingest = capacity.ingest_settings(db_cfg, {"processes": args.ingest_processes,
                                                    "threads": args.ingest_threads,
                                                    "queue_size": args.ingest_queue})

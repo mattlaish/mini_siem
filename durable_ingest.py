@@ -227,23 +227,36 @@ class DurableIngest:
                 self._submission_errors += 1
             raise
 
+    def _event_work_status(self):
+        from event_work import status
+
+        conn = db.connect(self.config)
+        try:
+            if conn.backend == "postgres":
+                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute("SET LOCAL statement_timeout = '3s'")
+            return status(conn)
+        finally:
+            conn.close()
+
     def stats(self):
         journal = self.journal.stats()
-        with self.journal.connect() as local:
+        with self.journal.read_snapshot() as local:
             errors = [dict(row) for row in local.execute(
                 "SELECT name,error,heartbeat FROM receive_workers WHERE name LIKE ? AND error<>''",
                 (self.generation + ":%",))]
         events = None
-        conn = None
         try:
-            from event_work import status
-            conn = db.connect(self.config)
-            events = status(conn)
+            if self.config.get("backend") == "postgres":
+                from telemetry_sampling import SampleCache
+                if not hasattr(self, "_work_samples"):
+                    self._work_samples = SampleCache(max_keys=1)
+                events, sampled_at = self._work_samples.get(self.generation, self._event_work_status)
+                events["sampled_at"] = sampled_at
+            else:
+                events = self._event_work_status()
         except Exception:
             pass
-        finally:
-            if conn:
-                conn.close()
         return {"mode": self.mode, "workers": self.count,
                 "effective_settings": self.effective_settings, "generation": self.generation,
                 "workers_alive": sum(w.is_alive() for (kind, _), w in self.workers.items() if kind == "ingest"),

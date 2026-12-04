@@ -122,20 +122,27 @@ def error_label(code):
                 code, "Processing failed. Check service diagnostics; input remains queued.")
 
 
-def describe(conn, config, listener, saved=None):
+def describe(conn, config, listener, saved=None, work_observation=None):
     local = local_snapshot(config)
-    work, partial, failures = work_snapshot(conn)
+    if work_observation is None:
+        sample, work_sampled_at, sampled_stored = work_snapshot(conn), datetime.now(timezone.utc).isoformat(), None
+    else:
+        observation, work_sampled_at = work_observation
+        sample, sampled_stored = observation if observation is not None else (None, {})
+    work, partial, failures = sample if sample is not None else ([], True, [])
     now = time.time()
     live = str(listener.get("listener", "UNKNOWN")).upper() in {"READY", "DEGRADED"}
     stage_view = {}
+    work_time = datetime.fromisoformat(work_sampled_at).timestamp() if work_sampled_at else now
     for stage in STAGES:
         pending = sum(int(row[stage + "_pending"] or 0) for row in work)
         retrying = sum(int(row[stage + "_retrying"] or 0) for row in work)
         oldest = min((row[stage + "_oldest"] for row in work if row[stage + "_oldest"] is not None), default=None)
-        age = round(max(0, now - oldest), 1) if oldest else 0
+        age = round(max(0, work_time - oldest), 1) if oldest else 0
         state = ("unknown" if partial or not live or listener.get("detection_workers_alive") is None else "blocked" if listener["detection_workers_alive"] == 0
                  else "retrying" if retrying else "delayed" if age > 30 else "processing" if pending else "ready")
-        stage_view[stage] = {"state": state, "pending": pending, "retrying": retrying, "oldest_seconds": age}
+        stage_view[stage] = {"state": state, "pending": pending if sample is not None else None,
+                             "retrying": retrying if sample is not None else None, "oldest_seconds": age}
     journal = local.get("journal") or {}
     queued = int(journal.get("queued", 0))
     receive_errors = [row for row in local["sources"] if row.get("error")]
@@ -158,13 +165,14 @@ def describe(conn, config, listener, saved=None):
         checks = by_source.pop(key, {})
         awaiting = {stage: int(checks.get(stage + "_pending") or 0) for stage in STAGES}
         waiting = max(0, row["accepted"] - row["stored"])
+        checks_current = not partial and (sampled_stored is None or sampled_stored.get(key) == row["stored"])
         sources[key] = {"source": key, "accepted": row["accepted"], "stored": row["stored"],
             "last_received_at": row["last_received_at"], "queued": waiting, "checks": awaiting,
             "oldest_seconds": round(max(0, now - row["waiting_since"]), 1) if waiting and row["waiting_since"] else 0,
             "worker": assignments.get(key, bucket(key) % count) + 1 if confirmed else None,
             "assignment": "explicit" if key in assignments else "automatic",
             "state": "retrying" if row.get("error") else "buffering" if waiting else "checking" if any(awaiting.values())
-                     else "complete" if row["stored"] and not partial else "waiting",
+                     else "complete" if row["stored"] and checks_current else "unknown" if not checks_current else "waiting",
             "reason": error_label(row["error"]) if row.get("error") else "",
             "retry_at": row.get("retry_at"), "attempts": row.get("attempts", 0)}
     for key, row in by_source.items():
@@ -188,7 +196,8 @@ def describe(conn, config, listener, saved=None):
             source["source_type"] = "network"
         except ValueError:
             source["source_type"] = "cloud" if source.get("connection") else "named"
-    return {"observed_at": datetime.now(timezone.utc).isoformat(), "stages": stage_view,
+    return {"observed_at": datetime.now(timezone.utc).isoformat(), "work_sampled_at": work_sampled_at,
+            "work_available": sample is not None, "stages": stage_view,
             "observation_warning": local.get("error", ""),
             "sources": list(sources.values()), "partial": partial or local["partial"], "failures": failures,
             "settings": {"state": "unknown" if not confirmed else "restart_required" if changes else "applied",

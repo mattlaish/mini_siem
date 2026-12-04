@@ -2,6 +2,39 @@
 from test_workflow_ui_runtime import node_test
 
 
+def test_expired_session_halts_shared_fetch_and_background_callbacks():
+    node_test(r'''
+const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+const notices = [];
+const origin = 'http://preview';
+let requests = 0, callbacks = 0, status = 503;
+const doc = {
+  documentElement: {removeAttribute() {}},
+  addEventListener() {}, dispatchEvent() {}, getElementById() { return null; },
+  createElement() { return {setAttribute() {}, append(link) { this.link = link; }}; },
+  querySelector() { return {prepend(box) { notices.push(box); }}; }
+};
+const ctx = {document: doc, location: {origin, href: origin + '/sources?q=fw', pathname: '/sources', search: '?q=fw'},
+  URL, Headers, CustomEvent: class {}, window: {
+    addEventListener() {},
+    async fetch() { requests++; return {status}; }
+  }
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1] + '/static/app.js', 'utf8'), ctx);
+const ms = ctx.window.MS;
+(async () => {
+  assert.equal((await ctx.window.fetch('/api/health')).status, 503);
+  assert.equal(ms.sessionEnded, false);
+  status = 401;
+  await assert.rejects(ctx.window.fetch('/api/health'), e => e.status === 401);
+  await assert.rejects(ctx.window.fetch('/api/collection'), e => e.status === 401);
+  ms.background(() => callbacks++);
+  assert.equal(requests, 2); assert.equal(callbacks, 0); assert.equal(notices.length, 1);
+  assert.equal(notices[0].link.href, '/login?next=%2Fsources%3Fq%3Dfw');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+''')
+
+
 def test_shared_stage_order_colors_and_safe_return_destinations():
     node_test(r'''
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');

@@ -15,7 +15,7 @@
     $('sourceSettings').textContent=settings.state==='applied'?'Saved collection settings are running.':settings.state==='restart_required'?'Saved changes await a collection-service restart'+(settings.pending_changes?': '+settings.pending_changes.map(MS.label).join(', '):'')+'.':'The running settings have not been confirmed. Check the listener heartbeat.';
     const wanted=settings.saved||{},count=wanted.processes>1?wanted.processes:(wanted.threads||1),saved=settings.saved_input?.source_assignments||{};
     if($('saveSourceOwners'))$('saveSourceOwners').disabled=settings.writable===false;
-    if(settings.writable===false)$('sourceOwnerStatus').textContent='The settings file is read-only. Ask the administrator to apply source assignments.';
+    if(settings.writable===false)$('sourceOwnerStatus').textContent='Staged settings are unavailable. Check System Health.';
     const filter=$('sourceFilter').value.trim().toLowerCase();
     const rows=data.sources.filter(s=>s.source.toLowerCase().includes(filter));
     $('sourceRows').innerHTML='<table><thead><tr><th>Source</th><th>Last received</th><th>Saving</th><th>Checks</th><th>State</th><th>Receive owner</th><th>Actions</th></tr></thead><tbody>'+rows.map(s=>{
@@ -27,7 +27,7 @@
     }).join('')+'</tbody></table>'+(!rows.length?'<p>No matching sources. Connect a source or check the filter. Older sources become visible when they next submit input.</p>':'');
     $('sourceRows').querySelectorAll('[data-owner]').forEach(el=>el.onchange=()=>{ownerDraft.set(el.dataset.owner,el.value==='auto'?'auto':Number(el.value));});
     const failures=data.failures||[];
-    $('sourceFailures').innerHTML=failures.length?failures.map(f=>`<p><strong>${esc(f.source)} · ${esc(f.stage)}</strong>: ${esc(f.reason)} · ${f.attempts} attempt(s) · retry ${MS.fmtTime(new Date(f.retry_at*1000).toISOString())} · <a href="/?ids=${f.log_id}">Original event #${f.log_id}</a> · <a href="/health">Check service health</a></p>`).join(''):'<p>No failed event-check rows in the current observation. Source-specific save errors appear in the source list.</p>';
+    $('sourceFailures').innerHTML=data.work_available===false?'<p>Event-check failures could not be checked.</p>':failures.length?failures.map(f=>`<p><strong>${esc(f.source)} · ${esc(f.stage)}</strong>: ${esc(f.reason)} · ${f.attempts} attempt(s) · retry ${MS.fmtTime(new Date(f.retry_at*1000).toISOString())} · <a href="/?ids=${f.log_id}">Original event #${f.log_id}</a> · <a href="/health">Check service health</a></p>`).join(''):'<p>No failed event-check rows in the current observation. Source-specific save errors appear in the source list.</p>';
     const loads={};data.sources.forEach(s=>{if(s.worker)loads[s.worker]=(loads[s.worker]||0)+(s.queued||0);});
     $('sourceWorkers').innerHTML='<h3>Workers</h3>'+data.workers.map(w=>`<p>${esc(w.name)} · ${w.alive?'Active':'Heartbeat overdue'}${w.name.startsWith('ingest:')?' · '+(loads[Number(w.name.split(':')[1])+1]||0)+' source events waiting':''}${w.reason?' · '+esc(w.reason):''}</p>`).join('');
   }
@@ -38,10 +38,18 @@
   $('sourceFilter').value=new URLSearchParams(location.search).get('q')||'';
   $('sourceFilter').oninput=()=>{const u=new URLSearchParams(location.search);if($('sourceFilter').value)u.set('q',$('sourceFilter').value);else u.delete('q');history.replaceState({},'',location.pathname+(u.size?'?'+u:''));render();};$('sourcesRefresh').onclick=()=>load(true);
   if($('saveSourceOwners'))$('saveSourceOwners').onclick=async()=>{const b=$('saveSourceOwners');b.disabled=true;try{
-    const settings={...(data.settings.saved_input||{})},assignments={...(settings.source_assignments||{})};
-    for(const [source,worker] of ownerDraft){if(worker==='auto')delete assignments[source];else assignments[source]=worker;}
-    await MS.getJSON('/api/ingest-settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...settings,processes:settings.processes||1,source_assignments:assignments})});
-    ownerDraft.clear();$('sourceOwnerStatus').textContent='Saved. Restart the log collection service, then confirm these owners are running.';await load(true);
+    if (!ownerDraft.size) return;
+    const submitted = new Map(ownerDraft);
+    const assignment_changes = Object.fromEntries(Array.from(submitted, ([source, worker]) =>
+      [source, worker === 'auto' ? null : worker]));
+    await MS.getJSON('/api/ingest-settings', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({assignment_changes})
+    });
+    for (const [source, worker] of submitted) {
+      if (ownerDraft.get(source) === worker) ownerDraft.delete(source);
+    }
+    $('sourceOwnerStatus').textContent='Staged. Restart the log collection service, then confirm these owners are running.';await load(true);
   }catch(e){$('sourceOwnerStatus').textContent=e.message;}finally{b.disabled=false;}};
   load();setInterval(()=>{if(!document.hidden)MS.background(load);},15000);
 })();

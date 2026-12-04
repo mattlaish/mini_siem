@@ -10,7 +10,7 @@
       : ['retrying','blocked','failed','connection_failed','delayed','restart_required'].includes(v)?'warn':'muted';
   };
   MS.stageHTML = data => '<div class="stage-flow">'+['reception','storage','rules','ioc','forward'].filter(stage=>data.stages?.[stage]).map(stage=>{const s=data.stages[stage];return (
-    `<div class="stage-step"><strong>${esc({reception:'Receiving',storage:'Saving',rules:'Detection',ioc:'IOC checks',forward:'Forwarding'}[stage]||stage)}</strong><span class="pill ${MS.stateTone(s.state)}">${esc(MS.label(s.state))}</span>${s.pending!=null?`<span>${Number(s.pending).toLocaleString()} waiting${s.oldest_seconds?' · oldest '+Math.round(s.oldest_seconds)+'s':''}</span>`:''}</div>`);}).join('')+'</div>'+(data.partial?'<p class="muted">Only part of the source list is shown; totals may be incomplete.</p>':'');
+    `<div class="stage-step"><strong>${esc({reception:'Receiving',storage:'Saving',rules:'Detection',ioc:'IOC checks',forward:'Forwarding'}[stage]||stage)}</strong><span class="pill ${MS.stateTone(s.state)}">${esc(MS.label(s.state))}</span>${s.pending!=null?`<span>${Number(s.pending).toLocaleString()} waiting${s.oldest_seconds?' · oldest '+Math.round(s.oldest_seconds)+'s':''}</span>`:''}</div>`);}).join('')+'</div>'+(data.work_sampled_at?'<p class="muted">Event checks sampled '+esc(MS.fmtTime(data.work_sampled_at))+'</p>':'')+(data.work_available===false?'<p class="muted">Event-check progress could not be confirmed.</p>':'')+(data.partial?'<p class="muted">Only part of the source list is shown; totals may be incomplete.</p>':'');
   MS.localInput = iso => {
     const d=new Date(iso);if(Number.isNaN(d.getTime()))return '';
     return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,19);

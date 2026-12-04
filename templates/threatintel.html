@@ -52,8 +52,42 @@
   </div>
 
   <div class="panel">
+    <h2>Find an indicator</h2>
+    <form id="iocExplorer">
+      <label>Type <select name="type"><option>ip</option><option>domain</option><option>url</option><option>hash</option></select></label>
+      <label>Exact value <input name="value" required maxlength="4096"></label>
+      <button>Find</button>
+    </form>
+    <div id="iocExplorerResult" aria-live="polite"></div>
+    {% if is_admin %}
+    <form id="iocPolicy">
+      <h3>When to create IOC alerts</h3>
+      <label><input name="enabled" type="checkbox" checked> Create alerts for eligible matches</label>
+      <label>Minimum severity <select name="minimum_severity">
+        {% for level in ('debug','informational','notice','warning','error','critical','alert','emergency') %}
+        <option>{{ level }}</option>
+        {% endfor %}
+      </select></label>
+      <label>Minimum confidence <input name="minimum_confidence" type="number" min="0" max="100" placeholder="Optional"></label>
+      <label>Unknown confidence <select name="unknown"><option value="severity">Use severity</option><option value="record_only">Record matches only</option></select></label>
+      <button disabled>Save alert policy</button>
+      <span id="iocPolicyStatus" aria-live="polite"></span>
+    </form>
+    <form id="iocSuppression" hidden>
+      <h3>Suppress alerts for this indicator</h3>
+      <label>Reason <select name="reason"><option value="FALSE_POSITIVE">False positive</option><option value="KNOWN_SERVICE">Known service</option><option value="STALE_INTELLIGENCE">Stale intelligence</option><option value="OTHER">Other</option></select></label>
+      <label>Note <input name="note" maxlength="200" required></label>
+      <label>Duration <select name="hours"><option value="1">1 hour</option><option value="24">24 hours</option><option value="168">7 days</option><option value="720">30 days</option><option value="">Until restored</option></select></label>
+      <button>Suppress future alerts</button>
+      <button type="button" id="iocRestore">Restore alert eligibility</button>
+      <span id="iocSuppressionStatus" aria-live="polite"></span>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="panel">
     <h2>Recent IOC matches</h2>
-    <p class="sub">Incoming logs are checked against enabled indicators. A match creates a known-threat alert with the related evidence. <a href="/help#intel">Learn more</a></p>
+    <p class="sub">Incoming logs are checked against enabled indicators. The alert policy decides which recorded matches create alerts. <a href="/help#intel">Learn more</a></p>
     <div class="table-scroll">
       <table>
         <thead><tr><th>Time</th><th>Type</th><th>Indicator</th><th>Threat</th><th>Source</th><th>Host</th><th>Log</th></tr></thead>
@@ -105,6 +139,7 @@ badsite.example.net,domain,Phishing kit
 
   <div class="panel">
     <h2>External feed URLs (auto-import)</h2>
+    <p id="feedJobStatus" role="status" aria-live="polite"></p>
     <p class="sub">Auto-import a plain-text indicator list from the web, on demand or on a schedule. <strong>mini-SIEM needs network access to the feed provider.</strong> <a href="/help#intel">Learn more</a></p>
     {% if is_admin %}
     <div class="form-grid" style="grid-template-columns:1fr 2fr 1fr 1fr;">
@@ -113,8 +148,18 @@ badsite.example.net,domain,Phishing kit
       <div class="fld"><label>Severity</label><select id="feedSev"><option>critical</option><option>error</option><option selected>warning</option></select></div>
       <div class="fld"><label>Auto-refresh</label>
         <select id="feedRefresh"><option value="0">Manual only</option><option value="6">Every 6h</option><option value="24">Daily</option><option value="168">Weekly</option></select></div>
-      <div class="fld full"><button id="addFeedBtn">Add feed &amp; fetch now</button><span class="status-line" id="feedStatus"></span></div>
+      <div class="fld full"><button id="addFeedBtn">Add feed</button><span class="status-line" id="feedStatus"></span></div>
     </div>
+    <details id="jsonFeedOptions">
+      <summary>JSON connector settings</summary>
+      <p class="sub">Enter the provider profile before adding a JSON feed. Use the Authentication section for credentials. Leave this blank for text feeds.</p>
+      <label for="jsonFeedProfile">Provider profile (JSON)</label>
+      <textarea id="jsonFeedProfile" class="mono" rows="7" maxlength="20000"></textarea>
+      <button type="button" id="newJsonProfile">Clear editor for a new feed</button>
+      <button type="button" id="saveJsonProfile" hidden>Save selected profile</button>
+      <button type="button" id="previewJsonProfile" hidden>Preview saved profile</button>
+      <p class="status-line" id="jsonProfileStatus" aria-live="polite"></p>
+    </details>
     <details style="margin-top:10px;">
       <summary style="cursor:pointer;color:var(--ink-soft);font-size:13px;">Authentication (optional — for feeds that require an API key/token)</summary>
       <p class="sub" style="margin-top:8px;">Pick the scheme your provider's docs specify. The key is encrypted at rest and never shown again after saving. <a href="/help#feed-auth">Which scheme?</a></p>
@@ -171,6 +216,7 @@ badsite.example.net,domain,Phishing kit
 {% endblock %}
 
 {% block scripts %}
+<script defer src="{{ url_for('static', filename='ioc-explorer.js') }}"></script>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
@@ -281,13 +327,15 @@ async function loadFeeds(){
   if(!rows.length){ b.innerHTML='<tr><td colspan="6" class="muted">No feeds configured.</td></tr>'; return; }
   b.innerHTML = rows.map(f => `
     <tr style="${f.enabled?'':'opacity:.5;'}">
-      <td><strong>${esc(f.name)}</strong>${f.has_key?' <span class="mono" title="authenticated feed" style="font-size:11px;color:var(--ink-soft);">🔒</span>':''}</td>
+      <td><strong>${esc(f.name)}</strong>${f.json_connector?' · JSON':''}${f.has_key?' <span class="mono" title="authenticated feed" style="font-size:11px;color:var(--ink-soft);">🔒</span>':''}</td>
       <td class="mono" style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.url)}</td>
       <td>${f.refresh_hours>0? 'every '+f.refresh_hours+'h' : 'manual'}</td>
       <td class="mono">${f.last_fetch_at? MS.fmtTime(f.last_fetch_at):'never'}</td>
       <td class="mono" style="font-size:11px;">${esc(f.last_status||'—')}</td>
       <td style="white-space:nowrap;text-align:right;">
         ${CAN_TRIAGE ? `<button class="secondary small" onclick="fetchFeed(${f.id})">Fetch now</button>` : ''}
+        ${CAN_TRIAGE && f.json_connector ? `<button class="secondary small" onclick="watchFeed(${f.id})">Check import</button>` : ''}
+        ${IS_ADMIN ? `<button class="secondary small" onclick="editJsonProfile(${f.id})">JSON profile</button>` : ''}
         ${IS_ADMIN ? `<button class="danger small" onclick="delFeed(${f.id})">Delete</button>` : ''}</td>
     </tr>`).join('');
 }
@@ -298,6 +346,11 @@ async function fetchFeed(id){
   try {   // a failed feed answers 502 with the provider's own error in the body
     const r = await fetch('/api/ioc-feeds/'+id+'/fetch', {method:'POST'});
     try { d = await r.json(); } catch (e) { d = null; }
+    if (r.ok && d?.state) {
+      if (!toast) $('feedStatus').textContent = 'Import requested.';
+      watchFeed(id);
+      return;
+    }
     if (!d || typeof d.ok !== 'boolean') d = {ok: false, error: (d && d.error) || `request failed (HTTP ${r.status})`};
   } catch (e) { d = {ok: false, error: 'mini-SIEM could not be reached. Check your connection and try again.'}; }
   const msg = d.ok ? `Imported ${d.added} new (${d.skipped_duplicates} duplicates).` : ('Fetch failed: '+(d.error||''));
@@ -305,6 +358,78 @@ async function fetchFeed(id){
   else { $('feedStatus').textContent = msg; $('feedStatus').className = 'status-line ' + (d.ok?'ok':'err'); }
   loadFeeds(); loadIocs(); loadStats();
 }
+let jobWatcher = 0;
+function watchFeed(id) {
+  const generation = ++jobWatcher;
+  const status = $('feedJobStatus');
+  status.textContent = 'Checking import…';
+  let last = status.textContent;
+  async function check() {
+    if (generation !== jobWatcher || MS.sessionEnded) return;
+    if (document.hidden) { setTimeout(check, 3000); return; }
+    try {
+      const job = await MS.getJSON('/api/ioc-feeds/' + id + '/job', {
+        headers: {'X-Background-Poll': '1'}, signal: AbortSignal.timeout(8000)
+      });
+      if (generation !== jobWatcher) return;
+      const counts = job.counts || {};
+      const parts = ['Feed #' + id, MS.label(job.state), counts.coverage, job.message];
+      if (counts.received !== undefined) parts.push('Received ' + counts.received);
+      if (counts.created !== undefined) parts.push('New ' + counts.created, 'Already present ' + counts.existing);
+      if (counts.restricted !== undefined) parts.push('Restricted ' + counts.restricted, 'Invalid ' + counts.invalid);
+      last = parts.filter(Boolean).join(' · ');
+      status.textContent = last;
+      if (job.state !== 'QUEUED' && job.state !== 'RUNNING') { loadFeeds(); loadIocs(); loadStats(); return; }
+    } catch (error) {
+      if (generation !== jobWatcher) return;
+      status.textContent = last + ' · Progress unavailable; retrying.';
+    }
+    setTimeout(check, 3000);
+  }
+  check();
+}
+let profileFeed = null;
+if ($('newJsonProfile')) $('newJsonProfile').onclick = () => {
+  profileFeed = null;
+  $('jsonFeedProfile').value = '';
+  $('saveJsonProfile').hidden = true;
+  $('previewJsonProfile').hidden = true;
+  $('jsonProfileStatus').textContent = 'Ready for a new feed.';
+};
+async function editJsonProfile(id) {
+  const status = $('jsonProfileStatus');
+  try {
+    const saved = await MS.getJSON('/api/ioc-feeds/' + id + '/json-profile');
+    profileFeed = id;
+    $('jsonFeedOptions').open = true;
+    $('jsonFeedProfile').value = Object.keys(saved).length ? JSON.stringify(saved, null, 2) : '{}';
+    $('saveJsonProfile').hidden = false;
+    $('previewJsonProfile').hidden = !Object.keys(saved).length;
+    status.textContent = 'Editing profile for feed #' + id;
+  } catch (error) { status.textContent = error.message; }
+}
+if ($('saveJsonProfile')) $('saveJsonProfile').onclick = async () => {
+  const status = $('jsonProfileStatus');
+  try {
+    const body = JSON.parse($('jsonFeedProfile').value);
+    await MS.getJSON('/api/ioc-feeds/' + profileFeed + '/json-profile', {
+      method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    });
+    status.textContent = 'Saved. Use Preview or Fetch now.';
+    $('previewJsonProfile').hidden = false;
+    loadFeeds();
+  } catch (error) { status.textContent = error.message; }
+};
+if ($('previewJsonProfile')) $('previewJsonProfile').onclick = async () => {
+  const status = $('jsonProfileStatus'), button = $('previewJsonProfile');
+  button.disabled = true;
+  try {
+    const data = await MS.getJSON('/api/ioc-feeds/' + profileFeed + '/preview', {method: 'POST'});
+    status.textContent = 'Preview received ' + data.received + ' · ' +
+      Object.entries(data.tlp).filter(([, count]) => count).map(([label, count]) => label + ' ' + count).join(' · ');
+  } catch (error) { status.textContent = error.message; }
+  finally { button.disabled = false; }
+};
 async function delFeed(id){
   if(!confirm('Delete this feed? (already-imported indicators stay; use "Delete this feed" above with the feed name to remove them)')) return;
   await act('/api/ioc-feeds/'+id, {method:'DELETE'}); loadFeeds();
@@ -322,6 +447,14 @@ if ($('feedAuthScheme')) { $('feedAuthScheme').addEventListener('change', update
 if ($('addFeedBtn')) $('addFeedBtn').addEventListener('click', async () => {
   const st = $('feedStatus'); st.textContent='Adding…'; st.className='status-line';
   const scheme = $('feedAuthScheme').value;
+  let jsonProfile;
+  const entered = $('jsonFeedProfile').value.trim();
+  if (entered && profileFeed !== null) {
+    st.textContent = 'Use Save selected profile to edit that feed. Clear the profile box before adding another feed.';
+    return;
+  }
+  try { jsonProfile = entered ? JSON.parse(entered) : undefined; }
+  catch (error) { st.textContent = 'Enter a valid JSON provider profile.'; return; }
   const r = await fetch('/api/ioc-feeds', {method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({name:$('feedName').value, url:$('feedUrl').value, severity:$('feedSev').value,
                          refresh_hours: parseInt($('feedRefresh').value),
@@ -329,12 +462,14 @@ if ($('addFeedBtn')) $('addFeedBtn').addEventListener('click', async () => {
                          header_name: $('feedAuthHeaderName').value,
                          query_param: $('feedAuthQueryParam').value,
                          basic_user: $('feedAuthBasicUser').value,
-                         key: $('feedAuthKey').value})});
+                         key: $('feedAuthKey').value, json_profile: jsonProfile})});
   const d = await r.json();
   if(d.error){ st.textContent=d.error; st.className='status-line err'; return; }
   $('feedAuthKey').value = '';  // never leave the key sitting in the form
   loadFeeds();
-  fetchFeed(d.id);
+  $('jsonFeedProfile').value = '';
+  st.textContent = d.json_connector ? 'JSON feed saved. Open its profile to preview, or select Fetch now.' : 'Text feed saved. Select Fetch now to import.';
+  if (!d.json_connector) fetchFeed(d.id);
 });
 loadFeeds();
 </script>

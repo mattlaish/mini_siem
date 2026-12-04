@@ -450,8 +450,7 @@ def validate(values):
 
 
 def ingest_settings(db_config=None, overrides=None, scan_result=None):
-    """What the listener will run: command-line overrides, then db-config.json
-    "ingest", then defaults. "auto" (processes) uses this machine's scan."""
+    """Resolve CLI overrides, effective collection settings, then defaults."""
     configured, error = validate((db_config or {}).get("ingest") or {})
     warnings = [f"Ignored invalid ingest settings in db-config.json: {error}"] if error else []
     configured = configured or {}
@@ -459,7 +458,7 @@ def ingest_settings(db_config=None, overrides=None, scan_result=None):
     if cli_error:
         raise ValueError(cli_error)
     merged = {**DEFAULTS, **configured, **cli}
-    source = {k: ("command line" if k in cli else "db-config.json" if k in configured else "default") for k in DEFAULTS}
+    source = {k: ("command line" if k in cli else "saved settings" if k in configured else "default") for k in DEFAULTS}
     recommendation = None
     if merged["processes"] == "auto":
         recommendation = recommend(scan_result or scan(db_config))

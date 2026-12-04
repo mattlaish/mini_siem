@@ -207,7 +207,7 @@ class EventWorker:
                     if self.engine.errors != errors:
                         raise RuntimeError("Rule processing failed")
                 elif stage == "ioc":
-                    self.ioc.process(row["log_id"], event)
+                    self.ioc.process(row["log_id"], event, fields)
                 else:
                     self.forwarders.forward(event, require_success=True)
                 if conn.failed:

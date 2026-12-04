@@ -27,6 +27,8 @@ import severity as severity_mod
 import db as dbmod
 import alert_workflow as alert_workflow_mod
 import auth
+import saac
+import ingest_settings_store
 from sql_helpers import placeholders, identifier, where_clause
 
 import ai_soc
@@ -46,6 +48,7 @@ app = Flask(__name__)
 import os as _os
 import secrets as _secrets
 app.config.update(
+    SESSION_COOKIE_NAME="minisiem_session",
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=_os.environ.get("MINISIEM_COOKIE_SECURE", "") == "1",
@@ -355,19 +358,22 @@ def _json_to_syslog_line(obj: dict) -> str:
     return f"<{pri}>{ts} {host} {app}: {body}"
 
 
-def audit(action: str, target: str = "", detail: str = "", username: str = None):
-    """Record an admin/user action in the SIEM's own audit trail.
-    Best-effort: auditing must never break the action being audited."""
+def _write_audit(conn, action, target="", detail="", username=None):
     from datetime import datetime, timezone
+
+    who = username if username is not None else (auth.current_user() or "anonymous")
+    conn.execute(
+        "INSERT INTO audit_log (at, username, source_ip, action, target, detail) "
+        "VALUES (?,?,?,?,?,?)",
+        (datetime.now(timezone.utc).isoformat(), who, request.remote_addr if request else "",
+         action, str(target)[:200], str(detail)[:500]))
+
+
+def audit(action: str, target: str = "", detail: str = "", username: str = None):
+    """Record an admin/user action in the SIEM's own audit trail."""
     try:
-        who = username if username is not None else (auth.current_user() or "anonymous")
-        ip = request.remote_addr if request else ""
         conn = get_conn()
-        conn.execute(
-            "INSERT INTO audit_log (at, username, source_ip, action, target, detail) "
-            "VALUES (?,?,?,?,?,?)",
-            (datetime.now(timezone.utc).isoformat(), who, ip, action,
-             str(target)[:200], str(detail)[:500]))
+        _write_audit(conn, action, target, detail, username)
         conn.commit()
         conn.close()
     except Exception as exc:
@@ -1534,6 +1540,8 @@ def _default_search_window(args, postgres, *, default_recent):
 
 @app.route("/api/logs")
 def api_logs():
+    if _db_config().get("backend") == "postgres" and request.headers.get("X-Background-Poll") == "1":
+        dbmod.apply_local_statement_timeout(get_conn(), _db_config(), 5000)
     paged = request.args.get("page") == "1"
     try:
         limit = min(max(int(request.args.get("limit", 200)), 1), 1000)
@@ -1763,7 +1771,8 @@ def api_alerts():
     groups = {}
     order = []
     for a in rows:
-        key = (a.get("rule_name"), a.get("source_ip"))
+        key = (a.get("rule_name"), a.get("source_ip"),
+               a["id"] if (a.get("detection_evidence") or {}).get("evidence_revision") else None)
         g = groups.get(key)
         if g is None:
             g = {
@@ -1873,10 +1882,13 @@ def api_alert_workflow_history(alert_id):
 
 def _workflow_request(body):
     """Validate the common workflow fields; returns (fields, error_response)."""
+    if not isinstance(body, dict):
+        return None, (jsonify(error="Expected a workflow object"), 400)
     requested = str(body.get("status") or "").strip().lower()
     if requested and requested not in ALERT_WORKFLOW_STATES:
         return None, (jsonify({"error": "invalid alert workflow status", "allowed": ALERT_WORKFLOW_STATES}), 400)
     return {"requested": requested, "assignee_supplied": "assignee" in body,
+            "shown_revision": body.get("evidence_revision"), "confirm_review": body.get("review_evidence") is True,
             "assignee": str(body.get("assignee") or "").strip()[:120],
             "note": str(body.get("note") or "").strip()[:2000]}, None
 
@@ -1888,7 +1900,12 @@ def _apply_alert_workflow(conn, row, req, actor, updated_at):
     (from_status, to_status, assignee).
     """
     current = alert_workflow_mod.normalize(row["workflow_status"])
-    current, target = alert_workflow_mod.validate_transition(current, req["requested"] or current)
+    target = req["requested"] or current
+    description = saac.review(row, req["requested"], target, req["shown_revision"],
+                              req["confirm_review"], actor, updated_at)
+    current, target = alert_workflow_mod.validate_transition(current, target)
+    if description is not None:
+        conn.execute("UPDATE alerts SET description=? WHERE id=?", (description, row["id"]))
     new_assignee = req["assignee"] if req["assignee_supplied"] else (row["workflow_assignee"] or "")
     resolution_note = req["note"] if req["note"] else (row["workflow_resolution_note"] or "")
     conn.execute(
@@ -1898,12 +1915,15 @@ def _apply_alert_workflow(conn, row, req, actor, updated_at):
            WHERE id=?""",
         (target, new_assignee, updated_at, actor, resolution_note, row["id"]),
     )
-    if target != current or req["assignee_supplied"] or req["note"]:
+    if target != current or req["assignee_supplied"] or req["note"] or description is not None:
+        note = req["note"]
+        if description is not None:
+            note = f"Reviewed evidence revision {req['shown_revision']}." + (f" {note}" if note else "")
         conn.execute(
             """INSERT INTO alert_workflow_events
                (alert_id,at,actor,from_status,to_status,assignee,note)
                VALUES (?,?,?,?,?,?,?)""",
-            (row["id"], updated_at, actor, current, target, new_assignee, req["note"]),
+            (row["id"], updated_at, actor, current, target, new_assignee, note),
         )
     return current, target, new_assignee
 
@@ -1916,8 +1936,9 @@ def api_alert_workflow_update(alert_id):
     if error:
         return error
     conn = get_conn()
-    row = conn.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone()
+    row = saac.lock_alert(conn, alert_id)
     if not row:
+        conn.rollback()
         conn.close()
         return jsonify({"error": "alert not found"}), 404
     try:
@@ -1939,6 +1960,25 @@ def api_alert_workflow_update(alert_id):
 _BULK_WORKFLOW_MAX = 500
 
 
+@app.get("/api/alert-review-notices")
+def api_alert_review_notices():
+    from datetime import datetime, timedelta, timezone
+
+    since = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """SELECT id,alert_id,at FROM
+                 (SELECT id,alert_id,at,actor,to_status FROM alert_workflow_events
+                  ORDER BY id DESC LIMIT 1000) recent
+               WHERE actor='saac' AND to_status='new' AND at>=?
+               ORDER BY id DESC LIMIT 100""", (since,),
+        )
+        return jsonify([dict(row) for row in rows])
+    finally:
+        conn.close()
+
+
 @app.route("/api/alerts/workflow/bulk", methods=["POST"])
 @analyst_required
 def api_alert_workflow_bulk():
@@ -1953,6 +1993,7 @@ def api_alert_workflow_bulk():
     req, error = _workflow_request(body)
     if error:
         return error
+    req.update(shown_revision=None, confirm_review=False)
     raw_ids = body.get("ids")
     if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > _BULK_WORKFLOW_MAX:
         return jsonify({"error": f"ids must be a list of 1 to {_BULK_WORKFLOW_MAX} alert ids"}), 400
@@ -1966,20 +2007,16 @@ def api_alert_workflow_bulk():
     updated_at = datetime.now(timezone.utc).isoformat()
     conn = get_conn()
     try:
-        # Only "?" placeholders are interpolated; the ids are bound parameters.
-        query = "SELECT * FROM alerts WHERE id IN (" + placeholders(len(ids)) + ")"
-        rows = {r["id"]: r for r in conn.execute(query, ids).fetchall()}
         updated, unchanged, skipped = [], [], []
-        for alert_id in ids:
-            row = rows.get(alert_id)
+        for alert_id in sorted(ids):
+            row = saac.lock_alert(conn, alert_id)
             if row is None:
                 skipped.append({"id": alert_id, "reason": "alert not found"})
                 continue
             try:
                 current, target, _ = _apply_alert_workflow(conn, row, req, actor, updated_at)
-            except ValueError:
-                current = alert_workflow_mod.normalize(row["workflow_status"])
-                skipped.append({"id": alert_id, "reason": f"is {current}; cannot move to {req['requested']}"})
+            except ValueError as exc:
+                skipped.append({"id": alert_id, "reason": str(exc)})
                 continue
             (updated if (target != current or req["assignee_supplied"] or req["note"]) else unchanged).append(alert_id)
         conn.commit()
@@ -1991,6 +2028,11 @@ def api_alert_workflow_bulk():
     audit("alert_workflow_bulk", target=f"alerts:{len(ids)}",
           detail=f"status={req['requested'] or '-'}; updated={len(updated)}; unchanged={len(unchanged)}; skipped={len(skipped)}")
     return jsonify({"updated": updated, "unchanged": unchanged, "skipped": skipped})
+
+
+from telemetry_sampling import SampleCache, SampleUnavailable
+
+_recent_events_samples = SampleCache()
 
 
 @app.route("/api/ingest-status")
@@ -2008,10 +2050,31 @@ def api_ingest_status():
     try:
         last = conn.execute("SELECT MAX(received_at) AS t FROM logs").fetchone()["t"]
         since = (now - timedelta(minutes=5)).isoformat()
-        recent = conn.execute("SELECT COUNT(*) AS n FROM logs WHERE received_at >= ?", (since,)).fetchone()["n"]
+        def recent_count(connection):
+            return connection.execute(
+                "SELECT COUNT(*) AS n FROM logs WHERE received_at >= ?", (since,)
+            ).fetchone()["n"]
+
+        sampled_at = None
+        config = _db_config()
+        if conn.backend == "postgres":
+            from ingest_journal import target_identity
+            key = (target_identity(config), config["postgres"].get("user"))
+            try:
+                recent, sampled_at = _recent_events_samples.get(
+                    key, lambda: dbmod.read_dashboard_sample(conn, config, recent_count)
+                )
+            except SampleUnavailable:
+                recent = None
+            except Exception as exc:
+                if not dbmod.is_statement_timeout(exc):
+                    raise
+                recent = None
+        else:
+            recent = recent_count(conn)
         listener = runtime_health.listener_snapshot_from_db(conn)
         from web_blueprints.workflow import collection
-        processing = collection(conn, _db_config(), listener, _db_config().get("ingest") or {})
+        processing = collection(conn, _db_config(), listener, ingest_settings_store.saved_settings(conn, _db_config()))
     finally:
         conn.close()
     age = None
@@ -2045,7 +2108,7 @@ def api_ingest_status():
     else:
         state = "quiet"
     return jsonify({"state": state, "last_event_at": last, "last_event_age_seconds": age,
-                    "events_last_5m": recent, "listener": listener_state,
+                    "events_last_5m": recent, "events_last_5m_sampled_at": sampled_at, "listener": listener_state,
                     "receive_buffer": journal,
                     "processing": {"stages": processing["stages"], "partial": processing["partial"]},
                     "listen_ports": _listen_ports_configured()})
@@ -2454,19 +2517,33 @@ def api_iocs_list():
 def api_iocs_create():
     import threatintel as ti
     body = request.get_json(force=True, silent=True) or {}
-    value = (body.get("value") or "").strip()
+    if not isinstance(body, dict) or not isinstance(body.get("value"), str):
+        return jsonify(error="Indicator value must be text"), 400
+    value = body["value"].strip()
     if not value:
         return jsonify({"error": "value is required"}), 400
     ioc_type = (body.get("ioc_type") or "").strip().lower() or ti.guess_type(value)
     if ioc_type not in ti.IOC_TYPES:
         return jsonify({"error": "ioc_type must be one of: " + ", ".join(sorted(ti.IOC_TYPES))}), 400
     sev = severity_mod.normalize((body.get("severity") or "critical")) or "critical"
-    value_norm = ti.normalize_ioc(ioc_type, value)
+    import ioc_quality
+    if any(key in body for key in ("confidence", "enrichment", "expires_at")):
+        denied = _require_admin_now()
+        if denied is not None:
+            return denied
+    try:
+        value_norm = ti.normalize_ioc(ioc_type, value)
+        quality = ioc_quality.quality(body, "MANUAL")
+        if quality["provenance"] == "INVALID":
+            raise ValueError("Confidence must be an integer from 0 to 100")
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
     from datetime import datetime, timezone
     conn = get_conn()
-    dup = conn.execute("SELECT id FROM iocs WHERE ioc_type=? AND value_norm=?",
-                       (ioc_type, value_norm)).fetchone()
+    ti.publication_lock(conn)
+    dup = ti.existing_indicator(conn, ioc_type, value_norm)
     if dup:
+        conn.rollback()
         conn.close()
         return jsonify({"error": "this indicator already exists"}), 409
     new_id = conn.insert_returning_id(
@@ -2475,6 +2552,8 @@ def api_iocs_create():
         (ioc_type, value, value_norm, (body.get("threat") or "").strip(),
          (body.get("source") or "manual").strip(), sev,
          datetime.now(timezone.utc).isoformat()))
+    if quality["confidence"] is not None or quality["enrichment"] or quality.get("expires_at"):
+        ioc_quality.put(conn, ioc_quality.quality_key(new_id), quality)
     conn.commit()
     conn.close()
     audit("ioc_added", target=f"{ioc_type}: {value}", detail=body.get("threat") or "")
@@ -2502,9 +2581,9 @@ def api_iocs_import():
     now = datetime.now(timezone.utc).isoformat()
     conn = get_conn()
     added, skipped = 0, 0
+    ti.publication_lock(conn)
     for item in parsed:
-        dup = conn.execute("SELECT id FROM iocs WHERE ioc_type=? AND value_norm=?",
-                           (item["ioc_type"], item["value_norm"])).fetchone()
+        dup = ti.existing_indicator(conn, item["ioc_type"], item["value_norm"])
         if dup:
             skipped += 1
             continue
@@ -2565,7 +2644,10 @@ def api_iocs_clear():
 
 @app.route("/api/ioc-matches", methods=["GET"])
 def api_ioc_matches():
-    limit = min(int(request.args.get("limit", 100)), 1000)
+    try:
+        limit = min(max(int(request.args.get("limit", 100)), 1), 1000)
+    except ValueError:
+        return jsonify(error="Invalid match limit"), 400
     conn = get_conn()
     rows = [dict(r) for r in conn.execute(
         """SELECT id, matched_at, ioc_id, ioc_type, ioc_value, threat,
@@ -2573,6 +2655,155 @@ def api_ioc_matches():
            FROM ioc_matches ORDER BY id DESC LIMIT ?""", (limit,)).fetchall()]
     conn.close()
     return jsonify(rows)
+
+
+@app.get("/api/iocs/explore")
+@app.get("/api/iocs/explore.csv")
+@analyst_required
+def api_ioc_explore():
+    import ioc_quality as quality
+    import threatintel
+
+    kind = request.args.get("type", "")
+    try:
+        key = threatintel.normalize_ioc(kind, request.args.get("value"))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    conn = get_conn()
+    try:
+        match = threatintel.existing_indicator(conn, kind, key)
+        if not match:
+            return jsonify(error="Indicator not found"), 404
+        indicator = dict(match)
+        indicator["value_norm"] = key
+        indicator["quality"] = quality.get(conn, quality.quality_key(match["id"])) or quality.confidence(None, "")
+        suppression = quality.get(conn, quality.suppression_key(match["id"]))
+        indicator["suppression"] = suppression
+        indicator["suppression_active"] = quality.suppression_active(suppression, quality.now())
+        try:
+            before = int(request.args.get("before", 2**63 - 1))
+            if not 1 <= before <= 2**63 - 1:
+                raise ValueError
+        except ValueError:
+            return jsonify(error="Invalid match cursor"), 400
+        # Limit the historical rows examined per request on both schema 45 backends.
+        rows = conn.execute("""SELECT id, ioc_id, log_id, matched_at FROM ioc_matches
+                               WHERE id<? ORDER BY id DESC LIMIT 500""", (before,)).fetchall()
+        matches = []
+        for row in rows:
+            if row["ioc_id"] == indicator["id"]:
+                item = dict(row)
+                item["evidence"] = quality.get(conn, quality.evidence_key(row["log_id"], row["ioc_id"])) or None
+                if item["evidence"] and item["evidence"].get("match_id") != row["id"]:
+                    item["evidence"] = None
+                matches.append(item)
+        if request.path.endswith(".csv"):
+            import csv
+            import io
+            from flask import Response
+
+            buffer = io.StringIO()
+            writer = csv.writer(buffer)
+            writer.writerow(("indicator_id", "match_id", "received_event_id", "matched_at",
+                             "matched_fields", "confidence", "provenance", "decision", "alert_id"))
+            for item in matches:
+                evidence = item["evidence"] or {}
+                writer.writerow((indicator["id"], item["id"], item["log_id"], item["matched_at"],
+                                 ", ".join(evidence.get("matched_fields", [])), evidence.get("confidence"),
+                                 evidence.get("provenance", ""), evidence.get("decision", ""),
+                                 evidence.get("alert_id")))
+            return Response(buffer.getvalue(), mimetype="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="ioc-match-evidence.csv"',
+                "Cache-Control": "no-store",
+            })
+        return jsonify(indicator=indicator, matches=matches,
+                       next_before=rows[-1]["id"] if len(rows) == 500 else None)
+    finally:
+        conn.close()
+
+
+@app.post("/api/iocs/import-quality")
+@admin_required
+def api_ioc_import_quality():
+    """Publish a verified provider export using existing IOC storage and policy."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="Expected provider source and records"), 400
+    source, records = body.get("source"), body.get("records")
+    if (not isinstance(source, str) or not 1 <= len(source.strip()) <= 100
+            or "\x00" in source or not isinstance(records, list) or not 1 <= len(records) <= 1000):
+        return jsonify(error="Provide a named source and 1–1000 records"), 400
+    source = source.strip()
+    from ioc_publication import publish
+    conn = get_conn()
+    try:
+        counts = publish(conn, source, records, fill_missing=body.get("fill_missing") is True)
+        _write_audit(conn, "ioc_quality_import", source, json.dumps(counts))
+        conn.commit()
+        return jsonify(counts)
+    finally:
+        conn.close()
+
+
+@app.route("/api/iocs/policy", methods=["GET", "PUT"])
+@admin_required
+def api_ioc_policy():
+    import ioc_quality as quality
+    conn = get_conn()
+    try:
+        if request.method == "GET":
+            return jsonify(quality.policy(quality.get(conn, quality.POLICY_KEY)))
+        policy = quality.policy(request.get_json(silent=True))
+        quality.put(conn, quality.POLICY_KEY, policy)
+        _write_audit(conn, "ioc_alert_policy_change", "threat_intel_match", json.dumps(policy))
+        conn.commit()
+        return jsonify(policy)
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+
+
+@app.route("/api/iocs/<int:ioc_id>/suppression", methods=["PUT", "DELETE"])
+@admin_required
+def api_ioc_suppression(ioc_id):
+    from datetime import timedelta
+    import ioc_quality as quality
+    import threatintel
+
+    conn = get_conn()
+    try:
+        threatintel.publication_lock(conn)
+        row = conn.execute("SELECT id FROM iocs WHERE id=?", (ioc_id,)).fetchone()
+        if not row:
+            conn.rollback()
+            return jsonify(error="Indicator not found"), 404
+        key = quality.suppression_key(ioc_id)
+        previous = quality.get(conn, key)
+        state = {}
+        if request.method == "PUT":
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                raise ValueError("Expected suppression reason, note and duration")
+            reason, note, hours = body.get("reason"), body.get("note"), body.get("hours")
+            if (not isinstance(reason, str) or reason not in quality.REASONS
+                    or not isinstance(note, str) or not 1 <= len(note.strip()) <= 200
+                    or "\x00" in note or (hours is not None and (type(hours) is not int or hours not in (1, 24, 168, 720)))):
+                raise ValueError("Choose a reason, a note and a supported duration")
+            at = quality.now()
+            state = {"reason": reason, "note": note.strip(), "actor": auth.current_user(),
+                     "starts_at": at.isoformat(), "expires_at": (at + timedelta(hours=hours)).isoformat() if hours else None}
+        quality.put(conn, key, state)
+        _write_audit(conn, "ioc_suppression_changed", str(ioc_id),
+                     json.dumps({"before": previous, "after": state}, ensure_ascii=False))
+        conn.commit()
+        return jsonify(suppression=state)
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
 
 
 @app.route("/api/iocs/stats", methods=["GET"])
@@ -3553,21 +3784,13 @@ def _ioc_count(conn):
 def _capacity_view(conn):
     import capacity
     import leases
-    import os, json as _json
     from runtime_health import listener_snapshot_from_db
     cfg = _db_config()
     scan = capacity.scan(cfg)
     iocs = _ioc_count(conn)
     rec = capacity.recommend(scan, _CAPACITY_MEASURED.get("process_mb"),
                              (_CAPACITY_MEASURED.get("benchmark") or {}).get("events_per_second"), ioc_count=iocs)
-    saved = {}
-    path = _config_file_path()
-    try:
-        if os.path.exists(path):
-            with open(path) as f:
-                saved = (_json.load(f) or {}).get("ingest") or {}
-    except (OSError, ValueError):
-        saved = {}
+    saved = ingest_settings_store.saved_settings(conn, cfg)
     try:
         configured = capacity.ingest_settings({**cfg, "ingest": saved}, scan_result=scan)
     except ValueError:
@@ -3590,7 +3813,7 @@ def _capacity_view(conn):
             "running": running, "measured": _CAPACITY_MEASURED, "threat_indicators": iocs,
             "jobs": jobs, "this_process": lease_keeper().owner,
             "collection": observed,
-            "config_writable": os.access(path if os.path.exists(path) else os.path.dirname(path), os.W_OK)}
+            "config_writable": True}
 
 
 @app.route("/api/capacity", methods=["GET"])
@@ -3633,34 +3856,24 @@ def api_capacity_benchmark():
 @app.route("/api/ingest-settings", methods=["POST"])
 @admin_required
 def api_ingest_settings_set():
-    """Save listener ingest settings to db-config.json (read at listener start)."""
-    import capacity
-    import os, json as _json
-    clean, err = capacity.validate(request.get_json(silent=True) or {})
-    if err:
-        return jsonify(error=err), 400
-    if "processes" not in clean:
-        return jsonify(error="processes is required (a number or auto)"), 400
-    path = _config_file_path()
+    """Stage settings and audit the change in the same database transaction."""
+    conn = get_conn()
     try:
-        cfg = {}
-        if os.path.exists(path):
-            with open(path) as f:
-                cfg = _json.load(f)
-        # Keep settings this form does not show (for example udp_buffer_kb).
-        kept, _ = capacity.validate(cfg.get("ingest") or {})
-        clean = {**(kept or {}), **clean}
-        resolved = capacity.ingest_settings({**cfg, "ingest": clean})
-        count = resolved["processes"] if resolved["processes"] > 1 else resolved["threads"]
-        if any(index >= count for index in clean.get("source_assignments", {}).values()):
-            return jsonify(error=f"Source assignments must use receive workers 1 through {count}"), 400
-        cfg["ingest"] = clean
-        with open(path, "w") as f:
-            _json.dump(cfg, f, indent=2)
-    except (OSError, ValueError) as exc:
-        return jsonify(error=f"could not write config: {exc}"), 500
-    audit("ingest_settings_changed", detail="; ".join(f"{k}={v}" for k, v in sorted(clean.items())))
-    return jsonify(ok=True, ingest=clean, restart_required=True)
+        staged = ingest_settings_store.stage(conn, _db_config(), request.get_json(silent=True))
+        submitted = request.get_json()
+        detail = "; ".join(f"{key}={value}" for key, value in sorted(submitted.items()))
+        _write_audit(conn, "ingest_settings_changed", "staged", detail)
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Could not stage listener settings")
+        return jsonify(error="Could not save staged collection settings in the database"), 503
+    finally:
+        conn.close()
+    return jsonify(ok=True, ingest=staged, state="staged", restart_required=True)
 
 
 @app.route("/api/ingest", methods=["POST"])

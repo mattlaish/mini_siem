@@ -68,6 +68,19 @@ waiting work and hot storage. System Health shows both backlogs separately.
 
 ## Settings and startup
 
+Dashboard administrators stage processing settings in the SIEM database, under
+`app_config.listener_ingest_staged_v1`. The Save API commits the staged settings
+and audit entry together. The listener reads the row at startup and overlays
+staged values on its file settings. Both services must point to the same SIEM
+database. File settings supply the initial mapping on existing installations.
+
+On Log sources, saving changes only the sources you edited. Choosing Automatic
+for a source explicitly removes its pin. If a proposed worker count excludes an
+existing pin, saving is refused. Changing other sections leaves the pins intact.
+Restart the listener to activate staged settings. Network ports and spool paths
+remain file or service settings. If startup cannot load the database settings,
+the listener stops rather than using a potentially different assignment map.
+
 Settings → Receive device logs → Processing received logs controls receive
 processes, threads, detection workers, buffer size and source assignments.
 Worker numbers in the screen start at 1. Restart the log collection service
@@ -167,6 +180,33 @@ Keep database configuration, credentials, journal and retained evidence intact.
 
 Production sustained throughput, power-loss recovery and Linux systemd drain
 under load still require qualification on the intended hardware.
+
+### Schema 45 corrective update
+
+Queue reads use a short read-only WAL snapshot. Acknowledgements match sequence,
+receipt, checksum, source and byte size. A mismatched retained record rolls back
+the ACK batch. A replay of an already removed batch leaves totals and newer retry
+state intact. Stored counters change only for rows actually acknowledged.
+
+On PostgreSQL the dashboard and listener sample expensive pending-work queries
+at 30-second intervals per process, with a three-second maximum SQL statement
+timeout for the samples. Source completion remains unconfirmed if its stored
+count has moved ahead of the work sample. The journal rates use fresh local
+observations and keep their existing cadence.
+
+Archive COPY captures hot evidence and fields in one transaction snapshot.
+New segments preserve original field IDs, normalization and duplicates. Sealed
+files use exclusive filenames and catalog conflicts roll back. MOVE compares
+the current hot copy and the sealed archive before deleting, reports deletion
+only after commit, and coordinates with the reindex path. Older segments remain
+readable. MOVE from an older segment requires a matching manifest file and
+matching stored content, and checks field IDs only when the segment contains the
+original mapping. A mismatch keeps hot evidence for review.
+
+Use an operator-controlled filesystem for the archive. The process syncs the
+segment and manifest files. POSIX also syncs directory entries. The Windows
+implementation syncs the files and has no directory-sync guarantee. Local
+process-crash tests do not establish hardware power-loss durability.
 
 Local validation on 2026-11-24 covered PostgreSQL 16 migration/permissions,
 exclusive rule ownership and takeover, killed receive workers, ambiguous COMMIT

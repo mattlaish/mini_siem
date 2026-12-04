@@ -273,16 +273,16 @@ def deny_rule(scope="all"):
 FW_LINE = "<134>Oct 15 14:00:00 fw01 filterlog: action=deny src=10.9.9.9 dst=10.0.0.5 user=admin"
 
 
-def test_all_events_rule_matches_syslog_and_aggregates_one_alert(store):
+def test_all_events_rule_keeps_unverified_syslog_operations_separate(store):
     cfg = config(); cfg["rules"].append(deny_rule())
     detection.save_config(store.conn, cfg, "admin")
     engine = RuleEngine(store)
     ids = [ingest(store, engine, FW_LINE) for _ in range(3)]
     ingest(store, engine, FW_LINE.replace("action=deny", "action=accept"))
-    rows = store.conn.execute("SELECT * FROM alerts WHERE rule_name='fw_admin_deny'").fetchall()
-    assert len(rows) == 1 and rows[0]["log_ids"] == ",".join(map(str, ids))
+    rows = store.conn.execute("SELECT * FROM alerts WHERE rule_name='fw_admin_deny' ORDER BY id").fetchall()
+    assert [row["log_ids"] for row in rows] == list(map(str, ids))
     evidence = detection.describe_alert(dict(rows[0]))
-    assert evidence["detection_evidence"]["occurrences"] == 3
+    assert evidence["detection_evidence"]["occurrences"] == 1
     assert "fw01" in evidence["description"] and "action=deny" in evidence["description"]
     assert engine.errors == 0
 

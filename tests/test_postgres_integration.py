@@ -216,6 +216,7 @@ def test_durable_ingest_receipts_jobs_and_split_permissions(pg_cfg, tmp_path):
     from psycopg2 import sql
     from ingest_journal import Journal
     from event_work import EventWorker, store_batch
+    from ingest_settings_store import saved_settings, stage
     from listener import Storage
     from tools.postgres_privilege_boundary import _apply_grants
     from tools.postgres_upgrade_existing import _upgrade_existing_owner_schema
@@ -241,6 +242,14 @@ def test_durable_ingest_receipts_jobs_and_split_permissions(pg_cfg, tmp_path):
         raw.rollback()
     finally:
         raw.close()
+    staged = db.connect(pg_cfg)
+    try:
+        with staged.raw.cursor() as cursor:
+            cursor.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["dashboard"])))
+        stage(staged, pg_cfg, {"assignment_changes": {"192.0.2.1": 1}})
+        staged.commit()
+    finally:
+        staged.close()
     journal = Journal(pg_cfg)
     journal.submit("critical evidence", "192.0.2.1")
     rows = journal.next_batch(0, 1)
@@ -248,6 +257,7 @@ def test_durable_ingest_receipts_jobs_and_split_permissions(pg_cfg, tmp_path):
     try:
         store.conn.execute_raw('SET ROLE "' + roles["ingest"] + '"')
         store.conn.commit()
+        assert saved_settings(store.conn, pg_cfg)["source_assignments"] == {"192.0.2.1": 1}
         store_batch(store, rows, lambda _: {})
         store_batch(store, rows, lambda _: {})
         assert store.conn.execute("SELECT COUNT(*) n FROM logs").fetchone()["n"] == 1
@@ -399,6 +409,69 @@ def test_compact_projection_archive_move_keeps_original_evidence(pg_cfg, tmp_pat
         storage.close()
 
 
+def test_schema45_archive_move_waits_for_field_reindex(pg_cfg, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from psycopg2 import sql
+    import archive
+    from listener import Storage, parse_syslog
+    from tools.postgres_privilege_boundary import _apply_grants
+
+    db.initialize(pg_cfg)
+    suffix = pg_cfg["postgres"]["dbname"].rsplit("_", 1)[-1]
+    roles = {name + "_role": f"{name}_{suffix}" for name in (
+        "runtime", "ingest", "dashboard", "maintenance",
+    )}
+    owner = psycopg2.connect(dbname=pg_cfg["postgres"]["dbname"], **_admin())
+    try:
+        _apply_grants(owner, **roles)
+    finally:
+        owner.close()
+    cfg = {**pg_cfg, "archive": {
+        "enabled": True, "directory": str(tmp_path), "hot_days": 1, "mode": "move",
+    }}
+    now = datetime.now(timezone.utc)
+    event = parse_syslog("original evidence", "192.0.2.8")
+    event["received_at"] = (now - timedelta(days=2)).isoformat()
+    storage = Storage(db_config=cfg)
+    reindex = db.connect(cfg)
+    try:
+        log_id = storage.insert_log(event, {"user": "Straße"})
+        storage.commit_locked()
+        with storage.conn.raw.cursor() as cursor:
+            cursor.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(roles["maintenance_role"])))
+        storage.commit_locked()
+        assert reindex.execute("SELECT MAX(version) n FROM schema_migrations").fetchone()["n"] == 45
+        archive.lock_field_mutation(reindex)
+        first = archive.run_archive_cycle(storage, cfg, now=now)
+        assert first["hot_evicted"] == 0 and "Field update" in first["error"]
+        assert not archive.list_segments(storage.conn, ids=[log_id])
+        reindex.commit()
+        second = archive.run_archive_cycle(storage, cfg, now=now)
+        assert second["hot_evicted"] == 1, second
+    finally:
+        reindex.close()
+        storage.rollback_locked()
+        storage.conn.execute("RESET ROLE")
+        storage.commit_locked()
+        storage.close()
+
+
+def test_dashboard_sample_restores_request_transaction_on_error(pg_cfg):
+    db.initialize(pg_cfg)
+    conn = db.connect_dashboard(pg_cfg)
+    try:
+        before = conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"]
+        assert db.read_dashboard_sample(conn, pg_cfg, lambda c: c.execute(
+            "SHOW statement_timeout"
+        ).fetchone()["statement_timeout"]) == "3s"
+        with pytest.raises(psycopg2.Error):
+            db.read_dashboard_sample(conn, pg_cfg, lambda c: c.execute("SELECT 1/0"))
+        assert conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"] == before
+        assert conn.execute("SELECT 1 AS n").fetchone()["n"] == 1
+    finally:
+        conn.close()
+
+
 def test_bootstrap_object_ownership_verification_runs(pg_cfg):
     """Regression: the fresh-bootstrap SCHEMA_VERIFIED gate must not crash.
 
@@ -485,6 +558,9 @@ def test_detection_config_and_concurrent_duplicate_evidence(pg_cfg):
         event = parse_syslog(raw, "192.0.2.10")
         ids = [store.insert_log(event, fields=event["_normalized"]) for _ in range(2)]
         finding = detection.evaluate(saved, event["_normalized"])["findings"][0]
+        fields = {role: "field." + role for role in ("actor", "target", "session", "operation")}
+        finding["correlation"] = {"fields": fields, "window_seconds": 15}
+        finding["fields"].update({key: role + "_fixture" for role, key in fields.items()})
         def emit(log_id):
             conn = db.connect(pg_cfg)
             try:
@@ -496,9 +572,76 @@ def test_detection_config_and_concurrent_duplicate_evidence(pg_cfg):
         assert emitted[0] == emitted[1]
         row = store.conn.execute("SELECT log_ids,description FROM alerts WHERE id=?", (emitted[0],)).fetchone()
         assert set(map(int, row["log_ids"].split(","))) == set(ids)
-        assert detection.describe_alert(dict(row))["detection_evidence"]["occurrences"] == 2
+        assert detection.describe_alert(dict(row))["detection_evidence"]["evidence_revision"] == 2
+        # Hold the alert lock while a new emitter waits. ACK commits revision 2;
+        # the emitter must then observe it, append revision 3 and reopen.
+        import saac
+        from dashboard import _apply_alert_workflow
+        third = store.insert_log(event)
+        review_conn = db.connect(pg_cfg)
+        try:
+            locked = saac.lock_alert(review_conn, emitted[0])
+            req = {"requested": "acknowledged", "shown_revision": 2, "confirm_review": False,
+                   "assignee_supplied": False, "note": ""}
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(emit, third)
+                _apply_alert_workflow(review_conn, locked, req, "fixture-user", datetime.now(timezone.utc).isoformat())
+                review_conn.commit()
+                assert pending.result(timeout=10) == emitted[0]
+        finally:
+            review_conn.close()
+        row = store.conn.execute("SELECT * FROM alerts WHERE id=?", (emitted[0],)).fetchone()
+        latest = detection.describe_alert(dict(row))
+        assert latest["workflow_status"] == "new"
+        assert latest["detection_evidence"]["reviewed_revision"] == 2
+        assert latest["detection_evidence"]["renotify_revision"] == 3
     finally:
         store.close()
+
+
+def test_concurrent_json_feed_queue_claims_and_publishes_once(pg_cfg, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import ioc_connector as connector
+    import ioc_quality
+
+    db.initialize(pg_cfg)
+    conn = db.connect(pg_cfg)
+    try:
+        fid = conn.insert_returning_id("INSERT INTO ioc_feeds(name,url,enabled) VALUES(?,?,1)",
+                                       ("Fixture", "https://feed.invalid"))
+        connector.save_profile(conn, fid, {"mapping": {
+            "records": "records", "value": "value", "type": "type", "tlp": "tlp",
+        }})
+        conn.commit()
+
+        def queue():
+            current = db.connect(pg_cfg)
+            try:
+                job, created = connector.enqueue(current, fid, "fixture-admin")
+                current.commit()
+                return job["id"], created
+            finally:
+                current.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ids = [future.result(10) for future in [pool.submit(queue), pool.submit(queue)]]
+        assert ids[0][0] == ids[1][0]
+        assert sum(created for _, created in ids) == 1
+        monkeypatch.setattr(connector, "_request", lambda *args: ({
+            "records": [{"type": "domain", "value": "fixture.test", "tlp": "CLEAR"}],
+        }, 42))
+
+        def run():
+            return connector.run_pending(lambda: db.connect(pg_cfg), lambda feed: (feed["url"], {}))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [future.result(15) for future in [pool.submit(run), pool.submit(run)]]
+        assert sum(results) == 1
+        result = ioc_quality.get(conn, connector.JOB + str(fid))
+        assert result["state"] == "SUCCEEDED" and result["counts"]["created"] == 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM iocs").fetchone()["n"] == 1
+    finally:
+        conn.close()
 
 
 def test_operator_receipt_clock_literal_filters_and_cloud_source(pg_cfg, monkeypatch):

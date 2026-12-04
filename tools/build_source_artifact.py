@@ -17,7 +17,7 @@ import fnmatch
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import stat
 import subprocess
@@ -57,9 +57,16 @@ REQUIRED_FILES = {
     "db.py": 1000,
     "listener.py": 100,
     "ingest_journal.py": 1000,
+    "ingest_settings_store.py": 1000,
     "event_work.py": 1000,
     "durable_ingest.py": 1000,
     "collection_status.py": 1000,
+    "ioc_quality.py": 1000,
+    "ioc_connector.py": 1000,
+    "ioc_publication.py": 1000,
+    "saac.py": 1000,
+    "static/ioc-explorer.js": 1000,
+    "telemetry_sampling.py": 1000,
     "web_blueprints/workflow.py": 1000,
     "static/workflow.js": 1000,
     "static/sources.js": 1000,
@@ -254,11 +261,16 @@ def safe_extract_and_verify(zip_path: Path, source_root: Path) -> dict:
         bad_crc = zf.testzip()
         if bad_crc:
             raise RuntimeError(f"ZIP CRC failure: {bad_crc}")
+        seen = set()
         for info in zf.infolist():
             name = info.filename
-            norm = os.path.normpath(name)
-            if name.startswith(("/", "\\")) or norm == ".." or norm.startswith("../"):
+            parts = name.rstrip("/").split("/")
+            if "\\" in name or PureWindowsPath(name).drive or any(part in ("", ".", "..") for part in parts):
                 raise RuntimeError(f"ZIP path traversal entry: {name}")
+            canonical = name.rstrip("/").casefold()
+            if canonical in seen:
+                raise RuntimeError(f"Duplicate ZIP path: {name}")
+            seen.add(canonical)
             mode = (info.external_attr >> 16) & 0o170000
             if mode == 0o120000:
                 raise RuntimeError(f"ZIP symlink entry is not allowed: {name}")
