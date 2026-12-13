@@ -10,8 +10,11 @@ IDENTITIES = ("actor", "target", "session", "operation")
 def validate_policy(policy):
     if policy is None:
         return
-    if not isinstance(policy, dict) or set(policy) != {"window_seconds", "fields"}:
+    if (not isinstance(policy, dict) or not {"window_seconds", "fields"} <= policy.keys()
+            or policy.keys() - {"window_seconds", "fields", "new_only"}):
         raise ValueError("Correlation requires a window and identity fields")
+    if type(policy.get("new_only", False)) is not bool:
+        raise ValueError("Group only open new alerts must be a boolean")
     window = policy["window_seconds"]
     fields = policy["fields"]
     if type(window) is not int or not 1 <= window <= 300:

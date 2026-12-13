@@ -121,13 +121,23 @@
     if(r.kind==='match'){const scope=input(p,'scope','Applies to',r.scope||'windows','text',['windows','all']);scope.options[0].textContent='Windows program and script activity';scope.options[1].textContent='All log sources';}
     if(r.kind!=='builtin'){
       input(p,'correlationWindow','Correlation seconds (blank for separate alerts)',r.correlation?.window_seconds ?? '', 'number');
+      input(p,'correlationNewOnly','Create a separate alert after review',r.correlation?.new_only, 'checkbox');
       for(const role of ['actor','target','session','operation']){
         const field=input(p,'correlation_'+role,MS.label(role)+' identity field',r.correlation?.fields?.[role] || '');
         field.setAttribute('list','conditionFieldList');
       }
     }
     $('addCondition').hidden=r.kind!=='match';
-    if(r.kind==='match')r.conditions.forEach(condition);
+    $('advancedRule').hidden=r.kind!=='match';
+    $('advancedRule').open=Boolean(r.predicate);
+    $('advancedPredicate').value=r.predicate?JSON.stringify(r.predicate,null,2):'';
+    $('ruleExclusions').hidden=r.kind!=='match';
+    $('ruleExclusions').open=false;
+    $('ruleExclusionsJSON').value=r.rule_exclusions?JSON.stringify(r.rule_exclusions,null,2):'';
+    $('executionRule').hidden=r.kind!=='match';
+    $('executionRule').open=Boolean(r.execution);
+    $('ruleExecutionJSON').value=r.execution?JSON.stringify(r.execution,null,2):'';
+    if(r.kind==='match')(r.conditions||[]).forEach(condition);
     $('ruleEditor').hidden=false;$('ruleEditor').scrollIntoView({behavior:'smooth'});
   }
   function renderObjects(){
@@ -195,6 +205,26 @@
     $('ruleForm').onsubmit=e=>{
       e.preventDefault();
       const r=config.rules[editingRule.i],f=e.target;
+      const rawPredicate=$('advancedPredicate').value.trim();
+      let predicate;
+      let exclusions;
+      let execution;
+      if(r.kind==='match' && $('ruleExecutionJSON').value.trim()){
+        try { execution=JSON.parse($('ruleExecutionJSON').value); }
+        catch { MS.toast('Enter valid execution JSON.', 'error');return; }
+        if(!execution||Array.isArray(execution)||typeof execution!=='object'){
+          MS.toast('Execution settings must be a JSON object.', 'error');return;
+        }
+      }
+      if(r.kind==='match' && rawPredicate){
+        try { predicate=JSON.parse(rawPredicate); }
+        catch { MS.toast('Enter valid condition JSON.', 'error');return; }
+      }
+      if(r.kind==='match' && $('ruleExclusionsJSON').value.trim()){
+        try { exclusions=JSON.parse($('ruleExclusionsJSON').value); }
+        catch { MS.toast('Enter a JSON array of rule exclusions.', 'error');return; }
+        if(!Array.isArray(exclusions)){MS.toast('Enter a JSON array of rule exclusions.', 'error');return;}
+      }
       if(r.kind!=='builtin'){
         const rawWindow=value(f,'correlationWindow'), windowSeconds=Number(rawWindow);
         const fields=Object.fromEntries(['actor','target','session','operation'].map(role=>[role,value(f,'correlation_'+role).trim()]));
@@ -202,7 +232,10 @@
             Object.values(fields).some(key=>!key)||new Set(Object.values(fields)).size!==4)){
           MS.toast('Provide 1–300 seconds and four distinct identity fields.', 'error');return;
         }
-        if(rawWindow)r.correlation={window_seconds:windowSeconds,fields};else delete r.correlation;
+        if(rawWindow){
+          r.correlation={window_seconds:windowSeconds,fields};
+          if(f.elements.namedItem('correlationNewOnly').checked)r.correlation.new_only=true;
+        }else delete r.correlation;
       }
       r.name=value(f,'name');r.severity=value(f,'severity');
       ['threshold','window_seconds'].forEach(k=>{if(k in r)r[k]=Number(value(f,k));});
@@ -211,7 +244,15 @@
       if('required_role'in r)r.required_role=value(f,'required_role');
       if(r.kind==='match'){
         r.scope=value(f,'scope');
-        r.conditions=[...$('conditionRows').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(el=>[el.dataset.key,el.value])));
+        if(execution)r.execution=execution;else delete r.execution;
+        if(exclusions)r.rule_exclusions=exclusions;else delete r.rule_exclusions;
+        if(rawPredicate){
+          r.predicate=predicate;
+          delete r.conditions;
+        }else{
+          delete r.predicate;
+          r.conditions=[...$('conditionRows').children].map(row=>Object.fromEntries([...row.querySelectorAll('[data-key]')].map(el=>[el.dataset.key,el.value])));
+        }
       }
       $('ruleEditor').hidden=true;editorDirty=false;draft();
     };

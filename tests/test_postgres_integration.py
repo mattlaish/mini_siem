@@ -72,6 +72,57 @@ def _index_names(cfg):
         conn.close()
 
 
+def test_cloudflare_schema45_atomic_listener_commit(pg_cfg, tmp_path):
+    import time
+    from datetime import datetime, timezone
+    import cloudflare_poller as cf
+    from event_work import store_batch
+    from ingest_journal import Journal
+    from listener import Storage
+
+    pg_cfg["ingest"] = {"spool_directory": str(tmp_path / "receive")}
+    db.initialize(pg_cfg)
+    storage = Storage(db_config=pg_cfg)
+    try:
+        conn = storage.conn
+        now = int(time.time())
+        initial = cf.initial_cursor(120, now)
+        rid = conn.insert_returning_id(
+            "INSERT INTO api_pollers(name,auth_scheme,events_url,client_id,client_secret,enabled,cursor)"
+            " VALUES(?,?,?,?,?,1,?)", ("cf-fixture", cf.SCHEME, cf.ENDPOINT, "c"*32, "fixture", initial))
+        conn.commit()
+        row = dict(conn.execute("SELECT * FROM api_pollers WHERE id=?", (rid,)).fetchone())
+        conn.commit()
+        state = {**cf.read_cursor(initial), "frontier": now, "lag_seconds": 0}
+        item = {"datetime": datetime.fromtimestamp(now-1, timezone.utc).isoformat(),
+                "clientIP": "2001:db8::42", "action": "block"}
+        batch = {"poller_id": rid, "binding": cf.binding(row), "expected": initial, "next": state,
+                 "since": now-120, "partial": False, "saturated": [], "events": [item]}
+        journal = Journal(pg_cfg)
+        journal.submit(cf.canonical(batch), row["name"], cf.TRANSPORT, receipt_id=cf.queue_id(batch))
+        queued = journal.next_batch(0, 1)
+
+        def interrupt(*_):
+            raise RuntimeError("before commit")
+        with pytest.raises(RuntimeError, match="before commit"):
+            store_batch(storage, queued, lambda _: {}, interrupt)
+        observer = db.connect(pg_cfg)
+        try:
+            assert observer.execute("SELECT cursor FROM api_pollers WHERE id=?", (rid,)).fetchone()["cursor"] == initial
+            assert observer.execute("SELECT COUNT(*) AS n FROM logs").fetchone()["n"] == 0
+            observer.rollback()
+            store_batch(storage, queued, lambda _: {})
+            store_batch(storage, queued, lambda _: {})
+            assert observer.execute("SELECT cursor FROM api_pollers WHERE id=?", (rid,)).fetchone()["cursor"] == cf.canonical(state)
+            assert observer.execute("SELECT COUNT(*) AS n FROM ingest_receipts").fetchone()["n"] == 1
+            assert observer.execute("SELECT COUNT(*) AS n FROM event_work").fetchone()["n"] == 1
+            assert observer.execute("SELECT src_ip::text AS ip FROM security_events").fetchone()["ip"].startswith("2001:db8::42")
+        finally:
+            observer.close()
+    finally:
+        storage.close()
+
+
 def test_initialize_is_idempotent_and_creates_core_schema(pg_cfg):
     db.initialize(pg_cfg)
     db.initialize(pg_cfg)  # must not raise on a populated DB
@@ -329,6 +380,9 @@ def test_compact_search_fields_clock_and_literal_filters(pg_cfg, monkeypatch):
     finally:
         conn.close()
     client = dashboard.app.test_client()
+
+    from session_helpers import sign_in
+    sign_in(dashboard, client)
 
     def search(expected, **filters):
         response = client.get("/api/logs?" + urlencode({"page": 1, **filters}))

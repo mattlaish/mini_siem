@@ -211,7 +211,7 @@ class Journal:
         finally:
             conn.close()
 
-    def submit(self, raw, source, transport="udp", received_at=None, count_refusal=True):
+    def submit(self, raw, source, transport="udp", received_at=None, count_refusal=True, *, receipt_id=None):
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", errors="replace")
         raw = str(raw)
@@ -222,9 +222,15 @@ class Journal:
         source = source_key(source)
         payload = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         encoded = payload.encode("utf-8")
-        receipt = uuid.uuid4().hex
+        receipt = receipt_id if receipt_id is not None else uuid.uuid4().hex
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if receipt_id is not None:
+                pending = conn.execute("SELECT source FROM receive_queue WHERE receipt_id=?", (receipt,)).fetchone()
+                if pending:
+                    if pending["source"] != source:
+                        raise ValueError("Receive receipt source mismatch")
+                    return receipt
             used = conn.execute("SELECT bytes FROM journal_stats WHERE id=1").fetchone()[0]
             maximum = conn.execute("SELECT max_bytes FROM journal_settings WHERE id=1").fetchone()[0]
             if used + len(encoded) > maximum:

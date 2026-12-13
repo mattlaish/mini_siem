@@ -2962,11 +2962,17 @@ def start_poller_manager():
             payload.setdefault("endpoint_ip", event["_endpoint_ip"])
         _ingest_raw(_json.dumps(payload, ensure_ascii=False), connector)
 
+    def publish_cloudflare(row, batch):
+        import cloudflare_poller as cloudflare
+        from durable_ingest import publish
+        publish(_db_config(), cloudflare.canonical(batch), row["name"], cloudflare.TRANSPORT,
+                receipt_id=cloudflare.queue_id(batch))
+
     _POLLER_MANAGER = _api_poller.PollerManager(
         conn_factory=get_conn,
         ingest_fn=ingest_event,
         resolve_secret_fn=_resolve_poller_secret,
-        lease_keeper=lease_keeper())
+        lease_keeper=lease_keeper(), publish_cloudflare=publish_cloudflare)
     _POLLER_MANAGER.start()
 
 
@@ -2975,6 +2981,13 @@ def _poller_public(row):
     d = dict(row)
     d.pop("client_secret", None)
     d["has_secret"] = bool(row.get("client_secret"))
+    if row.get("auth_scheme") == "cloudflare_graphql":
+        import cloudflare_poller as cloudflare
+        try:
+            checkpoint = cloudflare.read_cursor(d.pop("cursor"))
+        except cloudflare.PreviewError:
+            checkpoint = None
+        d["checkpoint"] = checkpoint
     return d
 
 
@@ -3156,7 +3169,7 @@ def _profile_matches(profile, obj, source_ip):
     return False
 
 
-_POLLER_SCHEMES = ("oauth2_client_credentials", "oauth2_sophos", "api_key")
+_POLLER_SCHEMES = ("oauth2_client_credentials", "oauth2_sophos", "api_key", "cloudflare_graphql")
 
 
 def _validate_poller(body, creating):
@@ -3170,6 +3183,19 @@ def _validate_poller(body, creating):
     client_id = (body.get("client_id") or "").strip()
     secret_mode = (body.get("secret_mode") or "encrypted").lower()
 
+    if scheme == "cloudflare_graphql":
+        import cloudflare_poller as cloudflare
+        if (not cloudflare.valid_zone(client_id) or secret_mode != "encrypted" or not name
+                or len(name) > 80 or not all(c.isascii() and (c.isalnum() or c in "._-") for c in name)):
+            return None, "Cloudflare needs a zone ID, encrypted credential storage and a short source name"
+        if events_url and events_url != cloudflare.ENDPOINT:
+            return None, "Cloudflare requires its fixed HTTPS endpoint"
+        token = body.get("client_secret")
+        if (creating or token) and (not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,512}", token)):
+            return None, "Enter a valid Cloudflare Analytics Read API token"
+        token_url = whoami_url = tenant_header = api_key_header = ""
+        events_url = cloudflare.ENDPOINT
+        client_id = client_id.lower()
     if scheme not in _POLLER_SCHEMES:
         return None, f"auth_scheme must be one of {list(_POLLER_SCHEMES)}"
     if secret_mode not in ("encrypted", "vaultgate"):
@@ -3202,6 +3228,8 @@ def _validate_poller(body, creating):
         return None, "interval_seconds and initial_lookback_seconds must be numbers"
     if interval < 15:
         return None, "interval_seconds must be at least 15"
+    if scheme == "cloudflare_graphql" and not (60 <= interval <= 86400 and 60 <= lookback <= 2592000):
+        return None, "Cloudflare needs an interval of 60–86400 seconds and a lookback of 60 seconds–30 days"
     return {
         "name": name, "auth_scheme": scheme,
         "token_url": token_url, "events_url": events_url, "whoami_url": whoami_url,
@@ -3210,7 +3238,7 @@ def _validate_poller(body, creating):
         "scope": (body.get("scope") or "").strip(),
         "interval_seconds": interval,
         "initial_lookback_seconds": lookback,
-        "enabled": 1 if body.get("enabled") else 0,
+        "enabled": 1 if body.get("enabled") and not (creating and scheme == "cloudflare_graphql") else 0,
     }, None
 
 
@@ -3227,16 +3255,20 @@ def api_pollers_create():
     if cfg["secret_mode"] == "encrypted" and secret_plain:
         enc = _secretbox.encrypt(secret_plain, _secretbox_master())
     conn = get_conn()
+    cursor = None
+    if cfg["auth_scheme"] == "cloudflare_graphql":
+        from cloudflare_poller import initial_cursor
+        cursor = initial_cursor(cfg["initial_lookback_seconds"])
     new_id = conn.insert_returning_id(
         """INSERT INTO api_pollers
            (name, auth_scheme, token_url, events_url, whoami_url, tenant_header,
             api_key_header, client_id, client_secret, secret_mode, scope,
-            interval_seconds, initial_lookback_seconds, enabled)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            interval_seconds, initial_lookback_seconds, enabled, cursor)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (cfg["name"], cfg["auth_scheme"], cfg["token_url"], cfg["events_url"],
          cfg["whoami_url"], cfg["tenant_header"], cfg["api_key_header"],
          cfg["client_id"], enc, cfg["secret_mode"], cfg["scope"],
-         cfg["interval_seconds"], cfg["initial_lookback_seconds"], cfg["enabled"]))
+         cfg["interval_seconds"], cfg["initial_lookback_seconds"], cfg["enabled"], cursor))
     conn.commit(); conn.close()
     audit("poller_created", target=cfg["name"], detail=f"mode={cfg['secret_mode']}")
     return jsonify({"ok": True, "id": new_id})
@@ -3256,6 +3288,14 @@ def api_pollers_update(pid):
                             "whoami_url", "tenant_header", "api_key_header",
                             "client_id", "secret_mode", "scope", "interval_seconds",
                             "initial_lookback_seconds", "enabled")})
+    if "cloudflare_graphql" in (existing["auth_scheme"], merged["auth_scheme"]):
+        if any(merged[key] != existing[key] for key in ("auth_scheme", "client_id", "name", "initial_lookback_seconds")):
+            conn.close()
+            return jsonify(error="Create a new connection to change the Cloudflare source, zone or initial lookback"), 400
+        if body.get("client_secret"):
+            merged["client_secret"] = body["client_secret"]
+        else:
+            merged.pop("client_secret", None)
     cfg, err = _validate_poller(merged, creating=False)
     if err:
         conn.close(); return jsonify({"error": err}), 400
@@ -3287,6 +3327,14 @@ def api_pollers_test_draft():
     """Test a draft without saving credentials, starting collection or ingesting."""
     body = request.get_json(silent=True)
     if not isinstance(body, dict): return jsonify(error="Connection settings must be an object"), 400
+    if body.get("auth_scheme") == "cloudflare_graphql":
+        from cloudflare_poller import PreviewError, preview
+        try:
+            result = preview(body.get("zone_id") or body.get("client_id"), body.get("client_secret"))
+        except PreviewError as exc:
+            return jsonify(error=str(exc)), 400
+        return jsonify(ok=True, **result, lookback_seconds=300, sample=None,
+                       steps=[{"step": "events", "ok": True, "detail": f"{result['events']} events in a five-minute sample"}])
     cfg, err = _validate_poller(body, creating=True)
     if err: return jsonify(error=err), 400
     secret = body.get("client_secret")

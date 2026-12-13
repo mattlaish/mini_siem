@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 
 import severity as severity_mod
 import outbound
+import ticket_delivery
 
 
 def _now():
@@ -177,6 +178,7 @@ class ReportScheduler:
         self.check_interval = check_interval
         self.lease = lease                     # optional () -> bool (leases.LeaseKeeper)
         self._stop = threading.Event()
+        self._recover_after = 0
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -303,58 +305,66 @@ class TicketWorker:
 
     def run_once(self) -> int:
         st = self.get_settings()
-        if not st.get("enabled") or not st.get("url"):
-            return 0
-        min_idx = severity_mod.index_of(st.get("min_severity") or "warning")
         conn = self.get_conn()
         sent = 0
         try:
+            if time.monotonic() >= self._recover_after:
+                ticket_delivery.recover_expired(conn)
+                self._recover_after = time.monotonic() + 60
+            if not st.get("enabled") or not st.get("url"):
+                return 0
+            min_idx = severity_mod.index_of(st.get("min_severity") or "warning")
+
+            def eligible(alert):
+                idx = severity_mod.index_of(alert.get("severity") or "")
+                return idx is not None and (min_idx is None or idx <= min_idx)
+
+            def build_payload(alert, settings):
+                return ticket_delivery.payload(alert, settings, render_template, DEFAULT_TICKET_TEMPLATE)
+
             rows = conn.execute(
-                """SELECT * FROM alerts
-                   WHERE (ticket_status IS NULL OR ticket_status = '')
+                """SELECT id FROM alerts
+                   WHERE (ticket_status IS NULL OR ticket_status IN ('','approved'))
                      AND (ticket_attempts IS NULL OR ticket_attempts < ?)
                    ORDER BY id ASC LIMIT ?""",
-                (self.max_attempts, self.batch)).fetchall()
+                (self.max_attempts, max(32, self.batch * 4))).fetchall()
+            conn.rollback()
+            claimed = 0
             for alert in rows:
-                a = dict(alert)
-                a_idx = severity_mod.index_of(a.get("severity") or "")
-                if a_idx is None or a_idx > min_idx:
-                    conn.execute("UPDATE alerts SET ticket_status='skipped' WHERE id=?", (a["id"],))
-                    conn.commit()
+                if claimed >= self.batch:
+                    break
+                alert_id = alert["id"]
+                pending = ticket_delivery.start(conn, alert_id, st, build_payload, eligible, self.max_attempts)
+                if pending is None:
                     continue
-                body = render_template(st.get("template") or DEFAULT_TICKET_TEMPLATE, a)
-                headers = dict(st.get("headers") or {})
+                claimed += 1
+                intent, body = pending
+                headers = {key: value for key, value in (st.get("headers") or {}).items()
+                           if key.casefold() != "idempotency-key"}
                 headers.setdefault("Content-Type", "application/json")
+                headers["Idempotency-Key"] = intent["identity"]
+                code, reference = None, ""
                 try:
-                    code, text = _http(st["url"], method=st.get("method") or "POST",
-                                       headers=headers, body=body)
-                    if 200 <= code < 300:
-                        # try to pull a ticket id/key/number from the response
-                        ref = ""
-                        try:
-                            j = json.loads(text)
-                            for k in ("key", "id", "number", "ticket_id", "sys_id"):
-                                if isinstance(j, dict) and j.get(k):
-                                    ref = str(j[k]); break
-                        except Exception:
-                            pass
-                        conn.execute(
-                            "UPDATE alerts SET ticket_status='created', ticket_ref=? WHERE id=?",
-                            (ref, a["id"]))
-                        conn.commit()
-                        sent += 1
-                        print(f"[tickets] alert #{a['id']} -> ticket {ref or 'created'} (HTTP {code})")
+                    current = self.get_settings()
+                    if current.get("enabled") and ticket_delivery.target(current) == intent["target"]:
+                        code, text = _http(st["url"], method=st.get("method") or "POST", headers=headers, body=body)
                     else:
-                        raise RuntimeError(f"HTTP {code}: {text[:200]}")
-                except Exception as exc:
-                    attempts = (a.get("ticket_attempts") or 0) + 1
-                    status = "error" if attempts >= self.max_attempts else ""
-                    conn.execute(
-                        "UPDATE alerts SET ticket_attempts=?, ticket_status=? WHERE id=?",
-                        (attempts, status, a["id"]))
-                    conn.commit()
-                    print(f"[tickets] alert #{a['id']} attempt {attempts} failed: {exc}")
-                    break  # endpoint likely down; retry next cycle
+                        text = ""
+                    if code is not None and 200 <= code < 300:
+                        try:
+                            reply = json.loads(text)
+                        except (ValueError, RecursionError):
+                            reply = {}
+                        if isinstance(reply, dict):
+                            reference = next((str(reply[k]) for k in ("key", "id", "number", "ticket_id", "sys_id")
+                                              if type(reply.get(k)) in (str, int)), "")
+                except Exception:
+                    # Transport failures can occur after the receiver acted.
+                    code = None
+                if ticket_delivery.finish(conn, alert_id, intent, code, reference, self.max_attempts):
+                    sent += 1
+                if code is None or code >= 429:
+                    break
         finally:
             conn.close()
         return sent
@@ -375,7 +385,7 @@ class TicketWorker:
             code, text = _http(st["url"], method=st.get("method") or "POST",
                                headers=headers, body=body)
             ok = 200 <= code < 300
-            return ok, f"HTTP {code}: {text[:300]}"
+            return ok, f"HTTP {code}"
         except Exception as exc:
             return False, f"{type(exc).__name__}: {exc}"
 

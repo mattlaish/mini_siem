@@ -35,7 +35,7 @@ class StopToken:
 
 def _worker(config, generation, index, count, kind, stop, listen_port, assignments):
     """All generations retain a shared kernel lock until their work has ended."""
-    from event_work import EventWorker, STAGES, store_batch
+    from event_work import EventWorker, PROCESSING_STAGES, store_batch
     from listener import Storage
     from normalize import FieldIndexer
 
@@ -89,7 +89,7 @@ def _worker(config, generation, index, count, kind, stop, listen_port, assignmen
                             raise
                 else:
                     # Failure in one stage must not suppress the other stages.
-                    for stage in STAGES:
+                    for stage in PROCESSING_STAGES:
                         try:
                             worked = store.run_once(stage) or worked
                         except Exception as exc:
@@ -292,7 +292,7 @@ _publishers = {}
 _publisher_lock = threading.Lock()
 
 
-def publish(config, raw, source, transport="api"):
+def publish(config, raw, source, transport="api", *, receipt_id=None):
     """HTTP and pollers acknowledge local persistence, including DB outages."""
     from ingest_journal import directory
     target = ({k: config["postgres"].get(k) for k in ("host", "port", "dbname")}
@@ -303,7 +303,7 @@ def publish(config, raw, source, transport="api"):
         if journal is None:
             journal = Journal(config)
             _publishers[key] = journal
-    receipt = journal.submit(raw, source, transport)
+    receipt = journal.submit(raw, source, transport, receipt_id=receipt_id)
     if receipt is None:
         raise OSError("Receive buffer is full; event was not accepted")
     return receipt

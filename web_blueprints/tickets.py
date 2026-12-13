@@ -1,7 +1,9 @@
 import json
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, render_template, request
+import auth
 import severity as severity_mod
 import workers
+import ticket_delivery
 bp=Blueprint("tickets_api",__name__); _svc=None
 def configure(services):
     global _svc; _svc=services
@@ -33,3 +35,44 @@ def test():
     denied=_svc.require_admin()
     if denied is not None:return denied
     ok,detail=workers.TicketWorker(_svc.get_conn,get_ticket_settings).send_test(); return jsonify({"ok":True,"detail":detail}) if ok else (jsonify({"ok":False,"error":detail}),502)
+
+
+@bp.get("/alert-delivery")
+def deliveries():
+    denied = _svc.require_analyst()
+    if denied is not None:
+        return denied
+    conn = _svc.get_conn()
+    try:
+        rows = conn.execute("SELECT id,rule_name,log_ids,ticket_status,ticket_attempts,ticket_ref FROM alerts "
+                            "ORDER BY id DESC LIMIT 100").fetchall()
+    finally:
+        conn.close()
+    labels = {"": "Waiting", "sending": "Sending", "approved": "Approved", "created": "Accepted",
+              "held": "Held for approval", "review": "Verify with receiver", "skipped": "Ineligible",
+              "disabled": "Disabled at creation", "error": "Rejected"}
+    return render_template("ticket_delivery.html", rows=rows, labels=labels, can_edit=auth.is_admin())
+
+
+@bp.post("/api/tickets/deliveries/<int:alert_id>")
+def delivery_action(alert_id):
+    denied = _svc.require_admin()
+    if denied is not None:
+        return denied
+    if request.content_length and request.content_length > 2048:
+        return jsonify(error="Delivery action exceeds 2 KB"), 413
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("action") not in ("approve", "retry", "confirm"):
+        return jsonify(error="Choose a supported delivery action"), 400
+    settings = get_ticket_settings()
+    conn = _svc.get_conn()
+    try:
+        status = ticket_delivery.operation(conn, alert_id, auth.current_user(), body["action"],
+                                           body.get("reference"), settings)
+        return jsonify(status=status)
+    except LookupError:
+        return jsonify(error="Alert unavailable"), 404
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 409
+    finally:
+        conn.close()

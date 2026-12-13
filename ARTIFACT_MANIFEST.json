@@ -1,22 +1,23 @@
 {
-  "artifact": "mini_siem-local-ioc-saac-2026-12-04",
+  "artifact": "mini_siem-local-schema45-eh-design-transfer-continuation-2026-12-13",
   "artifact_kind": "Current source inventory; no new delivery archive",
-  "generated_at_utc": "2026-12-04T06:57:19.794236+00:00",
-  "parent": "artifact-manifest-sha256:dff600b5ba9bc974dcaa99ba196300535cbe92b54678a149c75779df935b4453",
-  "status": "SOURCE_VALIDATED_RELEASE_QUALIFICATION_PENDING",
+  "generated_at_utc": "2026-12-13T15:07:12.211255+00:00",
+  "parent": "artifact-manifest-sha256:9ad029b874291fa31ba61d87bdfbb08ccc22ace49bec30287d29f42c80f77a05",
+  "status": "PARTIAL_DESIGN_TRANSFER_RELEASE_GATE_PENDING",
   "scope": [
-    "IOC stages 2–4 at schema 45",
-    "Identity-safe correlation and versioned evidence review"
+    "Atomic listener-owned Cloudflare collection and receipts",
+    "Bounded ATT&CK source analysis and reviewed references",
+    "Managed rule exclusions and independent policy correlation"
   ],
   "validation": {
     "schema": 45,
-    "selected_tests": "175_PASS_1_SKIP",
-    "pg16": "17_PASS_PLUS_FOCUSED_REPEAT",
-    "ast": 193,
+    "selected_tests": "164_PASS_INCLUDING_19_POSTGRESQL",
+    "official_attack_20_1": "SHA256_706_TECHNIQUES_479_PARENT_LINKS_706_STRATEGY_LINKS",
+    "ast": 203,
     "static_js": 9,
-    "rendered_inline_js": 4,
-    "placeholder_and_required": "PASS",
-    "release_gate": "WINDOWS_UNZIP_POSIX_MODE_NOT_QUALIFIED"
+    "changed_jinja": 6,
+    "inline_js": 3,
+    "live_cloudflare_and_posix_release": "PENDING"
   },
   "historical_archive": {
     "path": "return/mini-siem-return-package.zip",
@@ -38,7 +39,7 @@
     }
   },
   "manifest_hash_scope": "Listed current safe application source/docs and seven return tools; excludes this manifest, historical source/fixtures/ZIP, credentials/runtime state and caches/Git",
-  "file_count_excluding_manifest": 441,
+  "file_count_excluding_manifest": 454,
   "files": [
     {
       "path": ".github/workflows/test.yml",
@@ -62,8 +63,8 @@
     },
     {
       "path": "AI_HANDOFF.md",
-      "size": 63057,
-      "sha256": "bf219641ec39c9f8d22f057571ab84a9321f5354c5ac0d85b9a43ee0ea02c1e4"
+      "size": 68028,
+      "sha256": "e6d08d9ffd081d2858920a79ef4890f604789e9655e254e1b04268a51a26eaf1"
     },
     {
       "path": "AI_HANDOVER.md",
@@ -122,8 +123,8 @@
     },
     {
       "path": "api_poller.py",
-      "size": 16869,
-      "sha256": "8791c71f8270275f8fb8d2ccd1c06ea7bb1c0e374739b644c94ea1ceafd6fa88"
+      "size": 18968,
+      "sha256": "008f28e1978fcb7ccfbdacb1130984571765216748bb50628fa22a99a9ba3bf5"
     },
     {
       "path": "archive.py",
@@ -131,9 +132,19 @@
       "sha256": "4edbd2fd93abba743d1a1f4e68bd9ccf56477868740f4772e6d51a5fc3589b28"
     },
     {
+      "path": "attack_coverage.py",
+      "size": 10291,
+      "sha256": "cbc2589ed79d2d6157b6bc466021820e3cd0064b34f8294e441e906cd754023c"
+    },
+    {
+      "path": "attack_inventory.py",
+      "size": 12296,
+      "sha256": "5ea4792daed07e3b3b3479fd019a4634e7c1ced036acf7377a0458190fd01994"
+    },
+    {
       "path": "auth.py",
-      "size": 17993,
-      "sha256": "3bb3b1c4cac192e938b85a4bb6148bef70d36c8507f1d1545bf037717ecc8053"
+      "size": 18203,
+      "sha256": "c2eea8d484b67eacaab45972ca3a0e84885980a0ea5e3130e3f44a81c2a70379"
     },
     {
       "path": "backup_restore.py",
@@ -149,6 +160,11 @@
       "path": "CLAUDE.md",
       "size": 652,
       "sha256": "85a7e76acbdad58f2eda3b72bc1fb28d692d7d045489020705bc00c49c392486"
+    },
+    {
+      "path": "cloudflare_poller.py",
+      "size": 13556,
+      "sha256": "e40df0030116e1ea5a29f23f9960222c09b787cd847cc1b49eca64d7f8c0474e"
     },
     {
       "path": "collection_status.py",
@@ -167,8 +183,8 @@
     },
     {
       "path": "dashboard.py",
-      "size": 176614,
-      "sha256": "9da0fb7a7e881ae222f8cf9152647ec54727599d546e79fdb74e9a8a7eb7ca1e"
+      "size": 177498,
+      "sha256": "3ad73a8cd138e07c4b9a4d87ac95d7beaa783a4fd6b1ddbced6f17d7881f4835"
     },
     {
       "path": "dashboard_connector.py",
@@ -212,8 +228,18 @@
     },
     {
       "path": "detection.py",
-      "size": 31841,
-      "sha256": "49e11b73c6e3b9ef2d31c6cf2f4971968e41a7bff298084138294353d2e3c028"
+      "size": 36412,
+      "sha256": "cf7b76b633fd105cf77c95ac1c4afca0102a346c4f7b5daafe0d25970fa99474"
+    },
+    {
+      "path": "detection_correlation.py",
+      "size": 14747,
+      "sha256": "9c08753ea4f2dbe35691aabc7d61cf0e05384baf81da0d0d73cd2e156117f797"
+    },
+    {
+      "path": "detection_predicate.py",
+      "size": 4767,
+      "sha256": "ffb716e59621d64173ce4e5c26a4c964f572bdc90180df218c2520fab752d4d5"
     },
     {
       "path": "DETECTION_RULE_MANAGEMENT.md",
@@ -427,8 +453,13 @@
     },
     {
       "path": "durable_ingest.py",
-      "size": 13441,
-      "sha256": "4fc3b8c9a4ff0f96894e8d837037731fc18cda85f889c13abe3048eac041b24f"
+      "size": 13506,
+      "sha256": "1b5fd2af726fdc08c0c8bf79c5d3290e90ce91a13e2d7b134655d541a006514e"
+    },
+    {
+      "path": "EH_DESIGN_TRANSFER.md",
+      "size": 12580,
+      "sha256": "58a6975b03e1a451a8811f96cbf486ebf634307615d1073630c41762bf09edbd"
     },
     {
       "path": "entity_context_intelligence/entity_api_extension.md",
@@ -472,8 +503,8 @@
     },
     {
       "path": "event_work.py",
-      "size": 14039,
-      "sha256": "2beb9af9e7a6cf2f35642e2e949428f0144fc619748e6ed38ef3af5bf912b686"
+      "size": 16888,
+      "sha256": "1a4cec0797193c295dba6d3bc4144fb3a28b56cac53fbbf81402fbc955d3f98f"
     },
     {
       "path": "evidence/P5_SOURCE_VALIDATION_2026-09-23.json",
@@ -582,8 +613,8 @@
     },
     {
       "path": "ingest_journal.py",
-      "size": 17824,
-      "sha256": "6fd52aee81da06612ecab9769a8a49530e3886defe3abb68c39f5c6f6d83ea60"
+      "size": 18233,
+      "sha256": "778390eab4eb54b064dcce9938eb82460bb96fea3d9fd740f8ea279236e2ecc8"
     },
     {
       "path": "ingest_settings_store.py",
@@ -689,6 +720,16 @@
       "path": "investigation_workspace/INVESTIGATION_WORKSPACE.md",
       "size": 338,
       "sha256": "2c9288dd054034adab1128d059b6794e77babe834c900aa85b5c2d98cd87655d"
+    },
+    {
+      "path": "ioc_connector.py",
+      "size": 16713,
+      "sha256": "2755c32e10aa2d73b0e997a8e86f58d8a184ea737b043f2fec9cb9d3b86149d6"
+    },
+    {
+      "path": "ioc_publication.py",
+      "size": 3699,
+      "sha256": "0ee094ea16c2a8c3103edbb1f2a65c6b8bec87ee2dd32a7b25fa264c5cb99791"
     },
     {
       "path": "ioc_quality.py",
@@ -822,8 +863,8 @@
     },
     {
       "path": "patch.md",
-      "size": 62992,
-      "sha256": "f9d1c826d2680341923ba2da7698023bef2e7c4ee697945009a99e07eb8009fa"
+      "size": 65890,
+      "sha256": "a952f8fe850e6f097fb25ee23c22e52d1f05c3a47f72f89dc6abaf93e99dfe94"
     },
     {
       "path": "performance/archive/ARCHIVE_BENCHMARK_CONTRACT.md",
@@ -1232,13 +1273,13 @@
     },
     {
       "path": "ROADMAP.md",
-      "size": 35289,
-      "sha256": "3ad3b00269f4cb4d0bed041d0e1464e7b7f7fad12aebf97803654e9cb5d2dc02"
+      "size": 36238,
+      "sha256": "2831ee3d847eeb600baec1f521f2ed9bc2e69c17b13a84d3e5a4455c5a459584"
     },
     {
       "path": "rules.py",
-      "size": 15216,
-      "sha256": "30575c89f735522d5873d5a7fd137275b3f53fb7bb6116c3dbb4ccd23b7395fd"
+      "size": 15256,
+      "sha256": "fa687671ef59176f8eb057e513a824e22955e0e969881988116fd875ed576abb"
     },
     {
       "path": "runtime_health.py",
@@ -1252,8 +1293,8 @@
     },
     {
       "path": "saac.py",
-      "size": 3586,
-      "sha256": "6ecbf60b86fac342c61c84fa5f5b491d68ee440883e3ac133e8c61a97cb688a5"
+      "size": 3795,
+      "sha256": "56957cb468ddaf1f10588b6b5037704e7cfc6c5abd913e6e5e9db80fff2b5576"
     },
     {
       "path": "schemas/operator_workspace/control.schema.json",
@@ -1457,8 +1498,8 @@
     },
     {
       "path": "static/app.css",
-      "size": 16350,
-      "sha256": "650cd1b1dff9398c9ed802bb8f7fa26d54615375357cede358d5b66de45e3bc1"
+      "size": 16386,
+      "sha256": "7e5e2eae0afba5fc15e70019ac97703d3ff0fe64c1abe18a149490d16ae4b150"
     },
     {
       "path": "static/app.js",
@@ -1472,13 +1513,13 @@
     },
     {
       "path": "static/detection.js",
-      "size": 28722,
-      "sha256": "05bd92a9253a950a02bd5189f5888f7797bb804af97992ba6c10860e34b934b3"
+      "size": 30170,
+      "sha256": "31880514da98bbf9c24756eaa8297814acfee0cae10d6a20d5de07f761103be0"
     },
     {
       "path": "static/ioc-explorer.js",
-      "size": 5138,
-      "sha256": "354aa5d3504962a9a3e70e3ca2770d7f84810a6aec0665d118ffcb0d680124b6"
+      "size": 5342,
+      "sha256": "28d4c0cbe3bc06cc428cc4dafe51215f012ce6e24c7ac564a9e5772f7ce2a830"
     },
     {
       "path": "static/log_workflow.js",
@@ -1526,14 +1567,19 @@
       "sha256": "d265ffb589426bf15980210334950bfeeadc48bc9a0c80189927304bef0bade7"
     },
     {
+      "path": "templates/attack_coverage.html",
+      "size": 7875,
+      "sha256": "bd97a3888bc8d1fc58e8a104a3911428ce4342dbb46ec2eb0715eddbb9081735"
+    },
+    {
       "path": "templates/audit.html",
       "size": 5324,
       "sha256": "c130ddf986dde71e503614efdac61096787562c79ea32ad8c962085df9c5fda8"
     },
     {
       "path": "templates/base.html",
-      "size": 3191,
-      "sha256": "de28601d9dcf96bfa28f51553a962cdda26c9feb99268262e0fca2013f828419"
+      "size": 3313,
+      "sha256": "48f91ff1e52b5bc39be00d3f0eae106dfef533bb8f52695f3055d2ed909ed84d"
     },
     {
       "path": "templates/change_password.html",
@@ -1547,13 +1593,18 @@
     },
     {
       "path": "templates/detection.html",
-      "size": 8328,
-      "sha256": "390655b740657df49d06bde24f67369b6539e5322fcf2ba3427ef94dd1974cb8"
+      "size": 8902,
+      "sha256": "a717c0b9e441525786bdd96edb59be89e0b9a2eef6e1cd5fd9c46ccdc4d06810"
+    },
+    {
+      "path": "templates/detection_correlations.html",
+      "size": 4605,
+      "sha256": "573e81ef2c0d5bdaef0086b0a3de7f594479bfae9624d69a9126b015680d509e"
     },
     {
       "path": "templates/health.html",
-      "size": 31814,
-      "sha256": "34853a1ccc754a6c70753a07f596381505ca32d6b84e323695e609f5747a0c24"
+      "size": 32014,
+      "sha256": "897bea38bc1e50c560e844b343b279c668b61a37fead3e4ee36c6aadc33a5cf0"
     },
     {
       "path": "templates/help.html",
@@ -1562,8 +1613,8 @@
     },
     {
       "path": "templates/index.html",
-      "size": 77073,
-      "sha256": "beac28c68df7a24940f93941d96f2ecd2ffba73aa1daa2810e74d8ca82348865"
+      "size": 77087,
+      "sha256": "2c68fe5e443ca01b4864059a4c0d9cdc263b1791b586c706d2f88a67a4297d47"
     },
     {
       "path": "templates/login.html",
@@ -1572,8 +1623,8 @@
     },
     {
       "path": "templates/setup.html",
-      "size": 99893,
-      "sha256": "1a1a16835215e23ff9bad69429fe8ef8c214c8ef9f4d05bad231a9bbd854f698"
+      "size": 103355,
+      "sha256": "aa9cc87ea07ab6ef29fbdb7e3f05b056a2f2a957ef067f03e5bba0d71bb46dec"
     },
     {
       "path": "templates/sources.html",
@@ -1582,8 +1633,8 @@
     },
     {
       "path": "templates/threatintel.html",
-      "size": 22837,
-      "sha256": "3139a6b2f10ae8a7e6cf90a27589ba254d7d8bd42b7c9d023ec9741795bfbaf7"
+      "size": 28046,
+      "sha256": "4fbef1d2095cf01454f96675fe500c6bb590f80e90d789d70aef3bdd80b41635"
     },
     {
       "path": "TEST_STATUS_RECONCILIATION.md",
@@ -1627,8 +1678,8 @@
     },
     {
       "path": "tests/session_helpers.py",
-      "size": 2147,
-      "sha256": "bc0990402377872358bfe6814135c07209846303c7f86cd6b440af0e18498656"
+      "size": 2169,
+      "sha256": "bde54ecce4a23ee2683ae7f8e8368b7d8d565034cac38def92fdb12e3390baf5"
     },
     {
       "path": "tests/test_admin_bootstrap.py",
@@ -1711,6 +1762,16 @@
       "sha256": "71b10688f275fb3f24d35b034736c1feb8789a88f82e109a4a661101fd29d057"
     },
     {
+      "path": "tests/test_eh_design_transfer.py",
+      "size": 10849,
+      "sha256": "f8b5cec226f597bc3ad974b7c520b724082afa2b2f1b6e4f0bd0dfad8c2d46cb"
+    },
+    {
+      "path": "tests/test_eh_transfer_native.py",
+      "size": 5136,
+      "sha256": "24ada85b123a9415cb75a84cc4d40cdba8cde18b73c9506b1efa0abada9fe378"
+    },
+    {
       "path": "tests/test_event_storage_v2.py",
       "size": 6687,
       "sha256": "6b9f989c875e8fded52268cd61c85684778df1b4d7c945394e563db1cca4412a"
@@ -1754,6 +1815,11 @@
       "path": "tests/test_investigation_profiles.py",
       "size": 1614,
       "sha256": "9ca4f8ab3662c002109f9a261cbbcd0e345ef9991c7cc9cd4d9121b70eccb204"
+    },
+    {
+      "path": "tests/test_ioc_connector.py",
+      "size": 5850,
+      "sha256": "ece4a34219a91839205f3d4ee6f5551431a8202c4ca1f8fa7967832bd7f642e6"
     },
     {
       "path": "tests/test_ioc_saac.py",
@@ -1847,8 +1913,8 @@
     },
     {
       "path": "tests/test_postgres_integration.py",
-      "size": 30244,
-      "sha256": "59287ddb3e939facef2c7d70971ed5dd5930578ac780c71cbf699e919630e012"
+      "size": 34864,
+      "sha256": "b747469c8692e40bbb252225738e985e0721533f42e1fb69dc5b97a01c43c016"
     },
     {
       "path": "tests/test_postgres_legacy_split_migration.py",
@@ -2007,8 +2073,8 @@
     },
     {
       "path": "tools/build_source_artifact.py",
-      "size": 15054,
-      "sha256": "628bf225550b0b5245cdaaf5d8d724f5db0919fd80dd9ac38f5fbbfb24d1768f"
+      "size": 15509,
+      "sha256": "7d71a07554ee9cabd94995e3c8089999d1b7364c1fab0458745ba07f5221355a"
     },
     {
       "path": "tools/capacity_advisor.py",
@@ -2162,13 +2228,13 @@
     },
     {
       "path": "web_blueprints/detection.py",
-      "size": 9449,
-      "sha256": "fa0c878600ac4986e4c19b0a7aa8fa961e9fe494203f790b1edb4dddcccec19a"
+      "size": 16193,
+      "sha256": "09d19b9e1847fcc5e06f409e5a673257e49b7d0b87909ae87958aaa4636f62b9"
     },
     {
       "path": "web_blueprints/ioc_feeds.py",
-      "size": 3375,
-      "sha256": "e4e1e0f4fbe20c4d32dd5bb65868dd99ba55518f7f508dc942eaaf3cef8f9c1a"
+      "size": 7319,
+      "sha256": "272e3afca297e3d7600487eeb31b9a318ff2058d9f8d63b88de5cd2dd0f5f772"
     },
     {
       "path": "web_blueprints/reports.py",
@@ -2242,8 +2308,8 @@
     },
     {
       "path": "workers.py",
-      "size": 27649,
-      "sha256": "dfd019ca158ed47d2d0788cb4632b6b21e1fddaf6580659f19ca4e0d1f39e1ef"
+      "size": 28912,
+      "sha256": "a3c28f6dd2032fa45796398d85b07a9c2833f1ced7f7771290116b940d956bda"
     }
   ]
 }

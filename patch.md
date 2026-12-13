@@ -2,11 +2,11 @@
 
 ## Purpose
 
-Latest implementation: 2026-12-04 IOC stages 2–4 and SAAC. See the dated
-entry at the end. Owner handles Git synchronization manually.
+Latest implementation: 2026-12-13 Cloudflare atomic checkpoint, ATT&CK telemetry
+and multi-detection correlation on schema 45. Owner handles Git synchronization.
 
-Latest documentation: 2026-12-04 IOC and SAAC behavior recorded in AI_HANDOFF.md
-and ROADMAP.md.
+Latest documentation: 2026-12-13 EH design-transfer audit, roadmap and
+future merge acceptance checks.
 
 This file is the persistent implementation ledger for AI-assisted development.
 It complements, but does not replace, Git history:
@@ -1162,3 +1162,48 @@ with the existing grants, and the historical connector archive is preserved.
 - Schema 45. Provider JSON publication accepts explicitly CLEAR/WHITE records.
   Live SOCA collection and pagination remain outside this slice. See the handoff
   for validation results and release boundaries.
+
+## 2026-12-04 — JSON IOC feeds, Explorer CSV and Dashboard width
+
+- Added configurable JSON feed profiles with bounded retrieval, restricted TLP
+  preview, persisted job status, and atomic CLEAR/WHITE publication. Reused the
+  shared publisher for manual imports and provider jobs. Left schema at 45.
+- Added current-page Explorer CSV for analyst and admin users with evidence IDs,
+  provenance and policy decisions. Raw events and secrets are excluded.
+- Expanded the Live logs & alerts page to available width. The browser confirmed
+  24 px desktop and 16 px mobile side padding at 1,896 px and 390 px respectively.
+- Verified 44 focused checks and two PostgreSQL checks. One existing worker
+  restart test was deselected. The browser verified preview and publication
+  against synthetic records. Live SOCA credentials and the full deployment gate
+  still require qualification.
+
+## 2026-12-13 — EH-SIEM design transfer, initial slices
+
+- Added a hash-pinned ATT&CK mapping view with reviewed revision/digest, drift
+  status, audit and CSV. Catalog installation and telemetry analysis remain open.
+- Added a fixed, bounded Cloudflare WAF GraphQL draft connection check. Live
+  collection requires the listener-owned receipt/checkpoint contract.
+- Added an opt-in SAAC rule setting that keeps reviewed alerts unchanged and
+  creates a separate alert for subsequent evidence. Existing alert policy remains
+  compatible. No schema change.
+- The existing managed rules and simulator accept bounded compound condition JSON
+  for custom single-event rules. Existing basic conditions keep their behavior.
+- The functional difference matrix, remaining slices and future merge checks
+  are tracked in `EH_DESIGN_TRANSFER.md`.
+
+## 2026-12-13 — Receipt-bound cloud ingest and detection continuation
+
+- Existing Cloudflare connection now uses a bounded GraphQL window planner.
+  The listener atomically records evidence, work, per-event receipts and the
+  committed checkpoint. Replays keep the same receipt and evidence identity.
+- Added manual-scope ATT&CK analysis, immutable completed history hashes,
+  bounded source/time keyset resume, comparable scope deltas and same-event
+  field evidence. The UI distinguishes partial, expired and current evidence.
+- Added managed rule exclusions and distinct, combination and mixed incident
+  correlation. Existing event_work retains second-layer retry work and first-layer
+  alerts commit independently. New incidents remain held for ticket delivery.
+- Registered the new owner-supplied Probe standard-delivery ZIP as a separate
+  candidate. All 776 hashes match. Its Production NO-GO status remains.
+- Combined validation passed 164 selected tests, including 19 native PostgreSQL
+  tests. Covered Cloudflare rollback/replay/search, source analysis resume,
+  independent correlation retry and legacy connector/IOC behavior.

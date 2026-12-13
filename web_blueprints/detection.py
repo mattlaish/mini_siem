@@ -1,9 +1,14 @@
 """Detection management, simulation and read-only evidence surfaces."""
+import csv
+import io
 import json
 from datetime import datetime, timezone
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, Response, jsonify, render_template, request
+import attack_coverage
+import attack_inventory
 import auth
 import detection
+import detection_correlation
 from detection_runtime import TELEMETRY_KEY, UNPROFILED_KEY
 from windows_events import resolve_host_time
 
@@ -20,6 +25,146 @@ def configure(services):
 @bp.get("/execution-windows")
 def page():
     return render_template("detection.html", mode=request.path.strip("/"), can_edit=auth.is_admin())
+
+
+@bp.get("/detection-correlations")
+def correlation_page():
+    conn = _svc.get_conn()
+    try:
+        policies = list(detection_correlation.policies(conn).values())
+        rules = [rule for rule in detection.load_config_or_fallback(conn)[0]["rules"]
+                 if rule["kind"] == "match" and rule["enabled"]]
+        incidents = []
+        for row in conn.execute("SELECT id,description,severity,created_at,log_ids FROM alerts "
+                                "WHERE rule_name LIKE 'correlation:%' ORDER BY id DESC LIMIT 100"):
+            name, mark, data = (row["description"] or "").rpartition(detection_correlation.MARKER)
+            if mark:
+                try:
+                    incidents.append({**dict(row), "name": name, "detail": json.loads(data)})
+                except ValueError:
+                    continue
+    finally:
+        conn.close()
+    return render_template("detection_correlations.html", policies=policies, rules=rules,
+                           incidents=incidents, scopes=sorted(detection_correlation.SCOPES),
+                           severities=sorted(detection.SEVERITIES), can_edit=auth.is_admin())
+
+
+@bp.post("/api/detection/correlation-policies")
+@bp.put("/api/detection/correlation-policies/<policy_id>")
+def correlation_policy(policy_id=None):
+    denied = _svc.require_admin()
+    if denied is not None:
+        return denied
+    if request.content_length and request.content_length > 8192:
+        return jsonify(error="Correlation policy exceeds 8 KB"), 413
+    conn = _svc.get_conn()
+    try:
+        return jsonify(detection_correlation.save(conn, request.get_json(silent=True),
+                                                 auth.current_user(), policy_id))
+    except LookupError:
+        return jsonify(error="Correlation policy unavailable"), 404
+    except (ValueError, TypeError) as exc:
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+
+
+@bp.get("/attack-coverage")
+@bp.get("/api/detection/attack-coverage.csv")
+def coverage():
+    try:
+        pinned = attack_coverage.catalog()
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        error = "ATT&CK catalog unavailable. Check the configured Enterprise STIX version and SHA-256."
+        if request.path.endswith(".csv"):
+            return jsonify(error=error), 503
+        return render_template("attack_coverage.html", error=error), 503
+    conn = _svc.get_conn()
+    try:
+        result = attack_coverage.projection(conn, pinned)
+        can_analyze = auth.current_role() in ("admin", "analyst")
+        analyses = (attack_inventory.read(conn, auth.current_user(), auth.is_admin(), _svc.db_config())
+                    if can_analyze and not request.path.endswith(".csv") else [])
+        for analysis in analyses:
+            analysis["gaps"] = attack_inventory.gaps(analysis, result)
+            for part in analysis.get("source_results", []):
+                part["gaps"] = attack_inventory.gaps(part, result) if analysis["status"] in ("COMPLETE", "PENDING", "LIMITED") else []
+    finally:
+        conn.close()
+    if request.path.endswith(".csv"):
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(("technique", "name", "status", "catalog_sha256", "rule_id", "revision",
+                         "rule_sha256", "origin", "reason", "mapping_active"))
+        for item in result["techniques"]:
+            for mapping in item["mappings"]:
+                values = (item["technique"], item["name"], item["status"], result["catalog_sha256"],
+                          *(mapping[key] for key in ("rule_id", "revision", "rule_sha256", "origin", "reason", "active")))
+                writer.writerow(map(attack_coverage.csv_cell, values))
+        return Response(output.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=attack-coverage.csv",
+                                 "Cache-Control": "no-store"})
+    mapped = [item for item in result["techniques"] if item["status"] == "MAPPED_UNVERIFIED"]
+    view = request.args.get("view", "mapped")
+    visible = (result["techniques"] if view == "all" else
+               [item for item in result["techniques"] if item["status"] != "MAPPED_UNVERIFIED"]
+               if view == "gaps" else [item for item in result["techniques"] if item["mappings"]])
+    rule_ids = {link["rule_id"] for item in mapped for link in item["mappings"] if link["active"]}
+    return render_template("attack_coverage.html", coverage=result, visible=visible,
+                           mapped=len(mapped), mapped_rules=len(rule_ids), can_edit=auth.is_admin(),
+                           can_analyze=can_analyze, analyses=analyses)
+
+
+@bp.post("/api/detection/attack-coverage/analyses")
+@bp.post("/api/detection/attack-coverage/analyses/<job_id>/resume")
+def coverage_analysis(job_id=None):
+    denied = _svc.require_analyst()
+    if denied is not None:
+        return denied
+    if request.content_length and request.content_length > 4096:
+        return jsonify(error="Analysis request exceeds 4 KB"), 413
+    try:
+        pinned = attack_coverage.catalog()
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return jsonify(error="ATT&CK catalog unavailable"), 503
+    conn = _svc.get_conn()
+    try:
+        cfg, actor = _svc.db_config(), auth.current_user()
+        result = (attack_inventory.resume(conn, job_id, pinned, actor, auth.is_admin(), cfg) if job_id else
+                  attack_inventory.start(conn, request.get_json(silent=True), pinned, actor, cfg))
+        return jsonify(result)
+    except LookupError:
+        return jsonify(error="Analysis unavailable"), 404
+    except detection.ConfigConflict as exc:
+        return jsonify(error=str(exc)), 409
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+
+
+@bp.post("/api/detection/attack-coverage/mappings")
+def coverage_mapping():
+    denied = _svc.require_admin()
+    if denied is not None:
+        return denied
+    if request.content_length and request.content_length > 4096:
+        return jsonify(error="Mapping exceeds 4 KB"), 413
+    try:
+        pinned = attack_coverage.catalog()
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return jsonify(error="ATT&CK catalog unavailable"), 503
+    conn = _svc.get_conn()
+    try:
+        return jsonify(attack_coverage.save_mapping(conn, pinned, request.get_json(silent=True),
+                                                   auth.current_user(), request.remote_addr or ""))
+    except detection.ConfigConflict as exc:
+        return jsonify(error=str(exc)), 409
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
 
 
 @bp.get("/security-alerts")
@@ -96,7 +241,7 @@ def simulate():
         result = detection.evaluate(config, fields)
         note = ("Windows process/script event: all rules apply." if windows else
                 "Not a Security 4688, Sysmon 1 or PowerShell 4104 event: only all-events field-match rules apply. "
-                "Threshold rules need a real event sequence and are not simulated.")
+                "A single sample shows matching conditions only. It cannot complete a threshold, sequence, or absence window.")
         return jsonify(normalized=fields, windows_event=bool(windows), note=note, **result)
     except (ValueError, TypeError, KeyError) as exc:
         return jsonify(error=str(exc)), 400

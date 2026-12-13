@@ -33,7 +33,7 @@ def flush_received(config):
     from ingest_journal import Journal
     from listener import Storage
     from normalize import FieldIndexer
-    from event_work import EventWorker, STAGES, store_batch
+    from event_work import EventWorker, PROCESSING_STAGES, store_batch
 
     journal = Journal(config)
     store = Storage(db_config=config)
@@ -46,7 +46,7 @@ def flush_received(config):
         store.close()
     worker = EventWorker(config)
     try:
-        while any([worker.run_once(stage) for stage in STAGES]):
+        while any([worker.run_once(stage) for stage in PROCESSING_STAGES]):
             pass
         assert worker.real.execute("SELECT log_id FROM event_work LIMIT 1").fetchone() is None
     finally:

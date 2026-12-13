@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block page_title %}MITRE ATT&amp;CK Coverage{% endblock %}
+{% block content %}
+<div class="wrap">
+  <section class="panel">
+    <h2>Detection rule mappings</h2>
+    <p>A reviewed mapping describes a rule definition. It does not verify detection or prevention.</p>
+    {% if error %}<p role="status">{{ error }}</p>{% else %}
+    <p>Enterprise ATT&amp;CK {{ coverage.version }} · Detection settings revision {{ coverage.revision }}</p>
+    {% if coverage.warning %}<p role="status">{{ coverage.warning }}</p>{% endif %}
+    {% if coverage.other_catalog_mappings %}<p>{{ coverage.other_catalog_mappings }} mappings belong to another catalog pin.</p>{% endif %}
+    <nav aria-label="Coverage views">
+      <a href="?view=mapped">Mapped only</a> · <a href="?view=all">Full matrix</a> ·
+      <a href="?view=gaps">Mapping gaps</a> · <a href="/api/detection/attack-coverage.csv">Export CSV</a>
+    </nav>
+    {% if can_edit %}
+    <form id="attackReview" method="post" data-revision="{{ coverage.revision }}" data-catalog="{{ coverage.catalog_sha256 }}">
+      <p><label>Rule <select name="rule_id" required>{% for rule in coverage.rules %}
+      <option value="{{ rule.id }}">{{ rule.name }}</option>{% endfor %}</select></label></p>
+      <p><label>Technique ID <input name="technique" placeholder="T1059.001" maxlength="9" required></label></p>
+      <p><label>Review reason <input name="reason" maxlength="512" required></label>
+      <button type="submit">Save reviewed mapping</button></p>
+      <p id="attackReviewStatus" role="status"></p>
+    </form>
+    {% endif %}
+    <p>{{ mapped }} of {{ coverage.techniques|length }} techniques mapped by {{ mapped_rules }} rules.</p>
+    <table>
+      <thead><tr><th>Technique</th><th>Tactics</th><th>Status</th><th>Reviewed rules</th></tr></thead>
+      <tbody>{% for item in visible %}<tr>
+        <td><a href="https://attack.mitre.org/techniques/{{ item.technique|replace('.', '/') }}/">{{ item.technique }}</a> {{ item.name }}
+          {% if item.parent %}<p>Sub-technique of {{ item.parent }}</p>{% endif %}
+          {% if item.references %}<details><summary>Official detection references</summary>
+          <ul>{% for ref in item.references %}<li>{{ ref.id }} {{ ref.name }}
+            <ul>{% for analytic in ref.analytics %}<li>{{ analytic.id }} {{ analytic.name }}
+            {% for source in analytic.sources %}<div>{{ source.data_component }} {{ source.name }} {{ source.channel }}</div>{% endfor %}</li>{% endfor %}</ul>
+          </li>{% endfor %}</ul></details>{% endif %}
+        </td>
+        <td>{{ item.tactics|join(', ') }}</td><td>{{ item.status|replace('_', ' ')|capitalize }}</td>
+        <td>{% for mapping in item.mappings %}<div>{{ mapping.rule_id }} · revision {{ mapping.revision }} · {{ mapping.reason }}</div>{% endfor %}</td>
+      </tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
+  </section>
+  {% if can_analyze %}
+  <section class="panel">
+    <h2>Source telemetry analysis</h2>
+    <p>Analyze stored evidence by receipt time. A complete scan covers its saved window and does not verify attack detection.</p>
+    <form id="attackAnalysis" method="post">
+      <label>Log sources (one to four, one per line) <textarea name="sources" maxlength="520" rows="3" required></textarea></label>
+      <label>Window <select name="hours"><option value="24">24 hours</option><option value="168">7 days</option><option value="336">14 days</option></select></label>
+      <button type="submit">Start analysis</button>
+    </form>
+    <p id="attackAnalysisStatus" role="status"></p>
+    {% for analysis in analyses %}
+    <details>
+      <summary>{{ analysis.source }} · {{ analysis.status|replace('_', ' ')|capitalize }} · {{ analysis.scanned }} events</summary>
+      <p>{{ analysis.since }} to {{ analysis.until }} · rule revision {{ analysis.revision }}</p>
+      {% if analysis.status == 'PENDING' %}<button type="button" data-resume-analysis="{{ analysis.id }}">Analyze next page</button>{% endif %}
+      {% if analysis.labels_limited %}<p>Field or event-type inventory reached its display limit.</p>{% endif %}
+      {% if analysis.witness_skipped %}<p>{{ analysis.witness_skipped }} events had fields too long for a rule check.</p>{% endif %}
+      {% if analysis.comparison %}
+      <p>Compared with the completed scope ending {{ analysis.comparison.prior_until }}.</p>
+      <p>Fields added: {{ analysis.comparison.added_fields|join(', ') or 'None' }} · Fields missing from this scan: {{ analysis.comparison.removed_fields|join(', ') or 'None' }}</p>
+      <p>Event types added: {{ analysis.comparison.added_types|join(', ') or 'None' }} · Event types missing from this scan: {{ analysis.comparison.removed_types|join(', ') or 'None' }}</p>
+      {% endif %}
+      <p>Event types: {% for name,count in analysis.types|dictsort %}{{ name }} ({{ count }}){% if not loop.last %}, {% endif %}{% else %}No event types observed in scanned rows.{% endfor %}</p>
+      <p>Usable fields: {% for name,count in analysis.fields|dictsort %}{{ name }} ({{ count }}){% if not loop.last %}, {% endif %}{% else %}No indexed fields observed in scanned rows.{% endfor %}</p>
+      <table><thead><tr><th>Rule</th><th>Applicable events</th><th>All required fields together</th><th>Predicate matches</th><th>Approved exceptions</th></tr></thead>
+      <tbody>{% for rule,counts in analysis.rules|dictsort %}<tr>
+      <td>{{ rule }}</td><td>{{ counts.applicable }}</td><td>{{ counts.all_required_fields }}</td>
+      <td>{{ counts.matched }}</td><td>{{ counts.excluded }}</td></tr>{% endfor %}</tbody></table>
+      {% if analysis.gaps %}<h3>Mapped technique evidence</h3><ul>{% for gap in analysis.gaps %}
+      <li>{{ gap.technique }} · {{ gap.status|replace('_', ' ')|capitalize }}{% if gap.predicate_witness %} · predicate observed{% endif %}</li>
+      {% endfor %}</ul>{% endif %}
+      {% for part in analysis.source_results|default([]) %}
+      <details><summary>{{ part.source }} · {{ part.status|replace('_', ' ')|capitalize }} · {{ part.scanned }} events</summary>
+      <p>Event types: {% for name,count in part.types|dictsort %}{{ name }} ({{ count }}){% if not loop.last %}, {% endif %}{% else %}No event types observed in scanned rows.{% endfor %}</p>
+      <ul>{% for gap in part.gaps %}<li>{{ gap.technique }} · {{ gap.status|replace('_', ' ')|capitalize }}{% if gap.predicate_witness %} · predicate observed{% endif %}</li>{% endfor %}</ul>
+      </details>
+      {% endfor %}
+    </details>
+    {% endfor %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const attackReview = document.getElementById('attackReview');
+if (attackReview) attackReview.addEventListener('submit', async event => {
+  event.preventDefault();
+  const status = document.getElementById('attackReviewStatus');
+  const button = attackReview.querySelector('button');
+  button.disabled = true;
+  try {
+    const body = Object.fromEntries(new FormData(attackReview));
+    body.revision = Number(attackReview.dataset.revision);
+    body.catalog_sha256 = attackReview.dataset.catalog;
+    await MS.getJSON('/api/detection/attack-coverage/mappings', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    });
+    location.reload();
+  } catch (error) {
+    status.textContent = error.message;
+    button.disabled = false;
+  }
+});
+const attackAnalysis = document.getElementById('attackAnalysis');
+if (attackAnalysis) {
+  const status = document.getElementById('attackAnalysisStatus');
+  async function analyze(button, path, body) {
+    button.disabled = true;
+    status.textContent = 'Analyzing stored telemetry…';
+    try {
+      await MS.getJSON(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      location.reload();
+    } catch (error) {
+      status.textContent = error.message;
+      button.disabled = false;
+    }
+  }
+  attackAnalysis.addEventListener('submit', event => {
+    event.preventDefault();
+    const form = new FormData(attackAnalysis);
+    analyze(attackAnalysis.querySelector('button'), '/api/detection/attack-coverage/analyses',
+      {sources:form.get('sources').split(/\r?\n/).map(source => source.trim()).filter(Boolean), hours:Number(form.get('hours'))});
+  });
+  document.querySelectorAll('[data-resume-analysis]').forEach(button => button.addEventListener('click', () =>
+    analyze(button, '/api/detection/attack-coverage/analyses/' + encodeURIComponent(button.dataset.resumeAnalysis) + '/resume', {})));
+}
+</script>
+{% endblock %}

@@ -417,6 +417,7 @@ function capCard(d){
     ['Oldest waiting log', run.journal ? esc(Math.round(run.journal.oldest_seconds)) + ' seconds' : '—'],
     ['Sources awaiting retry', run.journal ? esc(run.journal.blocked_sources) : '—'],
     ['Events awaiting checks', run.event_work ? esc(run.event_work.pending) + ' (' + esc(run.event_work.retrying) + ' retrying)' + (run.event_work.sampled_at ? ' · sampled ' + esc(MS.fmtTime(run.event_work.sampled_at)) : '') : '—'],
+    ['Detection correlation', run.event_work?.correlation_pending == null ? '—' : esc(run.event_work.correlation_pending) + ' pending · ' + esc(run.event_work.correlation_retrying) + ' retrying'],
     ['Detection workers', run.detection_workers == null ? '—' : esc(run.detection_workers_alive) + ' / ' + esc(run.detection_workers)],
     ['Dropped (full queue)', esc(run.dropped_events||0)+(run.dropped_tcp?` <span class="muted">(${esc(run.dropped_tcp)} TCP)</span>`:'')],
     ['Process restarts', esc(run.ingest_restarts||0)],

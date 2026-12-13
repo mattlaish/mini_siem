@@ -1,10 +1,87 @@
 # AI Handover Prompt - mini-SIEM
 
+## EH transfer continuation and Probe candidate — 2026-12-13
+
+Schema 45 remains the source baseline. Cloudflare WAF is an existing cloud
+connection type. The dashboard plans bounded exclusive UTC windows and
+durably queues a batch. The existing listener validates the connection binding
+and commits event evidence, typed search fields, per-event receipts, detection
+work, audit and the checkpoint together. Buffer acceptance alone never changes
+the checkpoint. Overlap dedup is content-based. Partial coverage and saturated
+seconds are observable. Cloudflare's sampled API can omit events.
+
+ATT&CK now has explicit single-source hot telemetry analysis, durable paged
+resume, history and comparable scope deltas. Gap results depend on observed
+same-event fields from mapped rules. ATT&CK references remain display-only.
+Managed rule exclusions and separately retryable distinct, combination and
+mixed correlation use the current rules, event_work and alerts. Correlation
+incidents are held from automatic ticket dispatch. A temporary rules_done=2
+marks pending correlation while preserving original first-layer completion.
+Upgrade listener and dashboard together and drain queued work before rollback.
+
+The owner supplied `R49-Standard-Delivery-Masked-Lifecycle-Integrated-Complete-Source-NO-GO.zip`.
+ZIP SHA-256 `c3c08b957c719e471c85ed569d3a21bc356a17e25b223191b2c4d8fd9017d628`.
+CRC and all 776 manifest entries match. Keep it as a separate Probe candidate.
+Its manifest still marks integrated scope partial and production NO-GO. It
+does not supersede schema 45 or the three EH transfer contracts.
+
+Remaining transfer gates include live Cloudflare tenant and throughput,
+advanced MITRE applicability and multisource qualification, general managed
+threshold/sequence/absence, complete protected alert/notification lifecycle,
+and production Linux qualification. E1–E4 and Probe adoption follow the
+transfer's independent acceptance. See `EH_DESIGN_TRANSFER.md`.
+
+164 selected checks passed in the combined local campaign, including 19
+native PostgreSQL checks and loopback provider security compatibility.
+The PostgreSQL search fixture now obtains a real authenticated test session.
+Official ATT&CK 20.1 resolved 706 active techniques, 479 parent links and 706
+active detection strategy links. Cloudflare provider responses were fixtures.
+
+## EH-SIEM design transfer — 2026-12-13
+
+The three owner-supplied specifications were verified and audited against the
+existing runtime. See `EH_DESIGN_TRANSFER.md` for implementation status,
+compatibility constraints and acceptance requirements. Initial schema 45 slices
+are pinned ATT&CK reviewed mapping, Cloudflare read-only connection preview,
+bounded compound single-event rule conditions and opt-in separate alerts after
+review. No Cloudflare ingestion/checkpoint,
+telemetry history or second-layer incidents are enabled by these slices.
+Complete the transfer before integrating earlier E1–E4 work and retain its
+tests and operator behavior across future merges.
+52 focused SQLite/Flask checks passed, including original IOC, detection and
+SAAC behavior. WAF responses were synthetic. The official Enterprise 20.1 STIX
+bundle was separately loaded and matched the appendix SHA-256. Live provider,
+native PostgreSQL and release qualification are separate.
+
+## JSON IOC feeds and Dashboard layout — 2026-12-04
+
+- The existing feed worker handles per-feed JSON profiles with bounded GET or
+  POST, a field mapping, and single response, strict page, or live page modes.
+  Strict paging rejects inconsistent totals. Live paging handles a changing
+  result set within configured limits. Page controls are `{{PAGE}}`,
+  `{{PAGE_SIZE}}`, `{{START_TS}}` and `{{END_TS}}`. Time placeholders use Unix
+  milliseconds and stay fixed during a job. `$` maps an array at the root.
+- Admins can preview TLP counts and queue a fetch in Threat Intelligence. The
+  worker reuses stored feed credentials and the shared outbound request policy.
+  Completed runs publish explicitly CLEAR/WHITE records in one transaction.
+  Failed runs leave the indicator list intact. The analyst Explorer CSV exports
+  the current match page with evidence IDs and policy metadata. Raw event
+  content and credentials are excluded.
+- Live logs & alerts fills the main column with 24 px desktop and 16 px mobile
+  padding. Browser checks at widths of 1,896 px and 390 px confirmed the gutters
+  and no horizontal page overflow on the synthetic Dashboard.
+- Schema 45. Focused suite: 44 passed, one deselected. Independent PostgreSQL
+  tests: two passed for IOC worker claims and SAAC evidence workflow. Browser
+  preview and publish used synthetic responses. A clean extraction verified 444
+  source hashes and passed 15 IOC and SAAC tests. The Windows unzip check reports
+  `0666` for `configure-db.py` despite `0755` in the ZIP metadata. The release
+  gate still needs a POSIX verification run. Live SOCA qualification is pending.
+
 ## IOC stages 2–4 and SAAC — 2026-12-04
 
 Owner approved IOC 2–4 and the security-first alert correlation framework.
 The checked-out source is `C:\Users\mattlai\Projects\mini_siem`. Schema 45
-continues. The stage 1 live SOCA connector remains separate.
+continues. See the newer checkpoint for JSON feed support and SOCA qualification.
 
 - IOC matcher uses per-type canonical identities, including IPv6 and
   case-sensitive HTTP URL path/query, and records all matched field roles.

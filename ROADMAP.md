@@ -354,17 +354,29 @@ Recommended next task: exercise real 4688 -> NXLog -> listener -> indexed fields
 -> rule -> alert -> configured ticket destination, then opt into the new PostgreSQL
 concurrent duplicate-evidence test. Preserve existing P1-P13 live gates and the
 separate outstanding security/reliability slices.
+## EH-SIEM design transfer — 2026-12-13
+
+Complete and qualify the ATT&CK mapping/telemetry, Cloudflare collection and
+managed detection/correlation slices in [EH design transfer](EH_DESIGN_TRANSFER.md)
+before integrating the earlier enterprise E1–E4 work. Preserve all three behavior
+contracts and their acceptance checks during later merges. Current source contains
+schema 45 Cloudflare receipt-bound collection, ATT&CK source telemetry/history,
+managed rule exclusions and separately retryable multi-detection correlation.
+General threshold/sequence/absence, full SAAC and delivery parity, live provider
+acceptance and POSIX release qualification remain open. The owner-supplied R49
+standard-delivery Probe ZIP stays a separate candidate.
+
 ## IOC investigations and Security-Aware Alert Correlation — 2026-12-04
 
 Mini-SIEM's IOC stages 2–4 share the existing evidence, alert and workflow
-tables. Schema 45 remains the deployment contract. Provider polling and
-pagination are tracked separately in stage 1.
+tables. Schema 45 remains the deployment contract.
 
 | Scope | Status and behavior |
 | --- | --- |
+| IOC stage 1 | Per-provider JSON mapping, preview, scheduled and manual jobs, three paging modes and transactional publication. Validated with local responses and native PostgreSQL worker competition. Live SOCA provider qualification is pending. |
 | IOC stage 2 | Exact typed matching and immutable references for match, input event and promoted alert. New match metadata includes the winning policy reason and all matched field roles. |
 | IOC stage 3 | Confidence and provenance, bounded enrichment, CLEAR/WHITE structured publication, opt-in fill of missing quality, local suppression and independent alert gates. |
-| IOC stage 4 | Exact Inspector lookup, bounded match history, links to original logs and promoted alerts, admin policy and suppression controls. Native and artifact qualification are recorded in the handoff. |
+| IOC stage 4 | Exact Inspector lookup, bounded match history and current-page CSV, links to original logs and promoted alerts, admin policy and suppression controls. Native and artifact qualification are recorded in the handoff. |
 | SAAC-01 to SAAC-04 | Per-rule opt-in fingerprint for managed detections. Host, actor, target, session, operation and trusted time must be present. The first event and opening time bound the window to 1–300 seconds. Uncertain or out-of-window evidence starts a new alert. |
 | SAAC-05 to SAAC-07 | Evidence revisions and explicit review of the displayed revision. Backend close and resolve guards use the same row lock as the emitter. Bulk operations cannot claim per-alert evidence review. |
 | SAAC-08 to SAAC-09 | New high-risk evidence can reopen a previously reviewed active alert, persist a workflow notice and notify the signed-in dashboard. Correlation decisions are audited. Closed or resolved alerts are excluded from merge candidates. |

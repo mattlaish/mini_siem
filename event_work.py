@@ -9,6 +9,7 @@ import time
 from ingest_journal import BUCKETS, bucket, source_key
 
 STAGES = ("rules", "ioc", "forward")
+PROCESSING_STAGES = (*STAGES, "correlation")
 
 
 def schema_statements():
@@ -60,15 +61,19 @@ def store_batch(storage, rows, extract, diagnostic=None):
             for row in rows:
                 if hashlib.sha256(row["payload"].encode("utf-8")).hexdigest() != row["sha256"]:
                     raise ValueError("Receive journal checksum mismatch")
+                record = json.loads(row["payload"])
+                if source_key(record["source"]) != row["source"]:
+                    raise ValueError("Receive journal source mismatch")
+                if record.get("transport") == "cloudflare-poll":
+                    from cloudflare_poller import commit_plan
+                    commit_plan(storage, record, row, extract, diagnostic)
+                    continue
                 old = conn.execute("SELECT payload_sha256,source_key FROM ingest_receipts WHERE receipt_id=?",
                                    (row["receipt_id"],)).fetchone()
                 if old:
                     if old["payload_sha256"] != row["sha256"] or old["source_key"] != row["source"]:
                         raise ValueError("Receive receipt identity mismatch")
                     continue
-                record = json.loads(row["payload"])
-                if source_key(record["source"]) != row["source"]:
-                    raise ValueError("Receive journal source mismatch")
                 event = parse_syslog(record["raw"], record["source"])
                 event["received_at"] = record["received_at"]
                 event["_receive_source"] = row["source"]
@@ -120,8 +125,9 @@ class EventWorker:
         self.storage.conn = DeferredConnection(self.real)
         self.index, self.count = index, count
         self.refreshed = 0
+        self.correlation_next = 0
         self.owned_buckets = set()
-        self.telemetry = {"completed": {stage: 0 for stage in STAGES}, "delay_seconds": {}}
+        self.telemetry = {"completed": {stage: 0 for stage in PROCESSING_STAGES}, "delay_seconds": {}}
         try:
             self.engine = RuleEngine(self.storage)
             self.ioc = IOCMatcher(self.storage, background=False)
@@ -157,8 +163,12 @@ class EventWorker:
             self.owned_buckets.clear()
 
     def run_once(self, stage):
-        if stage not in STAGES:
+        if stage not in PROCESSING_STAGES:
             raise ValueError("Unknown event processing stage")
+        column = "rules" if stage == "correlation" else stage
+        pending = 2 if stage == "correlation" else 0
+        if stage == "correlation" and time.monotonic() < self.correlation_next:
+            return False
         with self.storage.lock:
             conn = self.storage.conn
             if time.monotonic() - self.refreshed >= 5:
@@ -174,12 +184,15 @@ class EventWorker:
             try:
                 if self.real.backend == "postgres":
                     self.real.execute("SET LOCAL synchronous_commit=on")
+                    if stage == "correlation":
+                        self.real.execute("SET LOCAL statement_timeout='2s'")
+                        self.real.execute("SET LOCAL lock_timeout='1s'")
                 else:
                     self.real.execute("PRAGMA synchronous=FULL")
                     self.real.execute("BEGIN IMMEDIATE")
                 order_guard = ("AND NOT EXISTS (SELECT 1 FROM event_work older WHERE older.route_key=w.route_key "
                                "AND older.log_id<w.log_id AND older.rules_done=0)" if stage == "rules" else "")
-                sql = (f"SELECT w.* FROM event_work w WHERE w.{stage}_done=0 AND w.{stage}_retry<=? "
+                sql = (f"SELECT w.* FROM event_work w WHERE w.{column}_done={pending} AND w.{column}_retry<=? "
                        f"AND (w.route_bucket % {self.count})={self.index} {order_guard} ORDER BY w.log_id LIMIT 1")
                 params = [time.time()]
                 if stage == "rules" and self.real.backend == "postgres":
@@ -197,22 +210,48 @@ class EventWorker:
                 row = self.real.execute(sql, params).fetchone()
                 if row is None:
                     self.real.rollback()
+                    if stage == "correlation":
+                        self.correlation_next = time.monotonic() + 1
                     return False
                 event, fields = json.loads(row["event_json"]), json.loads(row["fields_json"])
                 conn.active, conn.failed = True, False
+                completed_value = 1
                 if stage == "rules":
                     hits = [copy.deepcopy(getattr(rule, "_hits", None)) for rule in self.engine.rules]
                     errors = self.engine.errors
-                    self.engine.process(row["log_id"], event, fields=fields)
+                    result = self.engine.process(row["log_id"], event, fields=fields)
                     if self.engine.errors != errors:
                         raise RuntimeError("Rule processing failed")
+                    if result:
+                        from detection_correlation import policies, prepare
+                        evaluated, normalized = result
+                        envelope = prepare(row["log_id"], event, normalized, self.engine.config, evaluated)
+                        if envelope:
+                            try:
+                                if not any(item["enabled"] for item in policies(self.real).values()):
+                                    envelope = None
+                            except (ValueError, TypeError, KeyError, AttributeError):
+                                # Recovery can inspect the envelope if policy data is corrupt.
+                                pass
+                        if envelope:
+                            event["_managed_correlation"] = envelope
+                            self.real.execute("UPDATE event_work SET event_json=? WHERE log_id=?",
+                                              (json.dumps(event, ensure_ascii=False), row["log_id"]))
+                            completed_value = 2
+                            self.correlation_next = 0
                 elif stage == "ioc":
                     self.ioc.process(row["log_id"], event, fields)
+                elif stage == "correlation":
+                    from detection_correlation import consume
+                    consume(self.real, event["_managed_correlation"])
                 else:
+                    event.pop("_managed_correlation", None)
                     self.forwarders.forward(event, require_success=True)
                 if conn.failed:
                     raise RuntimeError("Event processing rolled back")
-                self.real.execute(f"UPDATE event_work SET {stage}_done=1,{stage}_error='' WHERE log_id=?", (row["log_id"],))
+                self.real.execute(f"UPDATE event_work SET {column}_done=?,{column}_error='',"
+                                  f"{column}_attempts=0,{column}_retry=0 WHERE log_id=?",
+                                  (completed_value, row["log_id"]))
                 self.real.execute("DELETE FROM event_work WHERE log_id=? AND rules_done=1 AND ioc_done=1 AND forward_done=1",
                                   (row["log_id"],))
                 self.real.commit()
@@ -224,10 +263,10 @@ class EventWorker:
                     # A driver can report a lost response after COMMIT. Read
                     # the durable stage marker before restoring live counters
                     # or scheduling another execution of its side effects.
-                    completed = self.real.execute(f"SELECT {stage}_done AS done FROM event_work WHERE log_id=?",
+                    completed = self.real.execute(f"SELECT {column}_done AS done FROM event_work WHERE log_id=?",
                                                   (row["log_id"],)).fetchone()
                     self.real.rollback()
-                    if completed is None or completed["done"]:
+                    if completed is None or completed["done"] != pending:
                         self._completed(stage, row)
                         return True
                 if hits is not None:
@@ -235,9 +274,11 @@ class EventWorker:
                         if previous is not None:
                             rule._hits = previous
                 if row is not None:
-                    attempt = int(row[f"{stage}_attempts"]) + 1
-                    self.real.execute(f"UPDATE event_work SET {stage}_attempts=?,{stage}_retry=?,{stage}_error=? WHERE log_id=?",
-                                      (attempt, time.time() + min(60, 2 ** min(attempt, 6)), type(exc).__name__, row["log_id"]))
+                    attempt = int(row[f"{column}_attempts"]) + 1
+                    self.real.execute(f"UPDATE event_work SET {column}_attempts=?,{column}_retry=?,{column}_error=? "
+                                      f"WHERE log_id=? AND {column}_done=?",
+                                      (attempt, time.time() + min(60, 2 ** min(attempt, 6)), type(exc).__name__,
+                                       row["log_id"], pending))
                     self.real.commit()
                 raise
             finally:
@@ -257,9 +298,12 @@ class EventWorker:
 
 def status(conn):
     row = conn.execute("""SELECT COUNT(*) AS pending,MIN(created_at) AS oldest,
-        COALESCE(SUM(CASE WHEN rules_error<>'' OR ioc_error<>'' OR forward_error<>'' THEN 1 ELSE 0 END),0) AS retrying
+        COALESCE(SUM(CASE WHEN rules_error<>'' OR ioc_error<>'' OR forward_error<>'' THEN 1 ELSE 0 END),0) AS retrying,
+        COALESCE(SUM(CASE WHEN rules_done=2 THEN 1 ELSE 0 END),0) AS correlation_pending,
+        COALESCE(SUM(CASE WHEN rules_done=2 AND rules_error<>'' THEN 1 ELSE 0 END),0) AS correlation_retrying
         FROM event_work""").fetchone()
     return {"pending": row["pending"], "retrying": row["retrying"],
+            "correlation_pending": row["correlation_pending"], "correlation_retrying": row["correlation_retrying"],
             "oldest_seconds": max(0, time.time() - row["oldest"]) if row["oldest"] else 0}
 
 

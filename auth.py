@@ -328,7 +328,10 @@ def make_guard(app):
             self_service = {"do_change_password", "users_api.api_users_password", "workflow.change_view"}
             soc = {"api_alert_workflow_update", "api_alert_workflow_bulk", "ai_api.api_ai_triage", "ai_api.api_ai_chat",
                    "reports_api.run", "api_iocs_create", "api_iocs_import", "api_iocs_update",
-                   "api_norm_columns_set", "ioc_feeds_api.fetch_feed"}
+                   "api_norm_columns_set", "ioc_feeds_api.fetch_feed",
+                   # Persisted telemetry scans need analyst RBAC and the normal
+                   # dashboard CSRF check, like other SOC write operations.
+                   "detection_api.coverage_analysis"}
             if endpoint not in read_only | self_service:
                 allowed = ("admin", "analyst") if endpoint in soc else ("admin",)
                 if g.auth_role not in allowed:

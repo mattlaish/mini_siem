@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block page_title %}Detection Correlation{% endblock %}
+{% block content %}
+<div class="wrap">
+  <section class="panel">
+    <h2>Correlation policies</h2>
+    <p>Use existing managed rule matches to group related evidence into incidents. First-layer alerts remain in the alert queue.</p>
+    {% if can_edit %}
+    <form id="corrPolicyForm" method="post">
+      <p><label>Policy name <input name="name" required maxlength="120"></label></p>
+      <p><label>Mode <select name="mode"><option value="distinct">Distinct behaviors</option><option value="combination">All selected behaviors</option><option value="mixed">Match plus rule exclusion</option></select></label>
+      <label>Group by <select name="scope">{% for scope in scopes %}<option>{{ scope }}</option>{% endfor %}</select></label>
+      <label>Severity <select name="severity">{% for severity in severities %}<option>{{ severity }}</option>{% endfor %}</select></label></p>
+      <p><label>Window (minutes) <input type="number" name="window_minutes" value="10" min="1" max="60" required></label>
+      <label>Distinct behaviors required <input type="number" name="threshold" value="2" min="2" max="32" required></label>
+      <label>Cooldown (minutes) <input type="number" name="cooldown_minutes" value="10" min="1" max="1440" required></label></p>
+      <p><label>Rule IDs and behavior labels (JSON) <textarea name="members" rows="4" maxlength="4096" required placeholder='{"rule_one":"behavior-one","rule_two":"behavior-two"}'></textarea></label></p>
+      <details><summary>Available managed rules</summary><ul>{% for rule in rules %}<li>{{ rule.name }} · <code>{{ rule.id }}</code></li>{% endfor %}</ul></details>
+      <button type="submit">Save disabled policy</button>
+    </form>
+    {% endif %}
+    <p id="corrPolicyStatus" role="status"></p>
+    <table><thead><tr><th>Policy</th><th>Mode</th><th>Scope</th><th>Window</th><th>Status</th></tr></thead>
+    <tbody>{% for policy in policies %}<tr>
+      <td>{{ policy.name }}</td><td>{{ policy.mode }}</td><td>{{ policy.scope }}</td><td>{{ policy.window_minutes }} min</td>
+      <td>{{ 'Active' if policy.enabled else 'Retired' if policy.retired_at else 'Disabled' }}
+        {% if can_edit and not policy.retired_at %}<button type="button" data-policy="{{ policy.id }}" data-enable="{{ 'no' if policy.enabled else 'yes' }}">{{ 'Retire' if policy.enabled else 'Activate' }}</button>{% endif %}
+      </td>
+    </tr>{% endfor %}</tbody></table>
+  </section>
+  <section class="panel"><h2>Recent incidents</h2>
+    {% for incident in incidents %}
+    <details><summary>{{ incident.name }} · {{ incident.severity }} · {{ incident.created_at }}</summary>
+      <p>{{ incident.detail.mode }} · {{ incident.detail.scope }} · {{ incident.log_ids }}</p>
+      {% if incident.detail.historical_review %}<p>Historical evidence requires review.</p>{% endif %}
+      <p>{% for event in incident.detail.evidence %}<a href="/?ids={{ event.log_id }}">Event {{ event.log_id }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    </details>
+    {% else %}<p>No managed correlation incidents.</p>{% endfor %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const policyForm = document.getElementById('corrPolicyForm');
+if (policyForm) {
+  const status = document.getElementById('corrPolicyStatus');
+  async function savePolicy(button, path, method, body) {
+    button.disabled = true;
+    try {
+      await MS.getJSON(path, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      location.reload();
+    } catch (error) {
+      status.textContent = error.message;
+      button.disabled = false;
+    }
+  }
+  policyForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(policyForm));
+    try { body.members = JSON.parse(body.members); }
+    catch { status.textContent = 'Enter a JSON object with rule IDs and behavior labels.'; return; }
+    for (const key of ['window_minutes', 'cooldown_minutes', 'threshold']) body[key] = Number(body[key]);
+    savePolicy(policyForm.querySelector('button'), '/api/detection/correlation-policies', 'POST', body);
+  });
+  document.querySelectorAll('[data-policy]').forEach(button => button.addEventListener('click', () => {
+    const enabled = button.dataset.enable === 'yes';
+    if (!enabled && !confirm('Retire this policy? Create a new policy to enable it again.')) return;
+    savePolicy(button, '/api/detection/correlation-policies/' + button.dataset.policy, 'PUT', {enabled});
+  }));
+}
+</script>
+{% endblock %}

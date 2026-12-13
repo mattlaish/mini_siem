@@ -266,6 +266,7 @@ sudo systemctl restart auditd</pre>
         <select id="pPreset">
           <option value="">Choose your provider…</option>
           <option value="sophos">Sophos Central</option>
+          <option value="cloudflare">Cloudflare WAF</option>
           <option value="oauth2">Another service — OAuth2 client ID and secret</option>
           <option value="apikey">Another service — API key</option>
         </select>
@@ -276,6 +277,7 @@ sudo systemctl restart auditd</pre>
         <select id="pScheme">
           <option value="oauth2_client_credentials">OAuth2 — client ID and secret</option>
           <option value="oauth2_sophos">Sophos Central — automatic account discovery</option>
+          <option value="cloudflare_graphql">Cloudflare WAF — Analytics Read token</option>
           <option value="api_key">API key — provider-specified header</option>
         </select>
       </div>
@@ -293,6 +295,8 @@ sudo systemctl restart auditd</pre>
       <!-- API-key fields -->
       <div class="fld sch-apikey"><label>API key</label><input type="password" id="pApiKey" class="mono" placeholder="stored encrypted"></div>
       <div class="fld sch-apikey"><label>Key header name <span class="hint">(default X-API-Key)</span></label><input type="text" id="pApiKeyHeader" class="mono" placeholder="X-API-Key"></div>
+      <div class="fld sch-cloudflare"><label for="pCloudflareZone">Cloudflare zone ID</label><input type="text" id="pCloudflareZone" maxlength="32"></div>
+      <div class="fld sch-cloudflare"><label for="pCloudflareToken">Analytics Read API token</label><input type="password" id="pCloudflareToken" maxlength="512" autocomplete="off"></div>
 
       <!-- common -->
       <div class="fld full"><label>Events URL <span class="hint">(with the Sophos scheme a path like /siem/v1/events works)</span></label><input type="text" id="pEventsUrl" class="mono" placeholder="https://api-us.central.sophos.com/siem/v1/events"></div>
@@ -310,6 +314,41 @@ sudo systemctl restart auditd</pre>
       <div class="fld full"><button type="button" id="testPollerDraft">Test draft without saving</button> <button id="addPollerBtn">Save and test connection</button><span class="status-line" id="pollerStatus"></span></div>
     </div>
     <div class="conn-test" id="pTestResult" hidden aria-live="polite"></div>
+    <details>
+      <summary>Test a Cloudflare WAF connection</summary>
+      <p>Read a five-minute sample. The token and events are discarded after the check.</p>
+      <form id="cloudflarePreview" method="post" action="/api/pollers/test">
+        <label>Zone ID <input name="zone_id" required maxlength="32" pattern="[a-fA-F0-9]{32}"></label>
+        <label>Analytics Read API token <input name="client_secret" type="password" required maxlength="512" autocomplete="off"></label>
+        <button type="submit">Test connection</button>
+        <span role="status" id="cloudflarePreviewStatus"></span>
+      </form>
+    </details>
+    <script>
+    document.getElementById('cloudflarePreview').addEventListener('submit', async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const status = document.getElementById('cloudflarePreviewStatus');
+      const button = form.querySelector('button');
+      const token = form.elements.namedItem('client_secret');
+      const body = Object.fromEntries(new FormData(form));
+      token.value = '';
+      button.disabled = true;
+      status.textContent = 'Checking Cloudflare…';
+      try {
+        const result = await MS.getJSON('/api/pollers/test', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({...body, auth_scheme: 'cloudflare_graphql'})
+        });
+        status.textContent = `${result.events} sample events · ${result.valid_client_ips} valid client IPs` +
+          (result.sample_limit_reached ? ' · sample limit reached' : '');
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    </script>
 
     <div style="margin-top:6px;font-size:12px;color:var(--ink-soft);" id="pSecretModeNote"></div>
 
@@ -1117,6 +1156,8 @@ const POLLER_PRESETS = {
            help: 'In Sophos Central open Global Settings → API Credentials Management and add a credential with the Service Principal Read-Only role. Paste its client ID and client secret below. The account and data region are discovered automatically.'},
   oauth2: {scheme: 'oauth2_client_credentials',
            help: 'Enter the token URL, client ID, client secret and events URL from your provider\'s API documentation.'},
+  cloudflare: {scheme: 'cloudflare_graphql', name: 'cloudflare-waf',
+               help: 'Enter the zone ID and an Analytics Read API token. Save the connection, test it, then turn on collection.'},
   apikey: {scheme: 'api_key',
            help: 'Enter the API key, the header your provider expects it in, and the events URL from your provider\'s API documentation.'}
 };
@@ -1128,6 +1169,7 @@ const TEST_STEPS = {
 // Plain-language collection state; never call an unchecked connection "collecting".
 function pollerState(p){
   if (!p.enabled) return ['muted', 'Off — not collecting'];
+  if (p.checkpoint && p.last_error && /^(Partial window|Saturated seconds)/.test(p.last_error)) return ['err', 'Receiving with gaps possible'];
   if (p.last_error) return ['err', 'Not receiving'];
   if (!p.last_poll_at) return ['muted', 'Waiting for the first check'];
   const age=(Date.now()-Date.parse(p.last_poll_at))/1000;
@@ -1168,7 +1210,7 @@ function renderTest(box, p, d){
 async function testPoller(p, btn){
   const box = $('pTestResult');
   box.hidden = false; box.className = 'conn-test';
-  box.innerHTML = `<h3>Testing ${esc(p.name)}…</h3><p class="why">Signing in and reading the last hour once. This can take up to a minute.</p>`;
+  box.innerHTML = `<h3>Testing ${esc(p.name)}…</h3><p class="why">Reading a small sample from the provider.</p>`;
   if (btn) btn.disabled = true;
   try { renderTest(box, p, await MS.getJSON('/api/pollers/' + p.id + '/test', {method: 'POST'})); }
   catch (e) { MS.failed(box, e, () => testPoller(p), 'the connection test'); }
@@ -1188,14 +1230,14 @@ async function loadPollers(){
   rows.forEach(p=>{
     const [tone, state] = pollerState(p);
     const color = tone === 'err' ? 'var(--warn)' : tone === 'ok' ? 'var(--ok)' : 'var(--ink-soft)';
-    const schemeLabel = {oauth2_client_credentials:'OAuth2', oauth2_sophos:'Sophos', api_key:'API key'}[p.auth_scheme] || p.auth_scheme;
+    const schemeLabel = {oauth2_client_credentials:'OAuth2', oauth2_sophos:'Sophos', api_key:'API key', cloudflare_graphql:'Cloudflare WAF'}[p.auth_scheme] || p.auth_scheme;
     const tr=document.createElement('tr');
     tr.innerHTML=`<td class="mono-cell">${esc(p.name)}</td>`+
       `<td>${schemeLabel}</td>`+
       `<td class="mono-cell" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(p.events_url)}">${esc(p.events_url)}</td>`+
       `<td>${p.interval_seconds}s</td>`+
       `<td><span style="color:${color};">${state}</span>${p.last_error?`<br><span style="font-size:11px;color:var(--warn);word-break:break-word;white-space:normal;">${esc(p.last_error)}</span>`:''}</td>`+
-      `<td style="font-size:12px;">${pFmtTime(p.last_poll_at)}${p.pulled_count?`<br><span class="muted">${p.pulled_count} events collected</span>`:''}</td>`+
+      `<td style="font-size:12px;">${pFmtTime(p.last_poll_at)}${p.pulled_count?`<br><span class="muted">${p.pulled_count} events collected</span>`:''}${p.checkpoint?`<br><span class="muted">Checkpoint ${esc(new Date(p.checkpoint.frontier*1000).toISOString())} · ${p.checkpoint.saturated} full seconds</span>`:''}</td>`+
       `<td><div class="row-actions"><button data-id="${p.id}" class="pTest secondary small">Test</button> <button data-id="${p.id}" data-en="${p.enabled}" class="pTgl secondary small">${p.enabled?'Turn off':'Turn on'}</button> <button data-id="${p.id}" class="pDel danger small">Delete</button> <a href="/sources">View evidence progress</a></div></td>`;
     tb.appendChild(tr);
   });
@@ -1221,6 +1263,12 @@ async function loadPollers(){
     show('sch-oauth', s==='oauth2_client_credentials'||s==='oauth2_sophos');
     show('sch-sophos', s==='oauth2_sophos');
     show('sch-apikey', s==='api_key');
+    show('sch-cloudflare', s==='cloudflare_graphql');
+    $('pEventsUrl').readOnly=s==='cloudflare_graphql';
+    if(s==='cloudflare_graphql'){
+      $('pEventsUrl').value='https://api.cloudflare.com/client/v4/graphql';
+      $('pEnabled').value='0';
+    }else if($('pEventsUrl').value==='https://api.cloudflare.com/client/v4/graphql') $('pEventsUrl').value='';
   }
   function updNote(){
     if(!note) return;
@@ -1239,7 +1287,7 @@ async function loadPollers(){
     // Fill only blank fields so a preset never overwrites what was typed.
     [['pName', pr.name], ['pTokenUrl', pr.token], ['pWhoamiUrl', pr.whoami], ['pEventsUrl', pr.events], ['pScope', pr.scope]]
       .forEach(([id, v]) => { if (v && !$(id).value.trim()) $(id).value = v; });
-    $(pr.scheme === 'api_key' ? 'pApiKey' : 'pClientId').focus();
+    $(pr.scheme === 'cloudflare_graphql' ? 'pCloudflareZone' : pr.scheme === 'api_key' ? 'pApiKey' : 'pClientId').focus();
   });
   if(schemeSel){ schemeSel.addEventListener('change',updScheme); updScheme(); }
   if(modeSel){ modeSel.addEventListener('change',updNote); updNote(); }
@@ -1251,7 +1299,8 @@ async function loadPollers(){
     const scheme=$('pScheme').value;
     const body={name:$('pName').value,auth_scheme:scheme,token_url:$('pTokenUrl').value,whoami_url:$('pWhoamiUrl').value,
       events_url:$('pEventsUrl').value,tenant_header:$('pTenantHeader').value,api_key_header:$('pApiKeyHeader').value,
-      client_id:$('pClientId').value,client_secret:scheme==='api_key'?$('pApiKey').value:$('pClientSecret').value,
+      client_id:scheme==='cloudflare_graphql'?$('pCloudflareZone').value:$('pClientId').value,
+      client_secret:scheme==='cloudflare_graphql'?$('pCloudflareToken').value:scheme==='api_key'?$('pApiKey').value:$('pClientSecret').value,
       scope:$('pScope').value,secret_mode:$('pSecretMode').value,interval_seconds:Number($('pInterval').value||60),
       initial_lookback_seconds:Number($('pLookback').value||86400),enabled:false};
     const box=$('pTestResult');box.hidden=false;box.textContent='Testing draft without saving…';
@@ -1266,22 +1315,22 @@ async function loadPollers(){
     const out=document.getElementById('pollerStatus'); out.textContent=''; out.className='status-line'; btn.disabled=true;
     const scheme=$('pScheme').value;
     // the secret field depends on scheme: OAuth uses client secret, api_key uses the key
-    const secret = scheme==='api_key' ? $('pApiKey').value : $('pClientSecret').value;
+    const secret = scheme==='cloudflare_graphql'?$('pCloudflareToken').value:scheme==='api_key'?$('pApiKey').value:$('pClientSecret').value;
     const body = {
         name:$('pName').value, auth_scheme:scheme,
         token_url:$('pTokenUrl').value, events_url:$('pEventsUrl').value,
         whoami_url:$('pWhoamiUrl').value, tenant_header:$('pTenantHeader').value,
         api_key_header:$('pApiKeyHeader').value,
-        client_id:$('pClientId').value, client_secret:secret,
+        client_id:scheme==='cloudflare_graphql'?$('pCloudflareZone').value:$('pClientId').value, client_secret:secret,
         scope:$('pScope').value, secret_mode:$('pSecretMode').value,
         interval_seconds:Number($('pInterval').value||60),
         initial_lookback_seconds:Number($('pLookback').value||86400),
-        enabled: $('pEnabled').value==='1'
+        enabled: scheme!=='cloudflare_graphql' && $('pEnabled').value==='1'
     };
     try{
       const d = await MS.getJSON('/api/pollers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       out.textContent='Saved.'; out.className='status-line ok';
-      ['pName','pTokenUrl','pEventsUrl','pWhoamiUrl','pTenantHeader','pApiKey','pApiKeyHeader','pClientId','pClientSecret','pScope'].forEach(id=>$(id).value='');
+      ['pName','pTokenUrl','pEventsUrl','pWhoamiUrl','pTenantHeader','pApiKey','pApiKeyHeader','pClientId','pClientSecret','pCloudflareZone','pCloudflareToken','pScope'].forEach(id=>$(id).value='');
       $('pPreset').value=''; $('pPresetHelp').hidden=true;
       await loadPollers();
       if (d.id) await testPoller({id: d.id, name: body.name.trim(), enabled: body.enabled});

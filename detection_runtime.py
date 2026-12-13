@@ -102,6 +102,8 @@ class TelemetryMonitor:
                         entry.update(status=status, silence_seconds=round(silent), checked_at=now.isoformat())
                 state = {k: v for k, v in state.items() if k in active_keys}
                 conn.execute("UPDATE app_config SET value=? WHERE key=?", (json.dumps(state), TELEMETRY_KEY))
+                from detection_windows import tick_absence
+                tick_absence(conn, config, now)
                 conn.commit()
             except Exception:
                 conn.rollback()

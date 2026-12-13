@@ -250,7 +250,7 @@ class RuleEngine:
         try:
             with self._lock:
                 self._reload_config()
-                self._process(log_id, event, fields)
+                return self._process(log_id, event, fields)
         except Exception as exc:  # noqa: BLE001 - isolation boundary
             self._report("process", exc)
             self._rollback()
@@ -344,10 +344,25 @@ class RuleEngine:
         # Windows canonical fields win over the generic/extracted view.
         candidate = {**detection.generic_fields(event, fields), **(normalized or {})}
         result = detection.evaluate(self.config, candidate)
+        mode_rules = {rule["id"]: rule for rule in self.config["rules"] if rule.get("execution")}
+        completed = []
+        changed_window = False
         for finding in result["findings"]:
             with self.storage.lock:
                 try:
+                    if finding.get("execution_mode"):
+                        from detection_windows import observe
+                        changed_window = True
+                        finding = observe(self.storage.conn, self.config, mode_rules[finding["rule_id"]],
+                                          finding, log_id, event)
+                        if finding is None:
+                            continue
                     detection.emit(self.storage.conn, finding, log_id, event.get("source_ip", "unknown"))
+                    completed.append(finding)
                 except Exception as exc:  # noqa: BLE001 - keep emitting the other findings
                     self.storage.conn.rollback()
                     self._report(f"alert write for {finding['rule_id']}", exc)
+        if changed_window:
+            self.storage.conn.commit()
+        result["findings"] = completed
+        return result, candidate

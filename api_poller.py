@@ -208,6 +208,17 @@ class _PollerThread:
         database each cycle, so a takeover continues where the holder stopped."""
         if not self.mgr.hold_lease(self.row_id, interval):
             return False
+        if self._scheme(row) == "cloudflare_graphql":
+            import cloudflare_poller as cloudflare
+            try:
+                batch = cloudflare.plan(row, self.mgr.resolve_secret(row))
+                if batch is not None:
+                    self.mgr.queue_cloudflare(row, batch)
+            except cloudflare.PreviewError as exc:
+                self.mgr.record_cloudflare_error(row, str(exc))
+            except Exception:
+                self.mgr.record_cloudflare_error(row, "Cloudflare collection failed before commit")
+            return True
         try:
             items, next_cursor = self._poll_once(row)
             if items:
@@ -222,10 +233,11 @@ class _PollerThread:
 class PollerManager:
     """Owns the poller threads; reconciles them with the api_pollers table."""
 
-    def __init__(self, conn_factory, ingest_fn, resolve_secret_fn, lease_keeper=None):
+    def __init__(self, conn_factory, ingest_fn, resolve_secret_fn, lease_keeper=None, *, publish_cloudflare=None):
         self._conn_factory = conn_factory
         self._ingest_fn = ingest_fn                # (event_dict) -> None
         self._resolve_secret = resolve_secret_fn   # (row) -> plaintext secret
+        self._publish_cloudflare = publish_cloudflare
         # One lease per connection: with several dashboard processes each
         # connection is polled by exactly one of them, and they share the set.
         self._leases = lease_keeper
@@ -286,6 +298,22 @@ class PollerManager:
 
     def resolve_secret(self, row):
         return self._resolve_secret(row)
+
+    def queue_cloudflare(self, row, batch):
+        if self._publish_cloudflare is None:
+            raise RuntimeError("Cloudflare receive journal is unavailable")
+        self._publish_cloudflare(row, batch)
+
+    def record_cloudflare_error(self, row, message):
+        conn = self._conn_factory()
+        try:
+            conn.execute("UPDATE api_pollers SET last_poll_at=?,last_error=? "
+                         "WHERE id=? AND auth_scheme='cloudflare_graphql' AND enabled=1 AND cursor=? AND client_secret=?",
+                         (datetime.now(timezone.utc).isoformat(), message[:160], row["id"],
+                          row["cursor"], row["client_secret"]))
+            conn.commit()
+        finally:
+            conn.close()
 
     def ingest_batch(self, row, items):
         for item in items:
@@ -356,6 +384,17 @@ def test_connection(row, resolve_secret_fn, lookback_seconds=3600):
     manager.get_row = lambda row_id: row
     probe = _PollerThread(row.get("id"), manager)
     scheme = probe._scheme(row)
+    if scheme == "cloudflare_graphql":
+        from cloudflare_poller import PreviewError, preview
+        try:
+            sample = preview(row["client_id"], resolve_secret_fn(row))
+        except PreviewError as exc:
+            return {"ok": False, "steps": [{"step": "events", "ok": False, "detail": str(exc)}], "events": 0}
+        except Exception:
+            return {"ok": False, "steps": [{"step": "sign_in", "ok": False, "detail": "Cloudflare credential unavailable"}],
+                    "events": 0}
+        return {"ok": True, **sample, "lookback_seconds": 300, "sample": None,
+                "steps": [{"step": "events", "ok": True, "detail": f"{sample['events']} events in a five-minute sample"}]}
     steps = []
 
     def step(name, fn):

@@ -7,6 +7,7 @@ import copy
 import fnmatch
 import hashlib
 import json
+import logging
 import ntpath
 import re
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,8 @@ from windows_events import basename, find_host_profile, host_matches, timestamp
 CONFIG_KEY = "detection_config_v1"
 STATE_KEY = "detection_replay_v1"
 import saac
+import detection_predicate
+import detection_windows
 
 EVIDENCE_MARKER = saac.MARKER
 SHELLS = ["cmd.exe", "powershell.exe", "pwsh.exe"]
@@ -152,6 +155,17 @@ def validate_config(config, strict=False):
         raise ValueError("Keep built-in rule entries; disable instead of deleting them")
     for rule in config["rules"]:
         kind = rule.get("kind")
+        detection_windows.validate(
+            rule, lambda key: key in CONDITION_FIELDS or key in GENERIC_FIELDS or EXTRACTED_FIELD.fullmatch(key),
+            detection_predicate.validate,
+        )
+        if strict and "rule_exclusions" in rule:
+            if kind != "match":
+                raise ValueError("Rule exclusions require a managed custom rule")
+            exclusions = _list(rule["rule_exclusions"], "rule exclusions", 10)
+            identifiers = [_validate_rule_exclusion(item) for item in exclusions]
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError("Rule exclusion IDs must be unique within a rule")
         saac.validate_policy(rule.get("correlation"))
         if type(rule.get("enabled")) is not bool or rule.get("severity") not in SEVERITIES:
             raise ValueError("Rule enabled must be boolean and severity must be supported")
@@ -186,6 +200,16 @@ def validate_config(config, strict=False):
         elif kind == "match":
             if rule.get("scope", "windows") not in MATCH_SCOPES:
                 raise ValueError("Custom rule scope must be 'windows' or 'all'")
+            if "predicate" in rule:
+                if "conditions" in rule:
+                    raise ValueError("Use either the basic conditions or the advanced condition tree")
+                if len(json.dumps(rule["predicate"])) > 32768:
+                    raise ValueError("Rule condition tree exceeds 32 KB")
+                detection_predicate.validate(
+                    rule["predicate"],
+                    lambda key: key in CONDITION_FIELDS or key in GENERIC_FIELDS or EXTRACTED_FIELD.fullmatch(key),
+                )
+                continue
             conditions = _list(rule.get("conditions"), "conditions", 12)
             if not conditions:
                 raise ValueError("Custom rules need at least one condition")
@@ -344,6 +368,21 @@ def save_config(conn, incoming, actor, source_ip=""):
         clean["revision"] += 1
         clean["updated_at"] = datetime.now(timezone.utc).isoformat()
         clean["updated_by"] = actor
+        old_rules = {rule["id"]: rule for rule in previous.get("rules", [])}
+        for rule in clean["rules"]:
+            old_items = {item["id"]: item for item in old_rules.get(rule["id"], {}).get("rule_exclusions", [])}
+            items = {item["id"]: item for item in rule.get("rule_exclusions", [])}
+            if not old_items.keys() <= items.keys():
+                raise ValueError("Disable existing rule exclusions rather than removing them")
+            for key, item in items.items():
+                old_item = old_items.get(key)
+                if old_item is not None:
+                    content = {k: v for k, v in item.items() if k not in {"enabled", "approved_by"}}
+                    if content != {k: v for k, v in old_item.items() if k not in {"enabled", "approved_by"}}:
+                        raise ValueError("Create a new rule exclusion to change its approval or predicate")
+                    item["approved_by"] = old_item.get("approved_by")
+                else:
+                    item["approved_by"] = actor
         old_exceptions = {e.get("id"): e for e in previous.get("exceptions") or [] if isinstance(e, dict)}
         for exc in clean["exceptions"]:
             if exc != old_exceptions.get(exc["id"]):
@@ -415,6 +454,34 @@ def _matches(condition, fields):
             "glob": lambda: fnmatch.fnmatchcase(actual[:65536], wanted)}[condition["op"]]()
 
 
+def _validate_rule_exclusion(item):
+    if (not isinstance(item, dict)
+            or set(item) - {"id", "enabled", "reason", "ticket", "expires_at", "predicate", "approved_by"}
+            or not {"id", "enabled", "reason", "expires_at", "predicate"} <= item.keys()):
+        raise ValueError("Invalid rule exclusion")
+    _id(item["id"])
+    _strings([item["reason"]], "rule exclusion reason", 1)
+    if not item["reason"].strip() or type(item["enabled"]) is not bool or timestamp(item["expires_at"]) is None:
+        raise ValueError("Rule exclusion needs a reason, enabled state and expiry")
+    if "ticket" in item and (not isinstance(item["ticket"], str) or len(item["ticket"]) > 120):
+        raise ValueError("Rule exclusion ticket exceeds 120 characters")
+    detection_predicate.validate(item["predicate"], lambda name: name in CONDITION_FIELDS or name in GENERIC_FIELDS
+                                 or EXTRACTED_FIELD.fullmatch(name))
+    return item["id"]
+
+
+def _rule_exclusion(rule, fields, now):
+    items = rule.get("rule_exclusions", [])
+    for item in items[:10] if isinstance(items, list) else []:
+        try:
+            _validate_rule_exclusion(item)
+            if item["enabled"] and now < timestamp(item["expires_at"]) and detection_predicate.evaluate(item["predicate"], fields) is True:
+                return item
+        except (TypeError, ValueError, KeyError, OverflowError):
+            logging.getLogger(__name__).warning("Ignoring invalid managed rule exclusion for %s", rule["id"])
+    return None
+
+
 def exception_for(config, rule_id, fields, host, dt, now):
     for exc in config["exceptions"]:
         expiry = timestamp(exc["expires_at"])
@@ -443,6 +510,7 @@ def evaluate(config, fields, now=None):
         name, parent = fields.get("process.name"), fields.get("process.parent.name")
         process = fields.get("event.kind") == "process_creation"
         match, reason = False, ""
+        steps = []
         if rule["kind"] == "web_shell":
             parents = {basename(v) for v in rule["parents"]}
             scoped = {basename(v) for v in rule["scoped_parents"]}
@@ -465,18 +533,34 @@ def evaluate(config, fields, now=None):
         elif rule["kind"] == "match":
             if rule.get("scope", "windows") == "windows" and not windows:
                 continue
-            match = bool(fields) and all(_matches(c, fields) for c in rule["conditions"])
-            reason = "All configured normalized-field conditions matched"
+            if "predicate" in rule:
+                match = bool(fields) and detection_predicate.evaluate(rule["predicate"], fields) is True
+                reason = "Configured normalized-field condition tree matched"
+            else:
+                match = bool(fields) and all(_matches(c, fields) for c in rule["conditions"])
+                reason = "All configured normalized-field conditions matched"
+            execution = rule.get("execution") or {}
+            if execution.get("mode") == "sequence":
+                steps = ([1] if match else []) + ([2] if detection_predicate.evaluate(execution["then"], fields) is True else [])
+                match = bool(steps)
         if not match:
             continue
         exc = exception_for(config, rule["id"], fields, host, dt, now)
         if exc:
             suppressed.append({"rule_id": rule["id"], "exception_id": exc})
             continue
+        exclusion = _rule_exclusion(rule, fields, now) if rule["kind"] == "match" else None
+        if exclusion:
+            canonical = json.dumps(exclusion, sort_keys=True, separators=(",", ":")).encode()
+            suppressed.append({"rule_id": rule["id"], "exclusion_id": exclusion["id"],
+                               "exclusion_sha256": hashlib.sha256(canonical).hexdigest()})
+            continue
         findings.append({"rule_id": rule["id"], "severity": rule["severity"], "reason": reason,
                          "config_revision": config["revision"], "fields": dict(fields),
                          "correlation": rule.get("correlation"),
                          "event_time_utc": dt.isoformat() if dt else None})
+        if rule.get("execution"):
+            findings[-1].update(execution_mode=rule["execution"]["mode"], matched_steps=steps)
     return {"findings": findings, "suppressed": suppressed,
             "time_status": "valid" if dt else "unknown: supply an offset or host timezone",
             "schedule_status": "configured" if schedules else "unconfigured: out-of-hours evaluation skipped",
@@ -487,7 +571,7 @@ def _fingerprint(finding):
     return saac.fingerprint(finding)
 
 
-def emit(conn, finding, log_id, source_ip):
+def emit(conn, finding, log_id, source_ip, *, commit=True):
     """Serialize duplicate suppression and evidence linking in one transaction.
 
     Caller owns the Storage lock. Bound references to 500 per alert and 512
@@ -511,17 +595,21 @@ def emit(conn, finding, log_id, source_ip):
             if candidate and candidate["workflow_status"] not in {"resolved", "closed"}:
                 _, prior = saac.evidence(candidate["description"])
                 prior_ids = (candidate["log_ids"] or "").split(",")
-                if prior and mode == "identity" and prior.get("evidence_revision") and len(prior_ids) < 500:
+                new_only = finding["correlation"].get("new_only", False)
+                can_merge = not new_only or (candidate["workflow_status"] == "new"
+                                              and prior and not prior.get("reviewed_revision"))
+                if prior and can_merge and mode == "identity" and prior.get("evidence_revision") and len(prior_ids) < 500:
                     old = candidate
     evidence = {**finding, "fields": {k: str(v)[:16384] for k, v in finding["fields"].items()},
                 "field_preview_limit": 16384, "occurrences": 1, "first_seen": now.isoformat(),
                 "last_seen": now.isoformat(), "evidence_revision": 1, "reviewed_revision": 0,
                 "correlation_decision": "new_" + (mode if key is None else "bounded_group")}
-    ids = [log_id]
+    ids = finding.get("window_evidence_ids", [log_id] if log_id is not None else [])
     if old:
         _, evidence = saac.evidence(old["description"])
         if str(log_id) in (old["log_ids"] or "").split(","):
-            conn.commit()
+            if commit:
+                conn.commit()
             return old["id"]
         evidence["occurrences"] += 1
         evidence["evidence_revision"] += 1
@@ -543,8 +631,14 @@ def emit(conn, finding, log_id, source_ip):
         alert_id = old["id"]
     else:
         evidence["sources"] = [finding["fields"].get("event.provider", "")]
-        alert_id = conn.insert_returning_id("INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids) VALUES(?,?,?,?,?,?)",
-                                           (now.isoformat(), finding["rule_id"], finding["severity"], source_ip, "", str(log_id)))
+        delivery = ""
+        if finding.get("execution_mode") or (finding.get("correlation") or {}).get("new_only"):
+            setting = conn.execute("SELECT value FROM app_config WHERE key='ticket_enabled'").fetchone()
+            if setting and setting["value"] == "false":
+                delivery = "disabled"
+        alert_id = conn.insert_returning_id(
+            "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids,ticket_status) VALUES(?,?,?,?,?,?,?)",
+            (now.isoformat(), finding["rule_id"], finding["severity"], source_ip, "", ",".join(map(str, ids)), delivery))
     f = finding["fields"]
     if f.get("process.name") or f.get("process.parent.name"):
         summary = f"{finding['reason']}: {f.get('host.name', 'unknown')} | {f.get('process.parent.name', '')} -> {f.get('process.name', '')}"
@@ -564,7 +658,8 @@ def emit(conn, finding, log_id, source_ip):
                       "opened_at": previous["opened_at"] if old else now.isoformat(), "seen_at": now.isoformat()}
     state = dict(sorted(state.items(), key=lambda kv: kv[1]["seen_at"])[-512:])
     conn.execute("UPDATE app_config SET value=? WHERE key=?", (json.dumps(state), STATE_KEY))
-    conn.commit()
+    if commit:
+        conn.commit()
     return alert_id
 
 

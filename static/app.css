@@ -116,6 +116,7 @@ a:hover { color: var(--accent-dark); }
 .theme-btn:hover { color: var(--ink); }
 
 .wrap { width: 100%; max-width: 1240px; margin: 0 auto; padding: 24px; }
+.live-overview { max-width: none; }
 
 /* ---------------------------------------------------------------- components */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
