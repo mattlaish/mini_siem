@@ -72,11 +72,11 @@ def test_fresh_sqlite_uses_incremental_auto_vacuum_without_full_vacuum():
             assert int(row[0]) == 2
         finally:
             conn.close()
-    shell = (ROOT / "db-maintenance.sh").read_text(encoding="utf-8")
-    assert "wal_checkpoint(PASSIVE)" in shell
-    assert "incremental_vacuum" in shell
-    assert "PRAGMA optimize" in shell
-    assert "VACUUM;" not in shell
+    maintenance = (ROOT / "maintenance.py").read_text(encoding="utf-8")
+    assert "wal_checkpoint(PASSIVE)" in maintenance
+    assert "PRAGMA incremental_vacuum(" in maintenance
+    assert "PRAGMA optimize" in maintenance
+    assert '"VACUUM;' not in maintenance
 
 
 def test_url_multi_pattern_matcher_preserves_substring_hits_without_n_scans():

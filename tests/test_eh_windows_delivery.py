@@ -5,6 +5,7 @@ import json
 import attack_coverage
 import db
 import detection
+import saac
 from event_work import EventWorker, store_batch
 from ingest_journal import Journal
 from listener import Storage, parse_syslog
@@ -142,3 +143,92 @@ def test_ticket_delivery_intent_precedes_network_and_unknown_is_not_resent(confi
         assert client.get("/alert-delivery").status_code == 200
     finally:
         conn.close()
+
+
+def test_held_incident_requires_explicit_evidence_review(config, web):
+    _, client = web
+    conn = db.connect(config)
+    try:
+        conn.execute("INSERT INTO app_config(key,value) VALUES(?,?)", ("ticket_enabled", "true"))
+        conn.execute("INSERT INTO app_config(key,value) VALUES(?,?)", ("ticket_url", "https://example.invalid/tickets"))
+        incident = {"policy_id": "fixture", "evidence": [{"log_id": 12}], "historical_review": True}
+        alert_id = conn.insert_returning_id(
+            "INSERT INTO alerts(created_at,rule_name,severity,description,log_ids,ticket_status) VALUES(?,?,?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), "correlation:fixture", "warning",
+             "Incident" + saac.CORRELATION_MARKER + json.dumps(incident), "12", "held"))
+        conn.commit()
+        delivery = f"/api/tickets/deliveries/{alert_id}"
+        workflow = f"/api/alerts/{alert_id}/workflow"
+        assert client.post(delivery, headers=H, json={"action": "approve"}).status_code == 409
+        assert client.post(workflow, headers=H, json={"status": "acknowledged"}).status_code == 409
+        assert client.post(workflow, headers=H,
+                           json={"status": "acknowledged", "evidence_revision": 1}).status_code == 200
+        result = client.post(delivery, headers=H, json={"action": "approve"})
+        assert result.status_code == 200 and result.json["status"] == "approved"
+    finally:
+        conn.close()
+
+
+def test_tls_email_uses_same_intent_and_metadata_only(config, web, monkeypatch):
+    import alert_mail
+    from web_blueprints import tickets
+    _, client = web
+    for suffix, value in {"HOST": "relay.example.test", "FROM": "alerts@example.test",
+                          "TO": "soc@example.test"}.items():
+        monkeypatch.setenv("MINISIEM_ALERT_SMTP_" + suffix, value)
+    monkeypatch.setenv("MINISIEM_ALERT_DELIVERY_TRANSPORT", "smtp")
+    assert client.get("/api/tickets/config").json["transport"] == "smtp"
+    conn = db.connect(config)
+    try:
+        conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     ("ticket_enabled", "true"))
+        alert_id = conn.insert_returning_id(
+            "INSERT INTO alerts(created_at,rule_name,severity,description,log_ids) VALUES(?,?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), "fixture", "warning", "private command", "1,2"))
+        conn.commit()
+        messages = []
+        def relay(settings, body, identity):
+            mail = alert_mail._message(settings, body, identity)
+            assert "private command" not in str(mail) and "Evidence references: 2" in str(mail)
+            assert mail["Message-ID"] == "<" + identity + "@example.test>"
+            messages.append(identity)
+            return 250, "mail:" + identity
+        monkeypatch.setattr(alert_mail, "send", relay)
+        worker = workers.TicketWorker(lambda: db.connect(config), tickets.get_ticket_settings)
+        assert worker.run_once() == 1 and worker.run_once() == 0 and len(messages) == 1
+        row = conn.execute("SELECT ticket_status,ticket_ref FROM alerts WHERE id=?", (alert_id,)).fetchone()
+        assert tuple(row) == ("created", "mail:" + messages[0])
+    finally:
+        conn.close()
+
+
+def test_probe_compatible_sqlite_options_preserve_existing_database(tmp_path):
+    import sqlite3
+    new = db.config_from_path(str(tmp_path / "new.db"))
+    db.initialize(new)
+    conn = db.connect(new)
+    try:
+        assert conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    finally:
+        conn.close()
+    old_path = tmp_path / "old.db"
+    with sqlite3.connect(old_path) as raw:
+        raw.execute("CREATE TABLE retained(value TEXT)")
+        raw.execute("INSERT INTO retained VALUES('evidence')")
+    raw.close()
+    old = db.config_from_path(str(old_path))
+    db.initialize(old)
+    conn = db.connect(old)
+    try:
+        assert conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 0
+        assert conn.execute("SELECT value FROM retained").fetchone()["value"] == "evidence"
+    finally:
+        conn.close()
+    config_path = tmp_path / "db-config.json"
+    config_path.write_text(json.dumps({"backend": "sqlite", "archive": {"hot_days": 18},
+                                      "maintenance": {"incremental_vacuum_pages": 500}}))
+    parsed = db.load_config(str(config_path))
+    assert parsed["archive"]["hot_days"] == 18 and parsed["archive"]["mode"] == db.DEFAULT_CONFIG["archive"]["mode"]
+    assert parsed["maintenance"]["incremental_vacuum_pages"] == 500
+    assert parsed["maintenance"].keys() == db.DEFAULT_CONFIG["maintenance"].keys()

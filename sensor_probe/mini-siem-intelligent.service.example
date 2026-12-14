@@ -1,0 +1,22 @@
+[Unit]
+Description=Mini SIEM Intelligent Probe
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=minisiem-probe
+Group=minisiem-probe
+UMask=0077
+ExecStart=/usr/bin/python3 -I -S -B /opt/mini-siem-intelligent/mini-siem-intelligent.pyz raw --state /var/lib/mini-siem-intelligent/raw collect-standard --config /etc/mini-siem-intelligent/collector.json --authority /etc/mini-siem-intelligent/authority.json --credential-dir /var/lib/mini-siem-intelligent/credentials --cafile /etc/mini-siem-intelligent/central-ca.pem --outbox /var/lib/mini-siem-intelligent/outbox --sync-state /var/lib/mini-siem-intelligent/sync
+Restart=on-failure
+TimeoutStopSec=30s
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/mini-siem-intelligent
+
+[Install]
+WantedBy=multi-user.target

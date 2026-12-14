@@ -149,11 +149,14 @@ def upsert_sso_user(conn, username: str, source: str):
     if existing and existing["auth_source"] != source:
         raise ValueError("SSO identity conflicts with an existing account")
     if not existing:
+        from site_access import ROLE, restrict_new_sso
+
+        role = ROLE if restrict_new_sso(conn) else "viewer"
         conn.execute(
             """INSERT INTO users (username, password_hash, role, auth_source,
                                   must_change_password, created_at)
                VALUES (?,?,?,?,?,?)""",
-            (username, "", "viewer", source, 0,
+            (username, "", role, source, 0,
              datetime.now(timezone.utc).isoformat()))
         conn.commit()
     return get_user(conn, username)
@@ -245,6 +248,7 @@ PUBLIC_ENDPOINTS = {
     "dashboard_connector.resource", "dashboard_connector.reject_mutation",
     "dashboard_connector.not_found",
     "api_ingest",  # endpoint still requires its own API key
+    "probes.machine",  # fixed HTTPS endpoints with dedicated Probe credentials
 }
 
 
@@ -294,7 +298,7 @@ def make_guard(app):
             if request.path.startswith("/api/"):
                 return jsonify(error="Session revoked; sign in again"), 401
             return redirect(url_for("login", next=request.path))
-        g.auth_role = user["role"] if user["role"] in ("admin", "analyst", "viewer") else "viewer"
+        g.auth_role = user["role"] if user["role"] in ("admin", "analyst", "viewer", "site_viewer") else "viewer"
         session["role"] = g.auth_role
         session["must_change"] = bool(user["must_change_password"])
 
@@ -323,6 +327,16 @@ def make_guard(app):
             if request.path.startswith("/api/"):
                 return jsonify({"error": "password change required"}), 403
             return redirect(url_for("change_password"))
+        if g.auth_role == "site_viewer":
+            # Deny by default. Global log/alert, archive, derived analytics,
+            # and third-party connector routes remain outside this workspace.
+            if endpoint == "index":
+                return redirect(url_for("site_access.workspace"))
+            allowed = {"site_access.workspace", "site_access.query", "site_access.evidence",
+                       "site_access.export", "change_password", "do_change_password",
+                       "users_api.api_users_password"}
+            if endpoint not in allowed:
+                return jsonify(error="This account can only access its site workspace"), 403
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             read_only = {"detection_api.simulate", "api_playbooks_run", "api_investigate_ip", "api_profiles_preview"}
             self_service = {"do_change_password", "users_api.api_users_password", "workflow.change_view"}

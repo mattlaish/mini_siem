@@ -356,15 +356,37 @@ concurrent duplicate-evidence test. Preserve existing P1-P13 live gates and the
 separate outstanding security/reliability slices.
 ## EH-SIEM design transfer — 2026-12-13
 
-Complete and qualify the ATT&CK mapping/telemetry, Cloudflare collection and
-managed detection/correlation slices in [EH design transfer](EH_DESIGN_TRANSFER.md)
-before integrating the earlier enterprise E1–E4 work. Preserve all three behavior
-contracts and their acceptance checks during later merges. Current source contains
-schema 45 Cloudflare receipt-bound collection, ATT&CK source telemetry/history,
-managed rule exclusions and separately retryable multi-detection correlation.
-General threshold/sequence/absence, full SAAC and delivery parity, live provider
-acceptance and POSIX release qualification remain open. The owner-supplied R49
-standard-delivery Probe ZIP stays a separate candidate.
+Current schema 45 source also supports independent multi-source ATT&CK inventory,
+managed threshold/sequence/absence, and durable HTTP ticket or TLS email delivery.
+The Probe comparison contributes new-SQLite initialization and nested config
+defaults. Standard Probe enrollment, event provenance, heartbeat, desired
+configuration and credential rotation now use the schema 45 adapter. See
+[Probe setup and operation](PROBE.md).
+
+E1.1 now has a local receipt drill: 256 synthetic events across two assigned
+source slots and two workers in one process. PostgreSQL reconciled all 256
+receipts and rules/IOC/forward stages after replay before an ACK. The 9.054 second
+drain and 1.392 ms typed search p95 are fixture results. E1.2 still needs target
+hardware and mixed traffic. E2 host recovery, E3 real provider/relay acceptance
+and E4 Linux delivery remain open.
+
+Preserve the ATT&CK, Cloudflare and managed detection/correlation contracts and
+their destination-side tests during enterprise integration. See
+[EH design transfer](EH_DESIGN_TRANSFER.md) for remaining live provider, relay
+and POSIX qualification. The owner-supplied R49 standard-delivery ZIP remains
+the Probe contract baseline.
+
+| Probe track | Source ready | Remaining |
+| --- | --- | --- |
+| A Collector | R49 Linux collector/control/queue modules, managed installer, service and package builder; standard v1 Central and original network routines tested on loopback. | Target Linux service, external sources, disk/backlog, deploy and rollback qualification. |
+| B Intelligent | Standalone R49 Probe kit, B2 metadata, B3 evidence-bound findings, B4 metadata search and one-event raw retrieval, B5 two-controller Central handover with a Linux host controller and pending B1 transfer, B6 encrypted repair and held full Central database restore. | Two-host Linux execution and recovery tests, live raw worker verification, broader B3 scheduler continuity and finding kinds, and combined spool/archive/Probe restore. |
+
+| Enterprise slice | Verified on the destination | Open acceptance |
+| --- | --- | --- |
+| E1 capacity | Two assigned source slots, 512 synthetic events, replay before ACK and four worker stages drained. Native PostgreSQL split-role receipt drill covered 256 events. | Multiple physical sources, representative mixed load, p95 search, loss and backlog drain on the deployed machine. |
+| E2 recovery | Same-host pg_dump and pg_restore retained site grants, Probe registration, the exact success receipt and original event lineage. Sealed archive MOVE retained scoped evidence access. | Restore database, spool and archive on a separate host, then measure replay, RPO and RTO. |
+| E3 source and detection quality | Original R49 enrollment and upload networking passed actual loopback TLS with negative CA validation. ATT&CK, Cloudflare, Detection/Correlation, IOC and mock alert delivery passed destination regressions. | Verify the complete Probe collector with deployed TLS/proxy, real providers and log formats, input loss signals and outbound alert delivery. |
+| E4 governance and delivery | Site viewers share a receipt-based scope across search, alerts, evidence, CSV and archive occurrences. SQLite and PostgreSQL cover reused addresses and mixed-site evidence. The host-level Dashboard launch policy rejects unapproved rollback files and blocks the combined service. | Qualify Linux extraction, permissions, systemd override persistence, upgrade, rollback and account deployment on the target host. |
 
 ## IOC investigations and Security-Aware Alert Correlation — 2026-12-04
 

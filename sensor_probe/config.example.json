@@ -1,0 +1,16 @@
+{
+  "queue_dir": "/var/lib/mini-siem-probe",
+  "listeners": [
+    {"protocol": "udp", "bind_address": "127.0.0.1", "port": 1514},
+    {"protocol": "tcp", "bind_address": "127.0.0.1", "port": 1514}
+  ],
+  "max_events": 100000,
+  "max_queue_bytes": 268435456,
+  "max_disk_bytes": 536870912,
+  "min_free_bytes": 67108864,
+  "max_frame_bytes": 1048576,
+  "max_connections": 64,
+  "idle_timeout_seconds": 60,
+  "frame_timeout_seconds": 30,
+  "tcp_framing": "auto"
+}

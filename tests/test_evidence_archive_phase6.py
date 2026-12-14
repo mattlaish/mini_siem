@@ -11,9 +11,6 @@ from listener import Storage
 from maintenance import run_maintenance_cycle
 from telemetry import derive_operational_health
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
 def _event(ts, message="Event ID 4625 failed login", raw="<132>fixed failed login"):
     return {
         "received_at": ts,
@@ -107,7 +104,7 @@ def test_archive_copy_is_lossless_exact_dedup_and_idempotent():
             storage.close()
 
 
-def test_archive_move_evicts_only_verified_hot_copy_and_preserves_evidence_rollups():
+def test_archive_move_evicts_only_verified_hot_copy_and_preserves_evidence():
     with tempfile.TemporaryDirectory() as td:
         cfg = _cfg(td, "copy")
         storage = Storage(db_config=cfg)
@@ -127,24 +124,30 @@ def test_archive_move_evicts_only_verified_hot_copy_and_preserves_evidence_rollu
                     (old.isoformat(), None, "ip", "192.0.2.44", "test", ids[0],
                      "192.0.2.44", "dc01", "failed login"),
                 )
+                storage.conn.execute(
+                    "INSERT INTO ingest_receipts(receipt_id,payload_sha256,source_key,log_id,committed_at) "
+                    "VALUES(?,?,?,?,?)",
+                    ("archive-fixture", hashlib.sha256(b"<132>fixed failed login").hexdigest(),
+                     "192.0.2.44", ids[0], old.isoformat()),
+                )
                 storage.conn.commit()
 
             copy_result = archive.run_archive_cycle(storage, cfg, now=now)
             assert copy_result["archived_events"] == 3
-            runtime_before = db.read_runtime_stats(storage.conn, ["total_logs"])
-            hourly_before = storage.conn.execute("SELECT SUM(count) c FROM hourly_log_stats").fetchone()["c"]
+            before = archive.archive_summary(storage.conn)
+            assert before["archived_events"] == 3
 
             cfg["archive"]["mode"] = "move"
             move_result = archive.run_archive_cycle(storage, cfg, now=now)
             assert move_result["hot_evicted_existing"] == 3
             assert storage.conn.execute("SELECT COUNT(*) c FROM logs").fetchone()["c"] == 0
-            # Detection evidence and global evidence counters survive hot eviction.
+            # Searchable archive totals and original evidence references survive hot eviction.
             assert storage.conn.execute("SELECT COUNT(*) c FROM ioc_matches").fetchone()["c"] == 1
-            assert db.read_runtime_stats(storage.conn, ["total_logs"])["total_logs"]["value_num"] == runtime_before["total_logs"]["value_num"]
-            assert storage.conn.execute("SELECT SUM(count) c FROM hourly_log_stats").fetchone()["c"] == hourly_before
-            assert storage.conn.execute(
-                "SELECT event_count FROM source_last_seen WHERE source_ip='192.0.2.44'"
-            ).fetchone()["event_count"] == 3
+            assert archive.archive_summary(storage.conn) == before
+            receipt = storage.conn.execute(
+                "SELECT log_id,source_key FROM ingest_receipts WHERE receipt_id=?", ("archive-fixture",),
+            ).fetchone()
+            assert receipt["log_id"] == ids[0] and receipt["source_key"] == "192.0.2.44"
 
             # The original global IDs remain present in the archive tier.
             seg = archive.list_segments(storage.conn, ids=[ids[1]])[0]
@@ -244,14 +247,17 @@ def test_operational_health_exposes_queue_signals_without_enforcement():
     assert "action" not in health
 
 
-def test_phase6_removes_age_delete_configuration_and_freezes_ioc_architecture():
+def test_archive_defaults_retain_old_evidence(tmp_path):
     assert "retention" not in db.DEFAULT_CONFIG
     assert db.DEFAULT_CONFIG["archive"]["enabled"] is False
     assert db.DEFAULT_CONFIG["archive"]["mode"] == "copy"
-    dashboard = (ROOT / "dashboard.py").read_text(encoding="utf-8")
-    assert "_record_query_telemetry_safe" in dashboard
-    assert "archive search unavailable" in dashboard
-    assert "include_archive" in dashboard
-    help_html = (ROOT / "templates" / "help.html").read_text(encoding="utf-8")
-    assert "does <strong>not</strong> age-delete evidence" in help_html
-    assert "new IOC architecture decision" in help_html
+    cfg = db.config_from_path(str(tmp_path / "events.db"))
+    storage = Storage(db_config=cfg)
+    try:
+        now = datetime(2026, 9, 4, 12, tzinfo=timezone.utc)
+        log_id = storage.insert_log(_event((now - timedelta(days=365)).isoformat()))
+        status = archive.run_archive_cycle(storage, cfg, now=now)
+        assert not status["enabled"] and status["archived_events"] == 0
+        assert storage.conn.execute("SELECT raw FROM logs WHERE id=?", (log_id,)).fetchone()["raw"]
+    finally:
+        storage.close()

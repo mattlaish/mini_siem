@@ -115,9 +115,10 @@ def _sources(body):
 
 
 def _audit(conn, actor, job, action):
+    detail = {key: job[key] for key in ("source", "since", "until", "status", "scanned")}
+    detail["sources"] = job.get("sources", [job["source"]])
     conn.execute("INSERT INTO audit_log(at,username,source_ip,action,target,detail) VALUES(?,?,?,?,?,?)",
-                 (datetime.now(timezone.utc).isoformat(), actor, "", action, job["id"],
-                  json.dumps({key: job[key] for key in ("source", "since", "until", "status", "scanned")})))
+                 (datetime.now(timezone.utc).isoformat(), actor, "", action, job["id"], json.dumps(detail)))
 
 
 def _persist(conn, jobs):

@@ -34,6 +34,12 @@ if [[ "${1:-}" == "uninstall" ]]; then
     exit 0
 fi
 
+if [[ -f "${SCRIPT_DIR}/dashboard-start-compat.json" || -f /etc/mini-siem/dashboard-start.json ]]; then
+    echo "The combined service cannot enforce Dashboard rollback protection." >&2
+    echo "Install the split services instead: sudo ./install-services.sh" >&2
+    exit 1
+fi
+
 if [[ ! -f "${SCRIPT_DIR}/siem.py" ]]; then
     echo "siem.py not found next to this script (${SCRIPT_DIR}). Run the installer from the mini_siem folder." >&2
     exit 1

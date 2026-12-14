@@ -494,8 +494,8 @@ sudo systemctl restart auditd</pre>
   </div>
 
   <div class="panel" data-section="sec-ticket">
-    <h2>Ticketing connection</h2>
-    <p class="sub">Automatically create a ticket in your ticketing system (Jira, ServiceNow, Zammad, osTicket, or any REST endpoint) for alerts at or above your selected severity, including matches against known threats. Scheduled playbook reports with findings also raise alerts through the same path. <strong>This makes outbound HTTP calls from the SIEM to your ticket API.</strong></p>
+    <h2>Alert delivery connection</h2>
+    <p class="sub" id="tkTransportNote">Send alerts at or above your selected severity to your configured ticket API.</p>
     <div class="form-grid" style="grid-template-columns:1fr 3fr;">
       <div class="fld"><label>Enabled</label>
         <select id="tkEnabled"><option value="false">Off</option><option value="true">On</option></select></div>
@@ -540,7 +540,8 @@ sudo systemctl restart auditd</pre>
       <div class="fld"><label>Username</label><input type="text" id="nuName" class="mono" placeholder="analyst"></div>
       <div class="fld"><label>Password <span class="hint">(min 8 chars)</span></label><input type="password" id="nuPass" class="mono"></div>
       <div class="fld"><label>Role</label>
-        <select id="nuRole"><option value="admin">Administrator</option><option value="analyst">Analyst</option><option value="viewer">Read-only viewer</option></select>
+        <select id="nuRole"><option value="admin">Administrator</option><option value="analyst">Analyst</option><option value="viewer">Read-only viewer</option><option value="site_viewer">Site viewer</option></select>
+        <a href="{{ url_for('site_access.manage') }}">Manage site access</a>
       </div>
       <div class="fld full"><button id="addUserBtn">Add user</button><span class="status-line" id="userStatus"></span></div>
     </div>
@@ -1549,11 +1550,18 @@ async function loadIdleTimeout() {
   loadIdleTimeout();
 })();
 // ---- Ticketing connection ----
+let ticketUsesEmail = false;
 async function loadTicketCfg(){
   if (!IS_ADMIN) return;
   let c;
   try { c = await MS.getJSON('/api/tickets/config'); }
   catch (e) { MS.failed('tkStatus', e, loadTicketCfg, 'the ticketing settings'); return; }
+  ticketUsesEmail = c.transport === 'smtp';
+  for (const id of ['tkUrl','tkTemplate','tkHeaders']) document.getElementById(id).disabled = ticketUsesEmail;
+  document.getElementById('tkTransportNote').textContent = ticketUsesEmail
+    ? 'Send alert metadata through the TLS email relay configured on this server.'
+    : 'Send alerts at or above your selected severity to your configured ticket API.';
+  document.getElementById('tkTestBtn').textContent = ticketUsesEmail ? 'Send test email' : 'Send test ticket';
   document.getElementById('tkEnabled').value = c.enabled ? 'true' : 'false';
   document.getElementById('tkUrl').value = c.url || '';
   document.getElementById('tkSev').value = c.min_severity || 'warning';
@@ -1565,11 +1573,13 @@ async function loadTicketCfg(){
 document.getElementById('tkSaveBtn').addEventListener('click', async () => {
   const st = document.getElementById('tkStatus'); st.textContent='Saving…'; st.className='status-line';
   const body = { enabled: document.getElementById('tkEnabled').value==='true',
-                 url: document.getElementById('tkUrl').value,
-                 min_severity: document.getElementById('tkSev').value,
-                 template: document.getElementById('tkTemplate').value };
-  const h = document.getElementById('tkHeaders').value.trim();
-  if (h) body.headers = h;
+                 min_severity: document.getElementById('tkSev').value };
+  if (!ticketUsesEmail) {
+    body.url = document.getElementById('tkUrl').value;
+    body.template = document.getElementById('tkTemplate').value;
+    const h = document.getElementById('tkHeaders').value.trim();
+    if (h) body.headers = h;
+  }
   const r = await fetch('/api/tickets/config', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const d = await r.json();
   if(d.error){ st.textContent=d.error; st.className='status-line err'; }

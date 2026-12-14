@@ -8,9 +8,9 @@ import time
 import uuid
 
 import detection
+from saac import CORRELATION_MARKER as MARKER
 
 CONFIG_KEY = "managed_correlation_policies_v1"
-MARKER = "\n\nCorrelation evidence: "
 MAX_OBSERVATIONS = 256
 MAX_POLICY_COUNT = 64
 SCOPES = {"host", "source_ip", "log_source", "event", "process"}
@@ -266,6 +266,7 @@ def consume(conn, envelope):
             late = any(row["event_time"] is None or abs(row["received"] - row["event_time"]) > 7200 for row in evidence)
             detail = {"policy_id": policy_id, "scope": policy["scope"], "scope_sha256": scope,
                       "mode": policy["mode"], "evidence": evidence, "historical_review": late,
+                      "evidence_revision": 1, "reviewed_revision": 0,
                       "identity_sha256": digest([policy_id, scope, sorted(selected)])}
             log_ids = set(selected)
             for hits in selected.values():

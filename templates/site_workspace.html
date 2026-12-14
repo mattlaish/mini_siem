@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Site workspace · mini-SIEM</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+  <main id="main" class="wrap">
+    <header>
+      <h1>Site workspace</h1>
+      <a href="{{ url_for('change_password') }}">Change password</a> · <a href="{{ url_for('logout') }}">Log out</a>
+    </header>
+    <section class="card">
+      <p>{% for site in sites %}{{ site.name }}{% if not loop.last %}, {% endif %}{% else %}No active sites assigned.{% endfor %}</p>
+      <nav aria-label="Evidence views">
+        <a href="{{ url_for('site_access.workspace', storage='hot') }}">Live logs</a> ·
+        <a href="{{ url_for('site_access.workspace', storage='archive') }}">Archived evidence</a> ·
+        <a href="{{ url_for('site_access.workspace', storage='alerts') }}">Alerts</a>
+      </nav>
+      <form method="get">
+        <input type="hidden" name="storage" value="{{ options.storage }}">
+        <label>Site <select name="site_id">
+          <option value="">All my sites</option>
+          {% for site in sites %}<option value="{{ site.site_id }}" {% if options.get('site_id') == site.site_id %}selected{% endif %}>{{ site.name }}</option>{% endfor %}
+        </select></label>
+        {% if options.storage != 'alerts' %}
+        {% if options.storage == 'hot' %}<label>Message <input name="q" value="{{ options.get('q', '') }}" maxlength="200"></label>{% endif %}
+        <label>From (UTC) <input name="from" value="{{ options['from'] }}" required></label>
+        <label>To (UTC) <input name="to" value="{{ options['to'] }}" required></label>
+        {% endif %}
+        <button type="submit">Filter</button>
+      </form>
+      <p><a href="{{ export }}">Download CSV</a></p>
+      <div class="table-scroll">
+      <table>
+        {% if options.storage == 'alerts' %}
+        <thead><tr><th>Time</th><th>Rule</th><th>Severity</th><th>Status</th><th>Evidence</th></tr></thead>
+        <tbody>{% for row in items %}
+          <tr><td>{{ row.created_at }}</td><td>{{ row.rule_name }}</td><td>{{ row.severity }}</td>
+          <td>{{ row.workflow_status }}</td><td>{% for id in row.evidence_ids %}
+            <a href="{{ url_for('site_access.evidence', log_id=id) }}">#{{ id }}</a>
+          {% endfor %}</td></tr>
+        {% else %}<tr><td colspan="5">No alerts in your assigned sites.</td></tr>{% endfor %}</tbody>
+        {% else %}
+        <thead><tr><th>Time (UTC)</th><th>Site</th><th>Evidence</th>{% if options.storage == 'hot' %}<th>Message</th>{% endif %}</tr></thead>
+        <tbody>{% for row in items %}
+          <tr><td>{{ row.received_at or row.committed_at }}</td>
+          <td>{% for site in sites if site.site_id == row.site_id %}{{ site.name }}{% endfor %}</td>
+          <td><a href="{{ url_for('site_access.evidence', log_id=row.id) }}">#{{ row.id }}</a></td>
+          {% if options.storage == 'hot' %}<td>{{ row.message }}</td>{% endif %}</tr>
+        {% else %}<tr><td colspan="4">No evidence in this time range.</td></tr>{% endfor %}</tbody>
+        {% endif %}
+      </table>
+      </div>
+      {% if after %}<p><a href="{{ after }}">Next page</a></p>{% endif %}
+    </section>
+  </main>
+</body>
+</html>

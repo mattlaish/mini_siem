@@ -398,6 +398,14 @@ def restore_backup(config_path: Path, archive: Path, manifest: Path, *, target_d
         restored = _connect(psycopg2, cfg, database=target_database, user=owner, password=owner_password)
         try:
             verify = _verify_restored(restored, validated["schema_migration_versions"])
+            if verify["restored_schema_version"] == 45:
+                from psycopg2.extras import RealDictCursor
+                from central_restore_fence import fence_restored_central
+
+                restored.cursor_factory = RealDictCursor
+                verify["intelligent_recovery"] = fence_restored_central(
+                    db.Connection(restored, "postgres"), expected_sha
+                )
         finally:
             restored.close()
         return {

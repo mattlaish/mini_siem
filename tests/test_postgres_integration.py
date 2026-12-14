@@ -136,6 +136,45 @@ def test_initialize_is_idempotent_and_creates_core_schema(pg_cfg):
         conn.close()
 
 
+def test_managed_window_and_single_ticket_claim_on_postgres(pg_cfg):
+    import json
+    from datetime import datetime, timedelta, timezone
+    import detection
+    from detection_windows import observe
+    import ticket_delivery
+
+    db.initialize(pg_cfg)
+    writer = db.connect(pg_cfg)
+    other = db.connect(pg_cfg)
+    try:
+        config = detection.defaults()
+        config["rules"].append({"id": "threshold_native", "name": "Native threshold", "kind": "match",
+                                "scope": "all", "enabled": True, "severity": "warning",
+                                "conditions": [{"field": "message", "op": "equals", "value": "fixture"}],
+                                "execution": {"mode": "threshold", "seconds": 60, "count": 2,
+                                              "group_fields": ["source.ip"]}})
+        config = detection.save_config(writer, config, "fixture")
+        active = config["rules"][-1]
+        finding = detection.evaluate(config, {"source.ip": "192.0.2.1", "message": "fixture"})["findings"][0]
+        now = datetime.now(timezone.utc)
+        assert observe(writer, config, active, finding, 1,
+                       {"_receive_source": "native", "received_at": now.isoformat()}) is None
+        writer.commit()
+        completed = observe(other, config, active, finding, 2,
+                            {"_receive_source": "native", "received_at": (now + timedelta(seconds=1)).isoformat()})
+        assert completed["window_evidence_ids"] == [1, 2]
+        alert_id = detection.emit(other, completed, 2, "192.0.2.1")
+        settings = {"enabled": True, "url": "https://fixture.invalid"}
+        build = lambda row, _: json.dumps({"alert": row["id"]})
+        claim, _ = ticket_delivery.start(writer, alert_id, settings, build, lambda _: True, 3)
+        assert ticket_delivery.start(other, alert_id, settings, build, lambda _: True, 3) is None
+        assert ticket_delivery.finish(writer, alert_id, claim, 201, "FIXTURE-1", 3)
+        assert other.execute("SELECT ticket_status,ticket_ref FROM alerts WHERE id=?", (alert_id,)).fetchone()["ticket_ref"] == "FIXTURE-1"
+    finally:
+        other.close()
+        writer.close()
+
+
 def test_source_summary_upgrade_and_dashboard_timeout(pg_cfg, monkeypatch):
     from datetime import datetime, timedelta, timezone
     import dashboard
@@ -324,6 +363,107 @@ def test_durable_ingest_receipts_jobs_and_split_permissions(pg_cfg, tmp_path):
         assert worker.real.execute("SELECT log_id FROM event_work").fetchone() is None
     finally:
         worker.close()
+
+
+
+def test_probe_batch_durable_with_split_postgres_roles(pg_cfg, tmp_path):
+    from datetime import datetime, timezone
+    from event_work import store_batch
+    from ingest_journal import Journal
+    from listener import Storage
+    from probe_delivery import existing, submit
+    from probe_registry import Registry, Reject, digest
+    from sensor_probe import transport_contract as wire
+    from tools.postgres_privilege_boundary import _apply_grants
+
+    db.initialize(pg_cfg)
+    pg_cfg["ingest"] = {"spool_directory": str(tmp_path / "journal")}
+    roles = {name: name + "_" + pg_cfg["postgres"]["dbname"].rsplit("_", 1)[-1]
+             for name in ("runtime", "ingest", "dashboard", "maintenance")}
+    admin = psycopg2.connect(dbname=pg_cfg["postgres"]["dbname"], **_admin())
+    try:
+        _apply_grants(admin, **{name + "_role": role for name, role in roles.items()})
+    finally:
+        admin.close()
+
+    dashboard = db.connect(pg_cfg)
+    storage = Storage(db_config=pg_cfg)
+    try:
+        dashboard.execute_raw('SET ROLE "' + roles["dashboard"] + '"')
+        dashboard.commit()
+        reg = Registry(dashboard, "admin", "127.0.0.1")
+        site = reg.create_site("Fixture")["site_id"]
+        probe = reg.create_probe(site, "Fixture probe")["probe_id"]
+        token = reg.issue(probe)["enrollment_token"]
+        secret = "pr_" + uuid.uuid4().hex + uuid.uuid4().hex
+        reg.enroll(token, digest(secret), "5.12", 1)
+        reg.transition(probe, "approve")
+        t = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+        events = [{"event_id": str(uuid.uuid4()), "received_at": t,
+                   "source": {"sender_ip": "192.0.2.10", "sender_port": 514, "transport": "udp"},
+                   "raw": "  test event " + str(i) + "  "} for i in range(256)]
+        batch = {"protocol_version": 1, "probe_id": probe, "batch_id": str(uuid.uuid4()),
+                 "created_at": t, "events": events}
+        with pytest.raises(Reject, match="STORE_PENDING"):
+            submit(reg, pg_cfg, secret, lambda: batch)
+        dashboard.commit()
+        storage.conn.execute_raw('SET ROLE "' + roles["ingest"] + '"')
+        storage.conn.commit()
+        journal = Journal(pg_cfg)
+        rows = journal.next_batch(0, 1)
+        store_batch(storage, rows, lambda _: {})
+        store_batch(storage, rows, lambda _: {})
+        journal.acknowledge(rows)
+        status, receipt = submit(reg, pg_cfg, secret, lambda: batch)
+        assert wire.ack(batch, receipt, status)["new_events"] == 256
+        conn = storage.conn
+        assert conn.execute("SELECT COUNT(*) AS n FROM ingest_receipts").fetchone()["n"] == 256
+        assert conn.execute("SELECT COUNT(*) AS n FROM event_work").fetchone()["n"] == 256
+        assert conn.execute("SELECT COUNT(*) AS n FROM security_events").fetchone()["n"] == 256
+        assert conn.execute("SELECT raw FROM logs ORDER BY id LIMIT 1").fetchone()["raw"] == events[0]["raw"]
+        assert conn.execute("SELECT MAX(version) AS n FROM schema_migrations").fetchone()["n"] == 45
+        assert existing(dashboard, probe, batch["batch_id"])["stored"]
+    finally:
+        dashboard.close()
+        storage.close()
+
+
+
+def test_intelligent_probe_metadata_native_postgres(pg_cfg):
+    from test_probe_ab import native_persistence
+
+    db.initialize(pg_cfg)
+    native_persistence(pg_cfg)
+
+
+def test_site_viewer_boundary_native_postgres(pg_cfg, tmp_path):
+    import auth
+    from ingest_journal import Journal
+    from listener import Storage
+    from site_access import alerts, assignment, evidence, logs, set_assignment
+    from test_site_access import cases
+
+    pg_cfg["ingest"] = {"spool_directory": str(tmp_path / "site-journal")}
+    db.initialize(pg_cfg)
+    store = Storage(db_config=pg_cfg)
+    try:
+        (north, south), ids = cases(store, Journal(pg_cfg), pg_cfg)
+        conn = store.conn
+        conn.execute("INSERT INTO users(username,role,auth_source,created_at) VALUES(?,?,?,?)",
+                     ("site-reader", "viewer", "local", "2026-12-14T00:00:00Z"))
+        conn.commit()
+        user = auth.get_user(conn, "site-reader")
+        assert set_assignment(conn, user, [north], 0, "admin", "127.0.0.1")["sites"] == [north]
+        assert assignment(conn, auth.get_user(conn, "site-reader"))["sites"] == [north]
+        assert [r["id"] for r in logs(conn, [north], {}, 10)] == [ids[0]]
+        assert [r["rule_name"] for r in alerts(conn, [north], 20)] == ["north-alert"]
+        assert {r["rule_name"] for r in alerts(conn, [north, south], 20)} == {
+            "north-alert", "south-alert", "mixed-alert"}
+        assert evidence(conn, [north], ids[1]) is None
+        assert evidence(conn, [north], ids[0])["site_id"] == north
+        assert conn.execute("SELECT MAX(version) AS n FROM schema_migrations").fetchone()["n"] == 45
+    finally:
+        store.close()
 
 
 def test_one_rule_counter_owner_across_postgres_receive_pools(pg_cfg):

@@ -259,10 +259,10 @@
     $('simulationEvent').value=JSON.stringify({EventID:4688,Channel:'Security',SourceName:'Microsoft-Windows-Security-Auditing',Hostname:'HMSWEB1',EventTime:'2026-10-15T22:56:35+08:00',NewProcessName:'C:\\Windows\\System32\\cmd.exe',ParentProcessName:'C:\\Tomcat\\tomcat7.exe',NewProcessId:'0x2bc',ProcessId:'0xe74',CommandLine:'cmd.exe /c whoami',SubjectUserName:'SYSTEM'},null,2);
     $('simulateRule').onclick=async()=>{if(editorDirty){$('simulationSummary').textContent='Apply the open editor to the draft first. No test was sent; these edits have not been included.';return;}try{const d=await api('/api/detection/simulate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify((()=>{const t=$('simulationEvent').value;let parsed=null;try{parsed=JSON.parse(t);}catch{}return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?{event:parsed,config}:{raw:t,config};})())});const summary=$('simulationSummary');summary.replaceChildren();
       summary.append(text('p',dirty?'Tested the current unsaved draft. Save changes to activate it.':'Tested the saved version.'));
-      summary.append(text('strong',d.findings.length?`${d.findings.length} alert rule(s) matched`:'No alert rules matched this sample'));
+      summary.append(text('strong',d.findings.length?`${d.findings.length} rule condition(s) matched`:'No rule conditions matched this sample'));
       d.findings.forEach(finding=>summary.append(text('p',MS.label(finding.rule_id)+' · '+MS.alertSeverity(finding.severity))));
       if(d.time_status&&d.time_status!=='valid')summary.append(text('p','Time-based rules could not be checked. Include a time zone in the event or set the host time zone.'));
-      summary.append(text('p','Preview only. No events or alerts were saved. Repeated-activity rules are not tested with a single sample.'));
+      summary.append(text('p','Preview only. Threshold, sequence and absence need a live observation window.'));
       $('simulationResult').textContent=JSON.stringify(d,null,2);}catch(e){$('simulationSummary').textContent='The sample could not be tested. Check the event and rule settings below.';$('simulationResult').textContent=e.message;}};
   }
   if($('testDraftTop'))$('testDraftTop').onclick=()=>{$('simulationEvent').scrollIntoView({block:'center'});$('simulateRule').click();};

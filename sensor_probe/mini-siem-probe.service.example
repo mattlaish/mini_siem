@@ -1,0 +1,31 @@
+[Unit]
+Description=mini-SIEM Collector Probe
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=minisiem-probe
+Group=minisiem-probe
+UMask=0077
+WorkingDirectory=/opt/mini-siem-probe
+EnvironmentFile=/etc/mini-siem-probe/service.env
+ExecStart=/usr/bin/python3 -B -m sensor_probe.control --config /etc/mini-siem-probe/collector.json --state-dir /var/lib/mini-siem-probe/control --central ${MINISIEM_PROBE_CENTRAL} --ca-file /etc/mini-siem-probe/central-ca.pem
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=45
+KillMode=control-group
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mini-siem-probe
+ProtectKernelTunables=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -43,8 +43,26 @@ Added:
 - upgrade procedure
 - migration ownership
 - backup requirement
-- rollback policy
+- rollback policy, including the persistent Dashboard start guard for site viewers
 - service restart ordering
+
+### Dashboard rollback protection
+
+The split service installs a protected launcher at
+`/usr/local/libexec/mini-siem-dashboard-guard.py`, a pinned policy at
+`/etc/mini-siem/dashboard-start.json`, and persistent drop-ins for both service
+names. Keep these host files with the database when rolling back application
+files. The split service will reject a candidate with a missing or mismatched
+site-viewer capability before importing Dashboard.
+
+After deploying the current split installer, check
+`systemctl show mini-siem-dashboard -p ExecStart -p DropInPaths` and confirm
+the launcher and drop-in appear. In a disposable Linux recovery drill, stop
+the Dashboard, restore a pre-site-viewer tree in the same application path,
+and start the service. Confirm exit status 78 and verify that the Dashboard
+port stays closed. Restore the approved tree and check that the site account
+can only reach its site workspace. The legacy combined service must fail to
+start as well.
 
 ## Backup / Restore Workflow
 

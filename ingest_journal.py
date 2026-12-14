@@ -215,8 +215,13 @@ class Journal:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", errors="replace")
         raw = str(raw)
-        if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
-            raise ValueError("Received event exceeds 1 MiB")
+        maximum = MAX_MESSAGE_BYTES
+        if transport == "probe-v1":
+            from probe_delivery import MAX_ENVELOPE
+            maximum = MAX_ENVELOPE
+        if len(raw.encode("utf-8")) > maximum:
+            raise ValueError("Receive journal payload exceeds its transport limit" if transport == "probe-v1"
+                             else "Received event exceeds 1 MiB")
         record = {"raw": raw, "source": str(source or "unknown"), "transport": str(transport),
                   "received_at": received_at or datetime.now(timezone.utc).isoformat()}
         source = source_key(source)

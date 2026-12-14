@@ -4,6 +4,7 @@ import hashlib
 import json
 
 MARKER = "\n\nDetection evidence: "
+CORRELATION_MARKER = "\n\nCorrelation evidence: "
 IDENTITIES = ("actor", "target", "session", "operation")
 
 
@@ -47,13 +48,24 @@ def fingerprint(finding):
 
 def evidence(text):
     summary, separator, raw = (text or "").rpartition(MARKER)
+    correlation = False
+    if not separator:
+        summary, separator, raw = (text or "").rpartition(CORRELATION_MARKER)
+        correlation = bool(separator)
     if not separator:
         return text or "", None
     try:
         payload = json.loads(raw)
     except ValueError:
         return text, None
-    return (summary, payload) if isinstance(payload, dict) else (text, None)
+    if not isinstance(payload, dict):
+        return text, None
+    if correlation and not (isinstance(payload.get("policy_id"), str) and isinstance(payload.get("evidence"), list)):
+        return text, None
+    if correlation:
+        payload.setdefault("evidence_revision", 1)
+        payload.setdefault("reviewed_revision", 0)
+    return summary, payload
 
 
 def lock_alert(conn, alert_id):
@@ -79,4 +91,5 @@ def review(row, requested, target, shown, confirm, actor, at):
     if requested and target in {"resolved", "closed"}:
         if type(shown) is not int or shown != revision or acknowledged != revision:
             raise ValueError("New evidence requires review before resolving or closing this alert.")
-    return summary + MARKER + json.dumps(detail) if confirm or requested == "acknowledged" else None
+    marker = CORRELATION_MARKER if "policy_id" in detail else MARKER
+    return summary + marker + json.dumps(detail) if confirm or requested == "acknowledged" else None

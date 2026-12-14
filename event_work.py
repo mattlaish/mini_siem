@@ -68,6 +68,10 @@ def store_batch(storage, rows, extract, diagnostic=None):
                     from cloudflare_poller import commit_plan
                     commit_plan(storage, record, row, extract, diagnostic)
                     continue
+                if record.get("transport") == "probe-v1":
+                    from probe_delivery import commit_batch
+                    commit_batch(storage, record, row, extract, diagnostic)
+                    continue
                 old = conn.execute("SELECT payload_sha256,source_key FROM ingest_receipts WHERE receipt_id=?",
                                    (row["receipt_id"],)).fetchone()
                 if old:

@@ -116,7 +116,7 @@ def load_config(config_path: str = None, sqlite_fallback: str = "siem.db",
                 raise RuntimeError(f"Invalid database configuration {path}: {exc}") from exc
             merged = json.loads(json.dumps(DEFAULT_CONFIG))
             for k, v in user_cfg.items():
-                if k in ("sqlite", "postgres") and isinstance(v, dict):
+                if k in ("sqlite", "postgres", "archive", "maintenance") and isinstance(v, dict):
                     merged[k].update(v)
                 else:
                     merged[k] = v
@@ -651,10 +651,19 @@ def _disable_sqlite_fts5_triggers(conn):
 # Connection factories
 # --------------------------------------------------------------------------
 
-def _connect_sqlite(config: dict) -> Connection:
+def _connect_sqlite(config: dict, *, initialize_empty=False) -> Connection:
     sq = config.get("sqlite", {}) or {}
     raw = sqlite3.connect(sq.get("path", "siem.db"), check_same_thread=False)
     raw.row_factory = sqlite3.Row
+    if initialize_empty:
+        try:
+            # Once WAL creates pages, SQLite treats auto-vacuum as an existing
+            # on-disk choice. Preserve that choice on every populated database.
+            if raw.execute("PRAGMA page_count").fetchone()[0] == 0:
+                raw.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        except BaseException:
+            raw.close()
+            raise
     # WAL journal: readers don't block the writer and commits are far
     # cheaper (no full-file fsync per transaction). synchronous=NORMAL
     # is the standard safe pairing with WAL — durable against app
@@ -1281,8 +1290,8 @@ def _execute_schema_sql(conn: Connection, sql: str):
 def initialize(config: dict):
     """Create all tables and indexes if missing, then apply migrations.
     Idempotent. SQLite FTS5 is an optional acceleration capability."""
-    conn = connect(config)
     backend = config.get("backend", "sqlite")
+    conn = connect(config) if backend == "postgres" else _connect_sqlite(config, initialize_empty=True)
     sqlite_fts5 = backend != "postgres" and fts5_available(conn)
     try:
         for stmt in _schema_statements(backend):

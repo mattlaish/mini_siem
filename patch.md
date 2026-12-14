@@ -2,11 +2,130 @@
 
 ## Purpose
 
-Latest implementation: 2026-12-13 Cloudflare atomic checkpoint, ATT&CK telemetry
-and multi-detection correlation on schema 45. Owner handles Git synchronization.
+Latest implementation: schema 45 Track B5 host fencing and pending B1 transfer.
+Owner handles Git synchronization.
 
-Latest documentation: 2026-12-13 EH design-transfer audit, roadmap and
-future merge acceptance checks.
+Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
+
+### 2026-12-15 · Track B5 host isolation and local pending work
+
+- Added independent Linux controllers to stop and mask the dedicated Probe
+  services, lock their raw stores and sign a shared pending-work inventory.
+- Added atomic, repeatable successor import of untouched B1 work and a
+  receiver-bound release permit after Central revokes the donor.
+- Updated the source artifact inventory and the pinned Probe kit. The original
+  R49 zipapp remains byte-identical. Two-host Linux qualification is pending.
+
+### 2026-12-14 · Track B raw lane, handover and full database restore
+
+- Added explicit B4 raw fetch with B2 identity checks, a non-root Linux
+  companion, one-use memory download and no raw content in stored pages.
+- Added B5 coordinated Central commit requiring two independent controller
+  signatures. Revoke the donor and keep the receiver held.
+- Applied B6 hold-and-cancel policy to PostgreSQL new-target restore and an
+  added SQLite detached restore. Verified schema 45 and original B2 receipts
+  after an actual native PostgreSQL backup and restore.
+- Linux raw execution, controller-to-host fencing, local workload migration
+  and complete deployment restore are pending operational qualification.
+
+### 2026-12-14 · Track B B6 Central recovery
+
+- Added encrypted backups for held Intelligent Probes and atomic restoration
+  of missing Central namespace records without replacing existing records.
+- Bound repair to the same registry, grant, generation and hold revision.
+  Recovery preserves the hold and cannot recreate an execution lease.
+- The same recovery acceptance passed on SQLite and native PostgreSQL.
+  Full Central instance recovery and managed source handover remain open.
+
+### 2026-12-14 · Track B Probe runtime package and pairing
+
+- Built and verified a standalone 126-member R49 Intelligent Probe zipapp
+  with the original installer protocol, source manifest and SHA-256 parity.
+- Added administrator-only export of the exact authority, rule package pin
+  and Central hold/admission status. Flags summary-only rules for review,
+  keeping B2 evidence checks on Central findings.
+- Live Linux activation and full B4/B5/B6 Central integration remain open.
+
+### 2026-12-14 · Track A deployment and B3 findings
+
+- Imported the seven original R49 Track A deployment assets. Added a portable
+  deterministic builder with installer/unit pins and archive member SHA-256s.
+- Connected B3 threshold finding sync to B2 evidence and pinned rule package
+  revisions. SQLite and native PostgreSQL passed rejection, exact replay and
+  hold behavior. Central detection and alert delivery remain separately scoped.
+- Linux deployment testing, other finding kinds, B local activation and managed
+  transfer/restore remain pending.
+
+### 2026-12-14 · Probe B4–B6 Central and offline verification
+
+- Added R49 B4 metadata search poll/result, scoped 30-second jobs, page
+  validation and durable receipts.
+- Added B5 Central hold/resume and pinned preflight comparison of a
+  successor. The comparison grants no execution authority.
+- Added B6 Central checkpoint comparison, stateless rule rollback staging,
+  and read-only R49 offline COPY integrity and identity preflight.
+- SQLite and PostgreSQL application routes passed. Raw evidence fetch, managed
+  source and work handover, full restore, and live Probe qualification remain open.
+- Combined application regression passed 213 cases with one POSIX skip.
+
+### 2026-12-14 · Probe A Collector and B2 metadata
+
+- Added A collector, queue, TCP framing, enrollment and control modules from
+  R49, with a Linux service example and explicit setup.
+- Added immutable Intelligent Probe mode and generation-bound B2 metadata
+  admission, policy, inspection and durable duplicate receipt checks.
+- Original R49 network functions passed HTTPS validation with the mini-SIEM
+  A raw and B2 metadata feeds. Kept the E4 launch proof synchronized.
+- B3 Central now exposes versioned, authority-bound built-in rule packages
+  under administrator publication and per-Probe TLS fetch. Local activation
+  and finding sync, B4/B5/B6 and Linux qualification remain pending.
+
+### 2026-12-14 · Dashboard rollback guard · READY FOR OWNER REVIEW
+
+- Put the split Dashboard launcher and pinned role implementation outside the
+  replaceable application tree. Keep the systemd override and role capability
+  policy when removing service units while retaining the database.
+- Reject an old Dashboard entry point, an old auth module, missing scope code,
+  or a release-supplied replacement proof before any application import.
+  The legacy combined unit is also blocked. Runtime serves an approved release
+  without inspecting or changing the database.
+- Root ownership, startup and retirement of old units still need the Linux
+  deployment drill. Systemd protection applies to launches through its
+  installed service or the installed launcher.
+- Local regression passed 229 cases, with one POSIX-only test skipped. All
+  four installer shell entry points parsed under Bash. A real guarded
+  Dashboard started with a schema 45 site account and denied its global API
+  request.
+
+### 2026-12-14 · Site access and local E1–E4 · READY FOR OWNER REVIEW
+
+- Added admin assignment, audit, optional SSO default and receipt-bound
+  read-only site search, alerts, evidence, CSV and sealed archive occurrences.
+  Site viewers are denied access to global Dashboard pages and APIs.
+- Exercised 512 synthetic events in two source slots with exact replay and
+  four worker stages. A separate PostgreSQL restore preserved the grant and
+  Probe evidence. The original R49 wire functions passed loopback TLS.
+- Updated two stale archive assertions to check live schema 45 retention
+  behavior, durable receipts and archived occurrence totals.
+- Combined destination suite passed 205 checks, including 22 native PostgreSQL
+  cases.
+- Deployed collector, provider and relay tests, production performance,
+  across-host recovery and Linux release are open. Older Dashboard versions
+  require a blocked access window if rolled back with any site viewer accounts.
+
+### 2026-12-14 · Standard Probe v1 · READY FOR OWNER REVIEW
+
+- Ported the portable R49 wire validators only. The mini-SIEM registry persists
+  hashed credentials and configuration in existing app_config, with atomic
+  audit and administrator-only changes under the existing CSRF control.
+- Route authenticated batches through the native journal. Commit raw evidence,
+  sender and enrolled Probe provenance, immutable event receipts and normal
+  post-ingest work before acknowledging durable storage to the client.
+- Verification: 147 selected tests passed, including 21 native PostgreSQL
+  tests and split-role replay of 256 events. An actual PostgreSQL backup/restore
+  on the same isolated host preserved registry, batch receipt and evidence.
+- Keep production enablement gated on live TLS/device and capacity tests.
+  Site RBAC and the R49 managed control and transfer scopes remain open.
 
 This file is the persistent implementation ledger for AI-assisted development.
 It complements, but does not replace, Git history:
@@ -1207,3 +1326,18 @@ with the existing grants, and the historical connector archive is preserved.
 - Combined validation passed 164 selected tests, including 19 native PostgreSQL
   tests. Covered Cloudflare rollback/replay/search, source analysis resume,
   independent correlation retry and legacy connector/IOC behavior.
+
+## Multi-source ATT&CK, managed windows and alert delivery
+
+- Up to four exact sources per pinned scan, paged independently, with
+  source-specific gaps and a combined immutable history digest.
+- Durable managed threshold, ordered two-step sequence and expected-source
+  absence. Reused the detector, alert lifecycle and source health monitor.
+- Added durable ticket/mail intent and receiver reconciliation to the existing
+  delivery worker. SMTP is an optional host-configured TLS transport.
+  Held correlation delivery requires evidence review and explicit approval.
+- Adopted the compatible Probe initialization fix for new SQLite and nested
+  defaults. Kept schema 45, Cloudflare custody and existing source/alert flows.
+- Validated 173 selected tests, a 256-event native receipt drill and native
+  pg_dump/pg_restore evidence parity. Probe runtime dependencies on schema
+  46/47, live delivery and the Linux deployment acceptance remain pending.

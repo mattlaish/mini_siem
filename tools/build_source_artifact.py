@@ -66,9 +66,71 @@ REQUIRED_FILES = {
     "attack_coverage.py": 1000,
     "attack_inventory.py": 1000,
     "cloudflare_poller.py": 1000,
+    "probe_registry.py": 1000,
+    "PROBE.md": 1000,
+    "SITE_ACCESS.md": 1000,
+    "dashboard-start-compat.json": 500,
+    "tools/dashboard_start_guard.py": 1000,
+    "tests/test_dashboard_start_guard.py": 1000,
+    "site_access.py": 1000,
+    "web_blueprints/site_access.py": 1000,
+    "templates/site_access.html": 500,
+    "templates/site_workspace.html": 500,
+    "tests/test_site_access.py": 1000,
+    "probe_delivery.py": 1000,
+    "intelligent_probe.py": 1000,
+    "intelligent_search.py": 1000,
+    "intelligent_recovery.py": 1000,
+    "intelligent_handover.py": 1000,
+    "sensor_probe/handover_work.py": 1000,
+    "sensor_probe/mini-siem-intelligent.service.example": 500,
+    "tools/probe_b5_host.py": 1000,
+    "tests/test_probe_host_handover.py": 1000,
+    "intelligent_raw.py": 1000,
+    "central_restore_fence.py": 1000,
+    "tools/probe_raw_fetch_worker.py": 1000,
+    "tools/restore_sqlite_central.py": 1000,
+    "tests/test_intelligent_full_transfer.py": 1000,
+    "tests/test_intelligent_recovery.py": 1000,
+    "sensor_probe/b4_contract.py": 1000,
+    "sensor_probe/b6_verify.py": 1000,
+    "tests/test_probe_b46.py": 1000,
+    "probe_rule_packages.py": 1000,
+    "probe_findings.py": 1000,
+    "tools/build_probe_package.py": 1000,
+    "tools/build_intelligent_probe.py": 1000,
+    "tests/test_probe_deployment_findings.py": 1000,
+    "deployment/sensor_probe/install_probe.py": 1000,
+    "deployment/sensor_probe/probe_entry.py": 1000,
+    "deployment/sensor_probe/mini-siem-probe.service": 500,
+    "deployment/sensor_probe/config.managed.example.json": 100,
+    "deployment/sensor_probe/service.env.example": 20,
+    "deployment/sensor_probe/10-low-port.conf": 20,
+    "deployment/sensor_probe/PACKAGE.md": 500,
+    "web_blueprints/probes.py": 1000,
+    "sensor_probe/__init__.py": 50,
+    "sensor_probe/control_contract.py": 1000,
+    "sensor_probe/transport_contract.py": 1000,
+    "sensor_probe/telemetry.py": 1000,
+    "sensor_probe/__main__.py": 1000,
+    "sensor_probe/b1_parser.py": 1000,
+    "sensor_probe/b2_contract.py": 1000,
+    "sensor_probe/collector.py": 1000,
+    "sensor_probe/config.py": 1000,
+    "sensor_probe/config.example.json": 100,
+    "sensor_probe/control.py": 1000,
+    "sensor_probe/enrollment.py": 1000,
+    "sensor_probe/framing.py": 1000,
+    "sensor_probe/queue.py": 1000,
+    "sensor_probe/transport.py": 1000,
+    "sensor_probe/mini-siem-probe.service.example": 500,
+    "sensor_probe/service.env.example": 30,
+    "tests/test_probe_ab.py": 1000,
+    "tests/test_probe_v1.py": 1000,
     "detection_predicate.py": 1000,
     "detection_windows.py": 1000,
     "ticket_delivery.py": 1000,
+    "alert_mail.py": 1000,
     "templates/ticket_delivery.html": 500,
     "detection_correlation.py": 1000,
     "templates/detection_correlations.html": 500,
@@ -76,6 +138,7 @@ REQUIRED_FILES = {
     "EH_DESIGN_TRANSFER.md": 1000,
     "tests/test_eh_design_transfer.py": 1000,
     "tests/test_eh_transfer_native.py": 1000,
+    "tests/test_eh_windows_delivery.py": 1000,
     "ioc_publication.py": 1000,
     "saac.py": 1000,
     "static/ioc-explorer.js": 1000,
@@ -118,6 +181,10 @@ SHEBANG_FILES = (
     "upgrade-existing.sh",
     "tools/postgres_bootstrap.py",
     "tools/fresh_install_state.py",
+    "tools/dashboard_start_guard.py",
+    "tools/build_probe_package.py",
+    "tools/build_intelligent_probe.py",
+    "deployment/sensor_probe/install_probe.py",
     "tools/upgrade_cutover_state.py",
     "tools/postgres_privilege_boundary.py",
     "tools/postgres_event_storage_v2.py",
@@ -193,6 +260,11 @@ def file_map(root: Path, files: list[Path], *, skip_manifest: bool = False) -> l
 
 
 def validate_required(root: Path) -> None:
+    if __package__:
+        from . import dashboard_start_guard as guard
+    else:
+        import dashboard_start_guard as guard
+
     for rel, min_size in REQUIRED_FILES.items():
         path = root / rel
         if not path.is_file():
@@ -203,6 +275,7 @@ def validate_required(root: Path) -> None:
         first = (root / rel).read_bytes().splitlines()[0] if (root / rel).stat().st_size else b""
         if not first.startswith(b"#!"):
             raise RuntimeError(f"script missing shebang: {rel}")
+    guard.verify_release(root.resolve(), guard.read_object(root / guard.RELEASE_PROOF))
 
 
 def validate_python_syntax(root: Path) -> int:

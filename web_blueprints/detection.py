@@ -33,7 +33,8 @@ def correlation_page():
     try:
         policies = list(detection_correlation.policies(conn).values())
         rules = [rule for rule in detection.load_config_or_fallback(conn)[0]["rules"]
-                 if rule["kind"] == "match" and rule["enabled"]]
+                 if rule["kind"] == "match" and rule["enabled"]
+                 and (rule.get("execution") or {}).get("mode") in (None, "threshold")]
         incidents = []
         for row in conn.execute("SELECT id,description,severity,created_at,log_ids FROM alerts "
                                 "WHERE rule_name LIKE 'correlation:%' ORDER BY id DESC LIMIT 100"):

@@ -62,6 +62,9 @@ PARTITION_SVC="mini-siem-event-partitions"
 PARTITION_TIMER="mini-siem-event-partitions.timer"
 LISTENER_UNIT="/etc/systemd/system/${LISTENER_SVC}.service"
 DASHBOARD_UNIT="/etc/systemd/system/${DASHBOARD_SVC}.service"
+DASHBOARD_GUARD="/usr/local/libexec/mini-siem-dashboard-guard.py"
+DASHBOARD_GUARD_POLICY="/etc/mini-siem/dashboard-start.json"
+DASHBOARD_GUARD_DROPIN="${DASHBOARD_UNIT}.d/20-site-viewer-compat.conf"
 PARTITION_UNIT="/etc/systemd/system/${PARTITION_SVC}.service"
 PARTITION_TIMER_UNIT="/etc/systemd/system/${PARTITION_TIMER}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -103,6 +106,7 @@ if [[ "${1:-}" == "uninstall" ]]; then
     rmdir "${CAPTURE_CONFIG_DIR}" 2>/dev/null || true
     systemctl daemon-reload
     echo "Removed both mini-SIEM services. Database, files, '${SHARED_GROUP}', and service account '${SERVICE_USER}' were left untouched."
+    echo "Dashboard rollback protection is retained with the database."
     exit 0
 elif [[ "${1:-}" == "--bootstrap-postgres" && $# -eq 1 ]]; then
     if [[ "${MINISIEM_INSTALL_ENTRYPOINT:-}" != "fresh" ]]; then
@@ -641,6 +645,20 @@ if [[ "${LISTENER_EXISTS}" -ne "${DASHBOARD_EXISTS}" ]]; then
     echo "Partial mini-SIEM service installation detected; repairing both systemd units."
 fi
 
+# Preserve the guard outside the application tree. Its drop-in also governs
+# a base unit written by a pre-site-viewer installer after rollback.
+if systemctl is-active --quiet mini-siem.service; then
+    systemctl stop mini-siem.service
+fi
+GUARDED_DASHBOARD_ARGS=(--db "${SCRIPT_DIR}/siem.db" --db-config "${SCRIPT_DIR}/db-config.json"
+                       --host "${DASH_HOST}" --port "${DASH_PORT}")
+if [[ -n "${DASHBOARD_DB_EXTRA}" ]]; then
+    GUARDED_DASHBOARD_ARGS+=(--db-credentials "${SCRIPT_DIR}/db-dashboard-credentials.json")
+fi
+"${BASE_PYTHON}" -I "${SCRIPT_DIR}/tools/dashboard_start_guard.py" install \
+    --root "${SCRIPT_DIR}" --interpreter "${PYTHON_BIN}" --system-python "${BASE_PYTHON}" \
+    -- "${GUARDED_DASHBOARD_ARGS[@]}"
+
 cat > "${LISTENER_UNIT}" <<EOF
 [Unit]
 Description=mini-SIEM syslog listener (parses + stores events)
@@ -696,8 +714,9 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=MINISIEM_AI_SECRET_MASTER_FILE=${AI_SECRET_MASTER}
 Environment=MINISIEM_INGEST_SPOOL=${INGEST_SPOOL}
 WorkingDirectory=${SCRIPT_DIR}
-ExecStart=${PYTHON_BIN} ${SCRIPT_DIR}/dashboard.py --db ${SCRIPT_DIR}/siem.db --db-config ${SCRIPT_DIR}/db-config.json --host ${DASH_HOST} --port ${DASH_PORT} ${DASHBOARD_DB_EXTRA}
+ExecStart=${BASE_PYTHON} -I ${DASHBOARD_GUARD} launch --policy ${DASHBOARD_GUARD_POLICY}
 Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=3
 NoNewPrivileges=true
 CapabilityBoundingSet=
@@ -810,8 +829,9 @@ if ! grep -Fq "ExecStart=${PYTHON_BIN} " "${LISTENER_UNIT}"; then
     echo "VERIFY FAIL: listener unit is not pinned to ${PYTHON_BIN}." >&2
     VERIFY_FAILED=1
 fi
-if ! grep -Fq "ExecStart=${PYTHON_BIN} " "${DASHBOARD_UNIT}"; then
-    echo "VERIFY FAIL: dashboard unit is not pinned to ${PYTHON_BIN}." >&2
+if ! grep -Fq "ExecStart=${BASE_PYTHON} -I ${DASHBOARD_GUARD} launch --policy ${DASHBOARD_GUARD_POLICY}" "${DASHBOARD_UNIT}" \
+    || ! systemctl show -p DropInPaths --value "${DASHBOARD_SVC}" | grep -Fq "${DASHBOARD_GUARD_DROPIN}"; then
+    echo "VERIFY FAIL: Dashboard rollback guard is not installed and active in systemd." >&2
     VERIFY_FAILED=1
 fi
 if [[ ! -f "${AI_SECRET_MASTER}" ]] || [[ "$(stat -c '%a' "${AI_SECRET_MASTER}" 2>/dev/null || echo bad)" != "600" ]]; then

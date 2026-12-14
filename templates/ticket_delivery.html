@@ -3,8 +3,9 @@
 {% block content %}
 <div class="wrap">
 <section class="panel">
-  <h2>Recent ticket deliveries</h2>
-  <p>Review uncertain results in the ticket system before recording the ticket reference here.</p>
+  <h2>Recent alert deliveries</h2>
+  <p>Verify uncertain results with the receiver before recording a reference. Email acceptance means the relay accepted the message.</p>
+  {% if transport == "smtp" %}<p>Configured transport: TLS email relay.</p>{% endif %}
   <p id="deliveryStatus" role="status"></p>
   <table><thead><tr><th>Alert</th><th>Rule</th><th>Delivery state</th><th>Attempts</th><th>Ticket</th></tr></thead><tbody>
   {% for row in rows %}
@@ -19,7 +20,7 @@
       {% elif can_edit and row.ticket_status == 'error' %}
       <button type="button" data-action="retry" data-alert="{{ row.id }}">Retry rejected delivery</button>
       {% elif can_edit and row.ticket_status == 'review' %}
-      <button type="button" data-action="confirm" data-alert="{{ row.id }}">Record confirmed ticket</button>
+      <button type="button" data-action="confirm" data-alert="{{ row.id }}">Record confirmed delivery</button>
       {% endif %}
     </td>
   </tr>

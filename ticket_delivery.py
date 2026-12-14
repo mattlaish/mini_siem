@@ -20,7 +20,8 @@ def _digest(value):
 def target(settings):
     return _digest([settings.get("url"), settings.get("method") or "POST",
                     settings.get("headers", {}), settings.get("template") or "",
-                    settings.get("min_severity") or "warning"])
+                    settings.get("min_severity") or "warning", settings.get("transport") or "http",
+                    settings.get("smtp") or {}])
 
 
 def receipt_reference(value):
@@ -49,9 +50,9 @@ def _minimal(alert):
 
 
 def payload(alert, settings, render, default):
-    summary, protected_evidence = saac.evidence(alert["description"])
+    _, protected_evidence = saac.evidence(alert["description"])
     # Managed protected alerts and correlation incidents send only metadata.
-    if (protected_evidence and (protected_evidence.get("execution_mode")
+    if (settings.get("transport") == "smtp" or protected_evidence and (protected_evidence.get("execution_mode")
                                 or (protected_evidence.get("correlation") or {}).get("new_only"))
             or alert["rule_name"].startswith("correlation:")):
         return json.dumps(_minimal(alert), sort_keys=True)
@@ -86,7 +87,8 @@ def start(conn, alert_id, settings, build_payload, eligible, max_attempts):
         return None
     intent = {**current, "identity": current.get("identity") or uuid.uuid4().hex,
               "claim": uuid.uuid4().hex, "target": scope, "body_sha": body_sha, "claimed_at": time.time(),
-              "attempt": count, "explicit": row["ticket_status"] == "approved" or current.get("explicit", False)}
+              "attempt": count, "transport": settings.get("transport") or "http",
+              "explicit": row["ticket_status"] == "approved" or current.get("explicit", False)}
     _write(conn, alert_id, intent)
     conn.execute("UPDATE alerts SET ticket_status='sending',ticket_attempts=? WHERE id=?", (count, alert_id))
     _audit(conn, alert_id, "ticket_delivery_intent", "ticket-worker",
@@ -101,21 +103,25 @@ def finish(conn, alert_id, intent, code, reference, max_attempts):
     if not row or row["ticket_status"] != "sending" or current.get("claim") != intent["claim"]:
         conn.rollback()
         return False
+    smtp = intent.get("transport") == "smtp"
+    rejected = code in DEFINITE_REJECTIONS if not smtp else code is not None and 400 <= code < 600
+    transient = code == 429 if not smtp else code is not None and 400 <= code < 500
     if code is not None and 200 <= code < 300:
         state = "created"
-    elif code == 429 and intent["attempt"] < max_attempts:
+    elif transient and intent["attempt"] < max_attempts:
         state = "approved" if intent.get("explicit") else ""
         current["due"] = time.time() + 30 * intent["attempt"]
-    elif code in DEFINITE_REJECTIONS:
+    elif rejected:
         state = "error"
     else:
         state = "review"
     ref = receipt_reference(reference) if state == "created" else ""
-    current.update(state=state, http_status=code, reference=ref, finished_at=time.time())
+    current.update(state=state, response_status=code, rejected=rejected, reference=ref, finished_at=time.time())
     _write(conn, alert_id, current)
     conn.execute("UPDATE alerts SET ticket_status=?,ticket_ref=? WHERE id=?", (state, ref, alert_id))
     _audit(conn, alert_id, "ticket_delivery_result", "ticket-worker",
-           {"identity": intent["identity"], "status": state or "pending", "http_status": code})
+           {"identity": intent["identity"], "status": state or "pending", "response_status": code,
+            "transport": intent.get("transport") or "http"})
     conn.commit()
     return state == "created"
 
@@ -153,13 +159,18 @@ def operation(conn, alert_id, actor, action, reference, settings):
             if not settings.get("enabled") or not settings.get("url"):
                 raise ValueError("An enabled ticket destination is required")
             if action == "retry":
-                if (status != "error" or intent.get("http_status") not in DEFINITE_REJECTIONS
+                if (status != "error" or not intent.get("rejected", intent.get("http_status") in DEFINITE_REJECTIONS)
                         or intent.get("manual_retries", 0) >= 2):
                     raise ValueError("Only a definitively rejected delivery may be retried twice")
                 intent["manual_retries"] = intent.get("manual_retries", 0) + 1
             elif (status != "held" or not row["rule_name"].startswith("correlation:")
                   or row["workflow_status"] not in {"acknowledged", "investigating", "resolved", "closed"}):
                 raise ValueError("Review and acknowledge the correlation incident before approving delivery")
+            if action == "approve":
+                _, evidence = saac.evidence(row["description"])
+                if not (evidence and evidence.get("evidence_revision")
+                        and evidence.get("reviewed_revision") == evidence["evidence_revision"]):
+                    raise ValueError("Review the current correlation evidence before approving delivery")
             intent.update(target=target(settings), body_sha=None, due=0, state="approved", explicit=True)
             status = "approved"
             conn.execute("UPDATE alerts SET ticket_status=?,ticket_attempts=0 WHERE id=?", (status, alert_id))

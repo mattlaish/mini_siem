@@ -29,11 +29,13 @@ PHASES = [
 FINGERPRINT_FILES = (
     "fresh-install.sh",
     "install-services.sh",
+    "dashboard-start-compat.json",
     "db.py",
     "requirements.txt",
     "tools/postgres_bootstrap.py",
     "tools/postgres_privilege_boundary.py",
     "tools/fresh_install_state.py",
+    "tools/dashboard_start_guard.py",
 )
 ARTIFACT_MANIFEST = "ARTIFACT_MANIFEST.json"
 

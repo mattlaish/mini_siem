@@ -1,5 +1,209 @@
 # AI Handover Prompt - mini-SIEM
 
+## Track B5 host isolation and pending work
+
+The pinned Intelligent kit now includes a separate Linux B5 controller and
+a dedicated service example. The opt-in Central plan binds two host reports
+to one capsule of never-attempted B1 work. The source is revoked at commit,
+and the successor stays held until an operator releases the host fence and
+resumes Central admission. The R49 runtime zipapp is byte-identical.
+Schema 45 and the ATT&CK, Cloudflare and Detection/Correlation modules were
+preserved. See [Probe operation and Linux acceptance](PROBE.md).
+
+## Track B raw evidence, signed handover and full Central database recovery
+
+B4 now has an explicit opt-in, single-event raw lane and a Linux companion
+for the pinned R49 zipapp. B2 identity validates the returned bytes. Original
+content is served once from process memory and excluded from persistent
+page records. B5 can commit Central authority handover once two independent
+controllers attest the pre-pinned source and receiver states. It revokes the
+source and leaves the receiver held.
+
+B6 now fences every restored Intelligent Probe in a new Central database
+before runtime use. Existing PostgreSQL restore and the new detached SQLite
+restore both preserve schema 45 and stored receipts, cancel queued or leased
+jobs, and invalidate prepared handovers. The PostgreSQL path passed an actual
+pg_dump and pg_restore round trip. Keep the external spool, archive, controller
+trust and Probe state within the deployment recovery plan.
+
+## Track B B6 Central repair backup
+
+Administrators can produce an encrypted Central-state backup of an already-held
+Intelligent Probe and restore missing records within the exact current hold
+and generation. The per-installation recovery key stays in app_config outside
+the Probe namespace. Restoration preflights every existing record under the
+registry lock and commits all missing records together. Divergence, a stale
+hold revision and tampering fail closed. The Probe remains held. Existing search
+pruning advances the lifecycle revision when it removes retained records.
+SQLite and native PostgreSQL passed the same recovery route test. Full instance
+recovery and B5 operational handover remain separate. See [Probe setup](PROBE.md).
+
+## Track B standalone runtime delivery — 2026-12-14
+
+The portable builder packages the original R49 Intelligent Probe source
+checksum as a separate Linux kit. Its 126 zipapp files retain byte parity and
+pass the original R49 installer inventory validator. R49 Probe-side storage,
+analytics, activation and offline lifecycle are delivered in the kit as
+inactive code. No R49 Central modules are loaded by the mini-SIEM Dashboard.
+
+Administrators can export the non-secret authority document and rule package
+pin through the runtime-binding endpoint. The endpoint checks current package
+integrity, reports hold and transport state and flags enabled summary-only
+rules. Central finding admission still requires committed B2 evidence.
+Linux real receiver, B4 raw evidence, B5 full transfer and B6 Central recovery
+are open. See [Probe setup](PROBE.md).
+
+## Track A installer and B3 finding receipt — 2026-12-14
+
+Track A now ships the original R49 managed Linux installer, service and
+dispatcher. A portable builder creates a deterministic zipapp delivery with
+SHA-256 member verification and the original installer/unit pin. Real Linux
+install, upgrade, rollback, uninstall and reinstall remain deployment tests.
+
+Central accepts the R49 B3 built-in threshold summary wire with qualified
+evidence references. It uses the current generation, exact rule-package pins
+and existing B2 metadata, and commits an idempotent finding receipt.
+External findings remain separate from Central alert lifecycle and do not
+trigger central tickets or mail. Local activation and unqualified or other
+finding kinds remain open.
+
+The new finding acceptance passed against SQLite and native PostgreSQL.
+
+## Probe B4 search, B5 Central hold and B6 recovery preflight
+
+Schema 45 supports administrator-authorized single-source metadata search
+through the R49 B4 poll/result wire. Leases cap time, scope and pagination.
+Page acceptance rejects raw data and commits a digest-bound receipt. The
+Central lifecycle hold cancels pending search work and blocks B exchanges.
+Successor scope comparison authenticates both pinned Central checkpoints
+without granting execution authority. B6 additionally stages monotonic
+stateless rule rollback and preflights pinned R49 offline COPY files.
+
+The same B4–B6 route acceptance passed with SQLite and native PostgreSQL.
+The combined application regression passed 213 cases, with one POSIX-only
+case skipped on the Windows host.
+Full raw fetch, two-sided managed handover, physical capture fencing,
+Probe-side activation and full restore remain open. See [Probe operation](PROBE.md).
+
+## Probe A Collector source and B2 metadata — 2026-12-14
+
+The source includes the exact R49 A Linux Collector modules with a local
+systemd example and operator setup instructions. Original A enrollment and
+raw batch exchange passed loopback HTTPS. The complete Linux service and
+receiver still need target qualification.
+
+The independently enabled schema 45 B2 adapter accepts canonical R49 v2
+metadata from an explicitly Intelligent identity. Each grant fixes the
+site, installation, generation, parser and per-source field policy. Batch
+admission and duplicate checks are transactional. Replays verify the stored
+entries before returning the original metadata receipt. Metadata is isolated
+from raw receipts, evidence search and detection. Admin endpoints expose
+bounded counts and entries. The original R49 HTTPS exchange passed capability
+and metadata receipt checks over real loopback TLS.
+
+The first B3 Central slice can publish and serve immutable, generation-bound
+profiles containing enabled built-in rules. Publication is admin/CSRF
+protected. Fetch verifies the shared Probe grant and the package chain.
+
+Remaining B work includes local raw/collector runtime integration, B3 finding
+sync, B4 raw evidence and real collector qualification, B5/B6 managed authority transfer
+and lifecycle. Preserve the existing E4 guard. Its release proof now also
+pins the Probe mode and metadata admission implementation. See [Probe setup](PROBE.md).
+
+## E4 Dashboard rollback guard — 2026-12-14
+
+Split systemd deployment now pins the approved site-viewer implementation to
+a root-owned start policy outside the release tree. An independent launcher
+validates the protected Python files before loading any application module.
+The persistent drop-in overrides the legacy direct dashboard command even
+when an older installer rewrites the main unit. The combined service stays
+blocked. Uninstall retains the policy and drop-ins with the database.
+
+Runtime failure exits with status 78. Incomplete source, older authorization
+or an unapproved protected-file change cannot start through the launcher.
+Every approved release that changes a protected file needs a refreshed
+`dashboard-start-compat.json`. The source artifact builder verifies it.
+Schema remains 45. A direct invocation of an old script is outside this
+systemd boundary. Production still requires the Linux service rollback drill.
+Local acceptance passed 229 cases, with one Linux ownership test skipped on
+Windows. Four installer shell files passed Bash syntax checks. A guarded real
+Dashboard on loopback preserved the site account's denial on the global log
+API against a temporary schema 45 database.
+
+## E1–E4 local acceptance and site access — 2026-12-14
+
+Schema 45 includes a read-only Site workspace with administrator-assigned sites,
+live logs, alert and evidence links, scoped CSV and sealed archive occurrences.
+The authorization basis is the existing committed Probe event receipt. The
+global authentication guard blocks other authenticated pages and APIs for
+site viewers. An unassigned or revoked account receives no site data. New SSO
+accounts can be site-only from first login. See [Site access](SITE_ACCESS.md).
+
+Local verification exercised two assigned receipt slots, 512 synthetic Probe
+events, commit-before-ACK replay and completion of the four normal check stages.
+A fresh PostgreSQL restore preserved grants, registry, raw evidence and exact
+batch ACKs. Original R49 enrollment and upload network functions passed actual
+loopback TLS with a fixture CA. The client rejected an untrusted certificate.
+Two older archive tests now verify schema 45 evidence behavior instead of
+retired rollup tables or Dashboard source text.
+The combined destination suite passed 205 checks, including 22 on native
+PostgreSQL, with all listed ATT&CK, Cloudflare and Detection/Correlation cases.
+
+Target hardware, full Linux collector, deployed TLS chain, live inputs and
+notifications, physical recovery and E4.1 POSIX release remain target-environment
+gates. Enable and verify the persistent Dashboard rollback guard before
+using site viewer accounts in deployment. Existing ATT&CK, Cloudflare and
+Detection/Correlation code remain in the destination regression.
+
+## Standard Probe v1 on schema 45 — 2026-12-14
+
+The ordinary R49 Probe wire contracts are connected to the mini-SIEM
+administrator control API, audited registry, disk journal and Listener
+transaction. Enroll and approve, rotate credentials, publish desired
+configurations, receive heartbeats with applied revisions, and store trusted
+site/Probe identity and sender-reported provenance alongside raw evidence.
+The source receipt remains authoritative. The Dashboard returns a success
+receipt only after the Listener commits; already journaled work can finish
+after disable. See [Probe setup and operation](PROBE.md).
+
+Acceptance passed 147 selected tests, including 21 native PostgreSQL tests.
+The split Dashboard/Listener roles submitted and replayed a 256-event batch
+with exactly 256 projected events, receipts and pending work rows. An isolated
+pg_dump and pg_restore preserved its schema contract, Probe identity, exact
+batch receipt and origin-to-raw evidence references. E1 target hardware, E2
+across-host recovery, E3 live inputs and E4 POSIX qualification remain open.
+Probe v1 admission is explicitly opt-in, and a real R49 device over TLS is a
+separate acceptance gate. Managed Probe delivery remains open. The site viewer
+scope and local verification are described above.
+
+## Multi-source telemetry, managed windows and alert delivery
+
+Continued schema 45. ATT&CK accepts up to four selected sources with independent
+cursors, shared time and plan pins, fair one-page resume, per-source evidence
+and aggregate history. Managed threshold and ordered sequence share the normal
+rule transaction, preserve exact evidence IDs, and partition group identities
+by collector. The existing monitor handles one absence alert per outage and
+defers when the rule queue is stale.
+
+Existing alert delivery claims and records intent in the database before network
+I/O. Definitive rejection can retry under bounded policy. Uncertain delivery
+requires reconciliation. The same worker supports an optional certificate-checked,
+metadata-only SMTPS transport. Held correlation deliveries require a current
+evidence review and explicit administrator approval. No release or live provider
+claims are implied.
+
+The compatible Probe SQLite fix is integrated. The R49 managed runtime uses
+migrations 46/47. The standard schema 45 adapter above reuses existing tables.
+See `EH_DESIGN_TRANSFER.md` for the remaining E1–E4 acceptance gates.
+
+The final selected regression passed 173 cases, including 20 native PostgreSQL
+cases. Synthetic relay and ticket fixtures exercised durable intent and
+uncertain-delivery review. E1.1 reconciled 256 receipts and the separate
+rules/IOC/forward stages. An actual pg_dump/pg_restore into a new database on
+the isolated PostgreSQL host preserved schema 45 and the alert → raw evidence →
+receipt chain. Whole-host failover, live provider delivery, and POSIX
+installation and rollback are separate gates.
+
 ## EH transfer continuation and Probe candidate — 2026-12-13
 
 Schema 45 remains the source baseline. Cloudflare WAF is an existing cloud

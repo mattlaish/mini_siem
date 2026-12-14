@@ -10,8 +10,8 @@ the same pattern as the AI triage worker (poll the DB, act, record):
 
   TicketWorker — watches for new alerts at/above a severity threshold
       and POSTs each one to your ticketing system's REST API (Jira,
-      ServiceNow, Zammad, osTicket, generic webhook...). The alert row
-      records the ticket status/reference so nothing is sent twice.
+      ServiceNow, Zammad, osTicket, generic webhook...) or submits metadata
+      to the configured TLS mail relay. Durable intent controls retries.
       Uses a JSON body template with {{placeholders}} so it can match
       whatever shape your ticket API expects.
 
@@ -35,11 +35,13 @@ import time
 import urllib.request
 import urllib.error
 import urllib.parse
+import uuid
 from datetime import datetime, timezone
 
 import severity as severity_mod
 import outbound
 import ticket_delivery
+import alert_mail
 
 
 def _now():
@@ -178,7 +180,6 @@ class ReportScheduler:
         self.check_interval = check_interval
         self.lease = lease                     # optional () -> bool (leases.LeaseKeeper)
         self._stop = threading.Event()
-        self._recover_after = 0
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -279,6 +280,7 @@ class TicketWorker:
         self.max_attempts = max_attempts
         self.lease = lease                     # optional () -> bool (leases.LeaseKeeper)
         self._stop = threading.Event()
+        self._recover_after = 0
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -298,7 +300,7 @@ class TicketWorker:
                 print(f"[tickets] cycle error: {exc}")
 
     def _cycle(self):
-        # Only the lease holder sends tickets, so two processes never send one twice.
+        # The lease limits duplicate scans. Each delivery also needs a row claim.
         if self.lease is not None and not self.lease():
             return 0
         return self.run_once()
@@ -347,10 +349,14 @@ class TicketWorker:
                 try:
                     current = self.get_settings()
                     if current.get("enabled") and ticket_delivery.target(current) == intent["target"]:
-                        code, text = _http(st["url"], method=st.get("method") or "POST", headers=headers, body=body)
+                        if st.get("transport") == "smtp":
+                            code, reference = alert_mail.send(st["smtp"], body, intent["identity"])
+                            text = ""
+                        else:
+                            code, text = _http(st["url"], method=st.get("method") or "POST", headers=headers, body=body)
                     else:
                         text = ""
-                    if code is not None and 200 <= code < 300:
+                    if code is not None and 200 <= code < 300 and st.get("transport") != "smtp":
                         try:
                             reply = json.loads(text)
                         except (ValueError, RecursionError):
@@ -373,7 +379,15 @@ class TicketWorker:
         """Send a sample payload; returns (ok, detail)."""
         st = self.get_settings()
         if not st.get("url"):
-            return False, "No ticket API URL configured."
+            return False, "No delivery destination configured."
+        if st.get("transport") == "smtp":
+            body = json.dumps({"alert_id": 0, "rule": "test_connection", "severity": "informational",
+                               "created_at": _now(), "evidence_count": 0})
+            try:
+                code, _ = alert_mail.send(st["smtp"], body, uuid.uuid4().hex)
+                return 200 <= code < 300, f"SMTP {code}"
+            except Exception:
+                return False, "TLS email connection failed or outcome is uncertain"
         sample = {"id": 0, "created_at": _now(), "rule_name": "test_connection",
                   "severity": "informational", "source_ip": "203.0.113.1",
                   "description": "mini-SIEM ticket API test — safe to close.",
@@ -386,8 +400,8 @@ class TicketWorker:
                                headers=headers, body=body)
             ok = 200 <= code < 300
             return ok, f"HTTP {code}"
-        except Exception as exc:
-            return False, f"{type(exc).__name__}: {exc}"
+        except Exception:
+            return False, "Delivery connection failed"
 
 
 # ==========================================================================

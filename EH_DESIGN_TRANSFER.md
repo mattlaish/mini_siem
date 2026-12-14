@@ -12,12 +12,12 @@ Mini-SIEM records its own acceptance results.
 | Specification | Reuse in mini-SIEM | Implemented in this slice | Open gap |
 | --- | --- | --- | --- |
 | ATT&CK catalog and mapping | Managed rule config revision, app_config, admin role, CSRF, audit and navigation | Offline pinned Enterprise STIX technique projection, exact rule revision plus canonical digest, admin review, drift/disabled and unmapped status, protected CSV | Formal catalog deployment and relationship validation for tactics, strategies, analytics and data components; tactic layout, historical rule links and additional reviewed mapping origins |
-| ATT&CK telemetry and gaps | Existing hot logs, fields, source inventory, approved config, normalizer, search and evidence IDs | Explicit single-source receive-time inventory, persisted keyset resume, completed snapshots and exact-plan comparison, bounded same-event rule evidence and diagnostics | Multisource runs, site-specific applicability/review and detailed diagnostics; fuller native and deployment qualification |
+| ATT&CK telemetry and gaps | Existing hot logs, fields, source inventory, approved config, normalizer, search and evidence IDs | One to four explicitly selected sources share a fixed receive-time scope. Each has its own durable keyset cursor, evidence and gap output. Completed per-source hashes bind the combined history. | Site-specific applicability review, broader formal load and historical validation |
 | Cloudflare GraphQL | Cloud log connection UI/API, restricted HTTPS transport, poller manager/lease, encrypted secret, journal, receipt/work and indexed JSON ingestion | Disabled-by-default saved WAF adapter, old-first bounded catch-up, fixed scope, atomic listener checkpoint/receipt/evidence transaction, canonical IP and read-only preview | Owner-approved live provider qualification, broader lifecycle testing, manual forced poll and trusted historical display |
-| Managed Detection | Existing rules, all-event field match, Windows normalized fields, simulator, schedules/maintenance exceptions, durable rules stage | Bounded condition tree and audited immutable per-entry rule exclusions with fail-open validation | Visual compound builder, immutable active managed rule revisions and general threshold/sequence/absence |
+| Managed Detection | Existing rules, all-event field match, Windows normalized fields, simulator, schedules/maintenance exceptions, durable rules stage | Bounded condition trees, audited rule exclusions, durable threshold and ordered two-step sequence, plus explicit source/host absence on the existing health monitor; completed windows preserve original evidence IDs. | Broader live source, out-of-order and load qualification; existing configuration history remains the revision authority |
 | SAAC | Existing identity policy, row lock, evidence revisions, alert API and notifications | Per-rule choice to open a separate alert after review; original review/reopen behavior retained for existing settings | Exact approved high-risk classifications including membership batch, source identity and time buckets, completed evidence sets, stronger review binding and lifecycle/notification race qualification |
 | Multi-detection incidents | Existing correlation helpers, investigation UI, alerts, event_work, ticket worker and audit | Durable second-layer distinct/combination/mixed policies on managed single-event matches and explicit exclusions; held incidents and evidence links | Completed-threshold input, shared revisions and independent deployed load/late-arrival qualification, optional approved delivery |
-| Notification and HLP | Existing workflow, browser notices, TicketWorker and retry | Same configured behavior for new alerts | Transactional notification receipt qualification; optional approved HLP versus existing ticket delivery contract |
+| Notification and HLP | Existing workflow, browser notices, TicketWorker and retry | Durable intent/claim before I/O, accepted/rejected/uncertain lifecycle, metadata-only SMTPS option, bounded retry, operator reconciliation and exact evidence review before approving held correlation delivery. | Live SMTP/ticket receivers and independently signed HLP integration |
 
 ## Implementation roadmap
 
@@ -100,3 +100,66 @@ Mini-SIEM records its own acceptance results.
   `R49-Standard-Delivery-Masked-Lifecycle-Integrated-Complete-Source-NO-GO.zip`.
   CRC and 776 exact manifest entries verified. Source adoption remains behind
   native acceptance of the EH transfer and a schema 45 dependency review.
+
+## Managed windows and alert delivery
+
+- In an existing custom rule, set execution JSON below the rule predicate.
+  Use `{"mode":"threshold","seconds":300,"count":5,"group_fields":["source.ip"]}`
+  for repeated receipt-time matches. Use
+  `{"mode":"sequence","seconds":300,"group_fields":["host.name"],"then":{"field":"field.action","op":"eq","value":"deny"}}`
+  for an ordered second step. The selected rule has the first step. Both
+  window modes require an exact collector source and grouping identity.
+  Use `{"mode":"absence","seconds":600,"targets":[{"source":"collector-1","host":"server-1"}]}`
+  to expect the rule's predicate from a source and optional exact hostname.
+  Absence latches once per outage and a later receipt clears the latch.
+  The monitor defers when old rule work is pending.
+- In ATT&CK Coverage enter up to four source names on separate lines. The same
+  bounds and catalog/rule pins apply across the group. Each resume advances
+  one page for the least advanced source. Group completion requires every source
+  to finish. Negative findings from incomplete or past windows are withheld.
+- Alert Delivery shows database-backed ticket states and distinguishes explicit
+  rejection from unknown delivery. Unknown outcomes require receiver verification
+  before recording a reference. Approval of a held correlation incident requires
+  review of its current evidence revision. Existing general HTTP templates
+  continue to work. Protected windows, protected SAAC and correlation send metadata.
+- For the optional SMTPS transport set the dashboard service environment
+  `MINISIEM_ALERT_DELIVERY_TRANSPORT=smtp`, `MINISIEM_ALERT_SMTP_HOST`,
+  `MINISIEM_ALERT_SMTP_FROM` and `MINISIEM_ALERT_SMTP_TO`. Optional
+  `MINISIEM_ALERT_SMTP_USER` and `MINISIEM_ALERT_SMTP_PASSWORD` must be set
+  together. The same existing delivery enable setting controls dispatch.
+  The mail relay requires TLS on port 465 and the existing outbound allowlist
+  for an internal relay. It receives metadata and a stable Message-ID.
+  SMTP acceptance indicates relay acceptance. Verify mailbox delivery separately.
+
+## Probe compatibility and enterprise handoff
+
+- The integrated Probe source remains the audited comparison baseline with
+  all 776 manifest hashes matching. Its central migrations 46/47 install
+  the sensor registry, raw provenance and control-plane state. The destination's
+  standard Probe adapter now uses the existing schema 45 registry storage,
+  receipts and Listener workflow. [Probe setup](PROBE.md) describes the
+  supported wire operations and the opt-in TLS boundary.
+- Adopted the schema 45-compatible SQLite initialization and nested
+  archive/maintenance default merges from the Probe comparison. Fresh SQLite
+  uses incremental auto-vacuum before WAL; an existing database keeps its mode.
+- E1.1 starts with receipt reconciliation on an isolated PostgreSQL fixture.
+  E1.2 still needs the intended deployment hardware and representative burst
+  profile and concurrent operator searches. E2 restore/failover, E3 live
+  source and relay qualification, and E4 Linux packaging remain independent
+  acceptance gates. None may replace or remove the three EH behavior contracts.
+- E1.1 fixture result: 256 submitted, accepted and recorded receipts; rules,
+  IOC and forward stages each completed 256. Replayed one batch before journal
+  ACK. Drain was 9.054 s, batch-commit p95 251.942 ms and typed-query p95
+  1.392 ms. Two source assignments and two worker instances ran in one process.
+  This workload contains no configured managed correlation policy or external
+  deliveries.
+- E2.2 local backup/restore sanity passed using an actual PostgreSQL custom
+  archive and a fresh target database on the isolated host. An alert's
+  exact raw event and committed receipt survived restore, with schema 45.
+  This is short same-host evidence; the complete multi-resource restore and
+  site RPO/RTO remain open.
+- Combined destination qualification passed 173 selected checks, including
+  20 native PostgreSQL tests before Probe integration. The Probe suite and
+  selected destination regression then passed 147 checks, including 21 native
+  PostgreSQL cases. The new split-role drill reconciled 256 Probe events,
+  and the E2 restore preserved the Probe registry and receipt evidence.

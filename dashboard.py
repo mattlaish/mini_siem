@@ -63,6 +63,7 @@ _CSRF_EXEMPT_ENDPOINTS = {
     "do_login",       # no authenticated session exists yet
     "saml_acs",       # legitimate cross-site POST from the identity provider
     "api_ingest",     # machine-to-machine endpoint authenticated by API key
+    "probes.machine",  # dedicated HTTPS bearer boundary
     "dashboard_connector.reject_mutation",  # bearer boundary; always rejects writes
 }
 
@@ -4020,6 +4021,8 @@ def _register_split_blueprints():
     from web_blueprints import ioc_feeds as feed_routes
     from web_blueprints import detection as detection_routes
     from web_blueprints import workflow as workflow_routes
+    from web_blueprints import probes as probe_routes
+    from web_blueprints import site_access as site_access_routes
     import dashboard_connector
 
     services = SimpleNamespace(
@@ -4030,7 +4033,8 @@ def _register_split_blueprints():
         llm_from_config=_llm_from_config, secretbox_master=_secretbox_master,
     )
     for module in (ai_routes, db_health_routes, user_routes, report_routes,
-                   ticket_routes, feed_routes, detection_routes, workflow_routes):
+                   ticket_routes, feed_routes, detection_routes, workflow_routes, probe_routes,
+                   site_access_routes):
         module.configure(services)
         app.register_blueprint(module.bp)
 
