@@ -18,6 +18,19 @@ def normalize(value) -> str:
     return str(value or "new").strip().lower()
 
 
+class TransitionError(ValueError):
+    """A status change the workflow does not allow, worded for analysts."""
+
+    def __init__(self, current, target):
+        self.current, self.target = current, target
+        super().__init__(f"Alert is {current} and cannot move to {target}")
+
+    @property
+    def reason(self):
+        """Short form used per alert in bulk results."""
+        return f"is {self.current}; cannot move to {self.target}"
+
+
 def validate_transition(current, target) -> tuple[str, str]:
     current = normalize(current)
     target = normalize(target)
@@ -26,5 +39,5 @@ def validate_transition(current, target) -> tuple[str, str]:
     if target not in STATES:
         raise ValueError(f"invalid alert workflow status: {target}")
     if target != current and target not in TRANSITIONS.get(current, set()):
-        raise ValueError(f"invalid alert workflow transition {current} -> {target}")
+        raise TransitionError(current, target)
     return current, target

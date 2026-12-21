@@ -226,18 +226,19 @@ def _page(conn, job, config):
         stamp, log_id = job["cursor"]
         boundary = " AND (received_at>? OR (received_at=? AND id>?))"
         params.extend([stamp, stamp, log_id])
-    rows = conn.execute("SELECT id,received_at,source_ip,hostname,app_name,format,severity,"
-                        "substr(message,1,65536) AS message FROM logs "
-                        "WHERE peer_ip=? AND received_at>=? AND received_at<? AND id<=?" + boundary
-                        + " ORDER BY received_at,id LIMIT ?", (*params, PAGE + 1)).fetchall()
+    page_sql = ("SELECT id,received_at,source_ip,hostname,app_name,format,severity,"
+                "substr(message,1,65536) AS message FROM logs "
+                "WHERE peer_ip=? AND received_at>=? AND received_at<? AND id<=?" + boundary
+                + " ORDER BY received_at,id LIMIT ?")       # fixed fragments; values bound
+    rows = conn.execute(page_sql, (*params, PAGE + 1)).fetchall()
     batch = rows[:PAGE]
     ids = [row["id"] for row in batch]
     by_event = {}
     truncated = set()
     if ids:
-        entries = conn.execute("SELECT log_id,field,substr(value,1,?) AS value FROM log_fields WHERE log_id IN ("
-                               + placeholders(len(ids)) + ") ORDER BY log_id,id LIMIT ?",
-                               (MAX_FIELD_CHARS + 1, *ids, MAX_FIELD_ROWS + 1)).fetchall()
+        fields_sql = ("SELECT log_id,field,substr(value,1,?) AS value FROM log_fields WHERE log_id IN ("
+                      + placeholders(len(ids)) + ") ORDER BY log_id,id LIMIT ?")
+        entries = conn.execute(fields_sql, (MAX_FIELD_CHARS + 1, *ids, MAX_FIELD_ROWS + 1)).fetchall()
         if len(entries) > MAX_FIELD_ROWS:
             job["status"] = "LIMITED"
             return

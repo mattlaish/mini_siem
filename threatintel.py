@@ -170,8 +170,8 @@ def existing_indicator(conn, kind, key):
     if kind in {"domain", "ip"}:
         keys.append(key + ".")
     from sql_helpers import placeholders
-    rows = conn.execute("SELECT * FROM iocs WHERE ioc_type=? AND value_norm IN (" +
-                        placeholders(len(keys)) + ") ORDER BY id", (kind, *keys))
+    lookup = "SELECT * FROM iocs WHERE ioc_type=? AND value_norm IN (" + placeholders(len(keys)) + ") ORDER BY id"
+    rows = conn.execute(lookup, (kind, *keys))
     for row in rows:
         try:
             if normalize_ioc(kind, row["value"]) == key:

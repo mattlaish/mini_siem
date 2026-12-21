@@ -1,5 +1,45 @@
 # AI Handover Prompt - mini-SIEM
 
+## Review fixes on schema 45 — 2026-12-21 (cloud session, branch claude/test-onxon1)
+
+From the 2026-12-16 review of 28e706a. No new migration number; owner setup
+and `tools/postgres_upgrade_existing.py` re-apply the idempotent DDL.
+
+- Site workspace no longer scans `ingest_receipts` (no usable index, grew
+  forever). New `log_sites(log_id, site_id, received_at, committed_at,
+  receipt_id, payload_sha256)`, written in the Probe commit transaction,
+  indexed `(site_id, log_id, received_at)`. Search is one index range scan per
+  site; evidence and alert checks are primary-key lookups. Owner setup fills it
+  once from earlier Probe receipts. It is also the permanent Probe proof of
+  origin (PROBE.md, SITE_ACCESS.md updated).
+- Receipts are kept 30 days (`event_work.RECEIPT_RETENTION_DAYS`) with an
+  index on `committed_at`. PostgreSQL: SECURITY DEFINER
+  `minisiem_prune_ingest_receipts`, EXECUTE for maintenance only, called by the
+  daily partition maintenance job; both privilege checkers verify it. SQLite:
+  Dashboard `ReceiptRetention` worker. INGEST.md states the one replay edge
+  (Listener down >30 days with a committed, unacknowledged batch).
+- Re-applied the 2026-11-14 fixes that were not in main: non-blocking source
+  summary trigger (deadlock reproduced before, gone after), device-keyed silent
+  sources with maintenance pruning, full-window playbooks with coverage, and
+  stepped all-history search.
+- Work queue layout unchanged on purpose: measured on PostgreSQL 16 over
+  insert/three updates/delete, moving the JSON out of line (no effect below
+  ~2 KB rows) or into a separate table (-38% to +21% WAL depending on size)
+  gave no consistent gain. Full-page writes and index entries dominate.
+- Unknown account roles now fail closed (403, session cleared) instead of
+  being read as viewer. Bulk workflow skips say "is closed; cannot move to
+  acknowledged" again; single changes say "Alert is new and cannot move to
+  closed". Ticket confirmation uses MS.form instead of native prompt().
+- Static scan back to 8 HIGH (pre-existing db.py); SQL text is built in
+  variables/constants before execute(). Release proof
+  `dashboard-start-compat.json` refreshed for changed protected files — review
+  before merging, since it approves them for guarded Dashboard start.
+
+Validation: full suite 35 failed / 658 passed vs 40 / 641 on 28e706a; all 35
+remaining failures pre-existing, the restore/workflow/prompt/notification
+tests fixed. PostgreSQL 16 integration 28 PASS (incl. a pre-existing failure
+fixed: missing init_auth). No load benchmark.
+
 ## Track B5 host isolation and pending work
 
 The pinned Intelligent kit now includes a separate Linux B5 controller and

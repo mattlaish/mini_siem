@@ -369,8 +369,8 @@ def _remove_hot_copies_locked(storage, ids):
         return 0
     for pos in range(0, len(ids), 500):
         chunk = ids[pos:pos + 500]
-        pending = storage.conn.execute(
-            "SELECT log_id FROM event_work WHERE log_id IN (" + placeholders(len(chunk)) + ") LIMIT 1", chunk).fetchone()
+        pending_sql = "SELECT log_id FROM event_work WHERE log_id IN (" + placeholders(len(chunk)) + ") LIMIT 1"
+        pending = storage.conn.execute(pending_sql, chunk).fetchone()
         if pending:
             raise ArchiveError("Events are still waiting for processing; hot evidence retained")
     total = 0

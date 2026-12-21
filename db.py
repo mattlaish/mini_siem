@@ -71,7 +71,7 @@ RUNTIME_REQUIRED_TABLES = (
     "audit_log", "log_fields", "api_keys", "schema_migrations", "ai_usage_audit",
     "runtime_stats", "archive_segments", "archive_occurrence_catalog", "log_source_last_seen",
     "security_events", "assets", "identities",
-    "ingest_receipts", "event_work",
+    "ingest_receipts", "event_work", "log_sites",
     "dashboard_reader_tokens", "dashboard_export_counters",
     "dashboard_export_records", "dashboard_export_snapshots",
     "dashboard_export_snapshot_records",
@@ -590,6 +590,8 @@ def _schema_statements(backend: str):
     from event_work import schema_statements as event_work_schema
     stmts.extend(event_work_schema())
     if backend == "postgres":
+        from event_work import postgres_schema_statements as event_work_pg
+        stmts.extend(event_work_pg())
         from storage_stats import postgres_schema_statements as stats_schema
         stmts.extend(stats_schema())
         stmts.extend([

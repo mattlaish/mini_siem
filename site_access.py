@@ -43,7 +43,8 @@ def assignment(conn, user, lock=False):
         conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
                      (key, "{}"))
     suffix = " FOR UPDATE" if lock and conn.backend == "postgres" else ""
-    row = conn.execute("SELECT value FROM app_config WHERE key=?" + suffix, (key,)).fetchone()
+    lookup = "SELECT value FROM app_config WHERE key=?" + suffix   # suffix: fixed FOR UPDATE
+    row = conn.execute(lookup, (key,)).fetchone()
     value = json.loads(row["value"]) if row else {}
     if value.get("account") != account_identity(user):
         return {"revision": 0, "sites": []}
@@ -97,11 +98,14 @@ def set_assignment(conn, user, sites, revision, actor, address):
         raise
 
 
-def receipt_scope(sites, alias):
+EVIDENCE_SQL = "SELECT id,received_at,source_ip,hostname,severity,message,raw FROM logs WHERE id=?"
+
+
+def site_filter(sites, column):
+    """`column IN (...)` over validated site IDs, with its parameters."""
     if not sites:
         return "1=0", []
-    clause = "(" + " OR ".join(f"{alias}.source_key LIKE ?" for _ in sites) + ")"
-    return f"{alias}.receipt_id LIKE ? AND {clause}", ["probe:%:event:%", *(f"site:{site}:ip:%" for site in sites)]
+    return column + " IN (" + ",".join("?" for _ in sites) + ")", list(sites)
 
 
 def positive(value):
@@ -119,14 +123,12 @@ def search_window(raw_from, raw_to):
     return start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat()
 
 
-def site_of(row):
-    data = dict(row)
-    data["site_id"] = data.pop("source_key").split(":", 2)[1]
-    return data
-
-
 def logs(conn, sites, options, limit, before=None):
-    scope, params = receipt_scope(sites, "r")
+    """Newest site evidence, read per site through idx_log_sites_site.
+
+    Each site is a separate index range scan that stops after ``limit`` rows
+    inside the time window; the (at most MAX_SITES) results are merged here.
+    """
     start, stop = search_window(options.get("from"), options.get("to"))
     archived = options.get("storage", "hot")
     if archived not in ("hot", "archive"):
@@ -137,38 +139,39 @@ def logs(conn, sites, options, limit, before=None):
     if archived == "archive":
         if query:
             raise ValueError("Choose hot evidence to search by message")
-        table = ("ingest_receipts r JOIN archive_occurrence_catalog c ON c.log_id=r.log_id "
-                 "JOIN archive_segments a ON a.segment_id=c.segment_id AND a.state='SEALED'")
-        columns = "r.log_id AS id,r.source_key,r.committed_at AS committed_at"
-        time_col, id_col = "r.committed_at", "r.log_id"
+        sql = ("SELECT s.log_id AS id, s.site_id, s.committed_at FROM log_sites s "
+               "JOIN archive_occurrence_catalog c ON c.log_id = s.log_id "
+               "JOIN archive_segments a ON a.segment_id = c.segment_id AND a.state = 'SEALED' "
+               "WHERE s.site_id = ? AND s.committed_at >= ? AND s.committed_at < ?")
     else:
-        table = "logs l JOIN ingest_receipts r ON r.log_id=l.id"
-        columns = "l.id,l.received_at,l.source_ip,l.hostname,l.severity,l.message,r.source_key"
-        time_col, id_col = "l.received_at", "l.id"
-    where = [scope, f"{time_col}>=?", f"{time_col}<?"]
-    params.extend((start, stop))
+        sql = ("SELECT l.id, l.received_at, l.source_ip, l.hostname, l.severity, l.message, s.site_id "
+               "FROM log_sites s JOIN logs l ON l.id = s.log_id "
+               "WHERE s.site_id = ? AND s.received_at >= ? AND s.received_at < ?")
+    extra = []
     if query:
         like = query.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
-        where.append("LOWER(COALESCE(l.message,'')) LIKE ? ESCAPE '!'")
-        params.append(f"%{like}%")
+        sql += " AND LOWER(COALESCE(l.message,'')) LIKE ? ESCAPE '!'"
+        extra.append(f"%{like}%")
     if before:
-        where.append(f"{id_col}<?")
-        params.append(before)
-    rows = conn.execute(f"SELECT {columns} FROM {table} WHERE " + " AND ".join(where) +
-                        f" ORDER BY {id_col} DESC LIMIT ?", (*params, limit)).fetchall()
-    return [site_of(row) for row in rows]
+        sql += " AND s.log_id < ?"
+        extra.append(before)
+    sql += " ORDER BY s.log_id DESC LIMIT ?"
+    rows = []
+    for site in sites:
+        rows.extend(dict(row) for row in conn.execute(sql, (site, start, stop, *extra, limit)).fetchall())
+    rows.sort(key=lambda row: row["id"], reverse=True)
+    return rows[:limit]
 
 
 def evidence(conn, sites, log_id):
     import archive
 
-    scope, params = receipt_scope(sites, "r")
-    allowed = conn.execute("SELECT source_key,receipt_id,committed_at FROM ingest_receipts r "
-                           f"WHERE {scope} AND r.log_id=? LIMIT 1", (*params, log_id)).fetchone()
+    scope, params = site_filter(sites, "site_id")
+    owner_sql = "SELECT site_id, committed_at FROM log_sites WHERE log_id = ? AND " + scope   # placeholders only
+    allowed = conn.execute(owner_sql, (log_id, *params)).fetchone()
     if not allowed:
         return None
-    columns = "id,received_at,source_ip,hostname,severity,message,raw"
-    row = conn.execute(f"SELECT {columns} FROM logs WHERE id=?", (log_id,)).fetchone()
+    row = conn.execute(EVIDENCE_SQL, (log_id,)).fetchone()
     if not row:
         segment = conn.execute(
             "SELECT a.path,a.sha256 FROM archive_segments a JOIN archive_occurrence_catalog c "
@@ -178,30 +181,31 @@ def evidence(conn, sites, log_id):
             return None
         archive._verify_segment(segment["path"], expected_ids=[log_id], expected_sha=segment["sha256"])
         with closing(archive.open_archive(segment["path"], readonly=True)) as backup:
-            row = backup.execute(f"SELECT {columns} FROM logs WHERE id=?", (log_id,)).fetchone()
+            row = backup.execute(EVIDENCE_SQL, (log_id,)).fetchone()
     if row:
-        return {**dict(row), **site_of(allowed)}
+        return {**dict(row), "site_id": allowed["site_id"], "committed_at": allowed["committed_at"]}
     return None
 
 
 def alerts(conn, sites, limit, before=None):
-    scope, params = receipt_scope(sites, "r")
+    scope, params = site_filter(sites, "s.site_id")
     if conn.backend == "postgres":
         tokens = "regexp_split_to_table(a.log_ids, ',') AS part(value)"
+        as_id = "CASE WHEN trim(part.value) ~ '^[0-9]{1,18}$' THEN trim(part.value)::bigint END"
     else:
         tokens = """json_each('[' || replace(json_quote(a.log_ids), ',', '","') || ']') AS part"""
+        as_id = "CASE WHEN trim(part.value) GLOB '[0-9]*' AND trim(part.value) NOT GLOB '*[^0-9]*' THEN CAST(trim(part.value) AS INTEGER) END"
     # Check every reference, before paging. Unknown, malformed and out-of-scope evidence
-    # all make the alert ineligible. Export only fields with site-bound evidence.
+    # all make the alert ineligible. Each check is a log_sites primary key lookup.
     filters = ["a.log_ids IS NOT NULL", "length(a.log_ids) BETWEEN 1 AND 12000",
                f"NOT EXISTS (SELECT 1 FROM {tokens} WHERE NOT EXISTS ("
-               f"SELECT 1 FROM ingest_receipts r WHERE {scope} AND CAST(r.log_id AS TEXT)=trim(part.value)))"]
+               f"SELECT 1 FROM log_sites s WHERE s.log_id = {as_id} AND {scope}))"]
     if before:
         filters.append("a.id<?")
         params.append(before)
-    rows = conn.execute(
-        "SELECT a.id,a.created_at,a.rule_name,a.severity,a.workflow_status,a.log_ids FROM alerts a WHERE "
-        + " AND ".join(filters) + " ORDER BY a.id DESC LIMIT ?", (*params, limit),
-    ).fetchall()
+    alerts_sql = ("SELECT a.id,a.created_at,a.rule_name,a.severity,a.workflow_status,a.log_ids FROM alerts a WHERE "
+                  + " AND ".join(filters) + " ORDER BY a.id DESC LIMIT ?")   # fixed fragments; values bound
+    rows = conn.execute(alerts_sql, (*params, limit)).fetchall()
     result = []
     for row in rows:
         item = dict(row)

@@ -206,5 +206,5 @@ def test_ui_contracts_for_labels_groups_guard_and_notifications():
     # page title matches the sidebar label
     assert "{% block page_title %}Threat Intelligence{% endblock %}" in (ROOT / "templates" / "threatintel.html").read_text(encoding="utf-8")
     # background-tab check: hidden only, opt-in notifications, background header
-    assert "if (!document.hidden || baselineId === null) return;" in app_js and "X-Background-Poll" in app_js
+    assert "if (MS.sessionEnded || !document.hidden || baselineId === null) return;" in app_js and "X-Background-Poll" in app_js
     assert 'id="notifyToggle"' in base and "Notification.requestPermission()" in app_js

@@ -1341,3 +1341,17 @@ with the existing grants, and the historical connector archive is preserved.
 - Validated 173 selected tests, a 256-event native receipt drill and native
   pg_dump/pg_restore evidence parity. Probe runtime dependencies on schema
   46/47, live delivery and the Linux deployment acceptance remain pending.
+
+## 2026-12-21 — Review fixes on schema 45
+
+Status: READY FOR OWNER REVIEW (branch `claude/test-onxon1`).
+
+- Site workspace reads new `log_sites` (indexed, permanent Probe provenance)
+  instead of scanning receipts; receipts kept 30 days and pruned daily.
+- Re-applied source-summary deadlock fix, device-keyed silent sources,
+  full-window playbooks and stepped all-history search.
+- Unknown roles fail closed; workflow skip wording restored; ticket
+  confirmation dialog; static scan back to 8 HIGH.
+- Owner upgrade re-applies the idempotent DDL; no new migration number.
+  Refresh split-role grants. Review the refreshed `dashboard-start-compat.json`.
+

@@ -237,6 +237,8 @@ def logout_user():
 
 
 # endpoints reachable without being logged in
+KNOWN_ROLES = ("admin", "analyst", "viewer", "site_viewer")
+
 PUBLIC_ENDPOINTS = {
     "login", "do_login", "logout", "static",
     "oauth_login", "oauth_callback",
@@ -298,7 +300,15 @@ def make_guard(app):
             if request.path.startswith("/api/"):
                 return jsonify(error="Session revoked; sign in again"), 401
             return redirect(url_for("login", next=request.path))
-        g.auth_role = user["role"] if user["role"] in ("admin", "analyst", "viewer", "site_viewer") else "viewer"
+        if user["role"] not in KNOWN_ROLES:
+            # Fail closed: a role this release does not know (for example one
+            # written by a newer release) must never be read as "viewer".
+            current_app.logger.warning("Refusing session for unrecognized role")
+            session.clear()
+            if request.path.startswith("/api/"):
+                return jsonify(error="This account's role is not supported by this version"), 403
+            return redirect(url_for("login"))
+        g.auth_role = user["role"]
         session["role"] = g.auth_role
         session["must_change"] = bool(user["must_change_password"])
 

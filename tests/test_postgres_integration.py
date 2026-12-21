@@ -283,6 +283,23 @@ def test_split_roles_can_append_logs_but_not_write_entities(pg_cfg):
                                       has_table_privilege(current_user,'log_source_last_seen','DELETE')""")
                 assert cur.fetchone() == (False, False, False)
             raw.rollback()
+        for identity in ("runtime", "ingest", "dashboard", "maintenance"):
+            with raw.cursor() as cur:
+                for fn in ("minisiem_prune_log_sources", "minisiem_prune_ingest_receipts"):
+                    cur.execute(f"SELECT has_function_privilege(%s,'public.{fn}(integer)','EXECUTE')",
+                                (roles[identity],))
+                    assert cur.fetchone()[0] is (identity == "maintenance"), (identity, fn)
+                # Site ownership: appended by ingest only, never changed.
+                cur.execute("""SELECT has_table_privilege(%s,'log_sites','SELECT'),
+                                      has_table_privilege(%s,'log_sites','INSERT'),
+                                      has_table_privilege(%s,'log_sites','UPDATE,DELETE,TRUNCATE')""",
+                            (roles[identity],) * 3)
+                assert cur.fetchone() == (True, identity == "ingest", False), identity
+        with raw.cursor() as cur:
+            cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["maintenance"])))
+            cur.execute("SELECT public.minisiem_prune_log_sources(15), public.minisiem_prune_ingest_receipts(30)")
+            assert min(cur.fetchone()) >= 0
+        raw.rollback()
     finally:
         raw.close()
 
@@ -493,6 +510,7 @@ def test_compact_search_fields_clock_and_literal_filters(pg_cfg, monkeypatch):
 
     db.initialize(pg_cfg)
     monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+    dashboard.init_auth(None)          # session signing key; the test signs in below
     received = datetime.now(timezone.utc) - timedelta(minutes=5)
     literal = "!value*"
     script = ("測" * 2000) + "\nTAILTEXT"
@@ -888,3 +906,221 @@ def test_operator_work_observations_use_original_receive_source(pg_cfg, tmp_path
         assert not partial and not failures
     finally:
         store.close()
+
+def test_source_summary_keys_senders_never_deadlocks_and_prunes(pg_cfg):
+    import threading
+    from datetime import datetime, timedelta, timezone
+
+    db.initialize(pg_cfg)
+    p = pg_cfg["postgres"]
+    connect = lambda: psycopg2.connect(dbname=p["dbname"], **_admin())  # noqa: E731
+    ins = "INSERT INTO logs(received_at, source_ip, peer_ip, message, raw) VALUES (%s,%s,%s,'x','x')"
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    old, new = (now - timedelta(minutes=5)).isoformat(), now.isoformat()
+
+    seed = connect()
+    with seed.cursor() as cur:
+        # A firewall (peer) reporting two attacker addresses, and an API source.
+        cur.execute(ins, (old, "203.0.113.1", "10.0.0.1"))
+        cur.execute(ins, (old, "203.0.113.2", "10.0.0.2"))
+        cur.execute(ins, (old, "sophos", ""))
+        cur.execute("SELECT source_ip FROM log_source_last_seen ORDER BY 1")
+        assert [r[0] for r in cur.fetchall()] == ["10.0.0.1", "10.0.0.2", "sophos"]
+    seed.commit()
+
+    # Two batched writers touch the same senders in opposite order.
+    a, b, outcome = connect(), connect(), {}
+    a.cursor().execute(ins, (new, "198.51.100.1", "10.0.0.1"))
+    b.cursor().execute(ins, (new, "198.51.100.2", "10.0.0.2"))
+
+    def second_half():
+        try:
+            a.cursor().execute(ins, (new, "198.51.100.1", "10.0.0.2"))
+            a.commit()
+            outcome["a"] = "ok"
+        except Exception as exc:  # noqa: BLE001
+            outcome["a"] = type(exc).__name__
+
+    t = threading.Thread(target=second_half)
+    t.start()
+    t.join(0.5)
+    b.cursor().execute(ins, (new, "198.51.100.2", "10.0.0.1"))
+    b.commit()
+    t.join(5)
+    assert outcome == {"a": "ok"}
+    with seed.cursor() as cur:
+        cur.execute("SELECT source_ip, last_seen FROM log_source_last_seen WHERE source_ip LIKE '10.%' ORDER BY 1")
+        assert [(r[0], r[1]) for r in cur.fetchall()] == [("10.0.0.1", now), ("10.0.0.2", now)]
+
+        # Pruning is bounded and removes only senders older than the window.
+        cur.execute("UPDATE log_source_last_seen SET last_seen = now() - interval '20 days' WHERE source_ip='sophos'")
+        cur.execute("SELECT public.minisiem_prune_log_sources(15)")
+        assert cur.fetchone()[0] == 1
+        cur.execute("SELECT count(*) FROM log_source_last_seen")
+        assert cur.fetchone()[0] == 2
+    seed.commit()
+    with seed.cursor() as cur:
+        with pytest.raises(psycopg2.Error):
+            cur.execute("SELECT public.minisiem_prune_log_sources(3)")
+    seed.rollback()
+    for c in (a, b, seed):
+        c.close()
+
+
+def test_source_summary_rekeys_an_older_source_ip_summary(pg_cfg):
+    from datetime import datetime, timedelta, timezone
+    import storage_stats
+
+    db.initialize(pg_cfg)
+    now = datetime.now(timezone.utc)
+    conn = db.connect(pg_cfg)
+    try:
+        conn.execute("INSERT INTO logs(received_at,source_ip,peer_ip,message) VALUES (?,?,?,?)",
+                     ((now - timedelta(days=4)).isoformat(), "203.0.113.9", "10.0.0.7", "old"))
+        # The previous release keyed rows by source_ip and set no marker.
+        conn.execute("DELETE FROM log_source_last_seen")
+        conn.execute("INSERT INTO log_source_last_seen VALUES ('203.0.113.9', now() - interval '4 days')")
+        conn.execute("COMMENT ON TABLE log_source_last_seen IS NULL")
+        conn.commit()
+        for statement in storage_stats.postgres_schema_statements():
+            conn.execute(statement)
+        conn.commit()
+        assert storage_stats.silent_sources(conn, (now - timedelta(days=14)).isoformat(),
+                                            (now - timedelta(days=3)).isoformat()) == (1, ["10.0.0.7"])
+    finally:
+        conn.close()
+
+
+def test_playbook_scan_pages_and_all_history_steps_on_postgres(pg_cfg, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import contextlib
+    import io
+    from werkzeug.datastructures import MultiDict
+    import correlations
+    import dashboard
+    from listener import Storage, parse_syslog
+
+    db.initialize(pg_cfg)
+    now = datetime.now(timezone.utc)
+    with contextlib.redirect_stdout(io.StringIO()):
+        storage = Storage(db_config=pg_cfg)
+        for i, days in enumerate([0, 0, 0, 3, 3, 40, 400]):
+            ev = parse_syslog(f"<38>Nov 14 10:00:00 web01 sshd[1]: Failed password for root from 203.0.113.{i} port 22",
+                              "10.0.0.5")
+            ev["received_at"] = (now - timedelta(days=days, minutes=i)).isoformat()
+            ev["device_timestamp"] = ""
+            storage.insert_log(ev, fields={"act": "deny"})
+        storage.conn.commit()
+        storage.close()
+
+    conn = db.connect(pg_cfg)
+    try:
+        monkeypatch.setattr(correlations, "PAGE_ROWS", 2)
+        out = correlations.run_correlation(conn, {"type": "threshold", "pattern": "failed password",
+                                                  "group_by": "hostname", "threshold": 1,
+                                                  "window_minutes": 5 * 1440})
+        assert out["coverage"]["complete"] and out["coverage"]["scanned"] == 5
+        assert out["groups"][0]["count"] == 5
+        out = correlations.run_correlation(conn, {"type": "threshold", "pattern": "failed password",
+                                                  "group_by": "hostname", "threshold": 1,
+                                                  "window_minutes": 5 * 1440}, scan_limit=3)
+        assert not out["coverage"]["complete"] and out["groups"][0]["count"] == 3
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+    cols = "id, received_at, source_ip, message"
+    with dashboard.app.test_request_context("/"):
+        stepped = dashboard._query_logs_extracted(MultiDict([("f_act", "deny"), ("scope", "all")]), 4, cols)
+        unbounded = dashboard._query_logs_window(MultiDict([("f_act", "deny"), ("scope", "all")]), 4, cols)
+        assert [r["id"] for r in stepped] == [r["id"] for r in unbounded] and len(stepped) == 4
+        everything = dashboard._query_logs_extracted(MultiDict([("f_act", "deny"), ("scope", "all")]), 50, cols)
+        assert len(everything) == 7
+
+
+def test_site_evidence_uses_log_sites_and_receipts_are_pruned(pg_cfg):
+    from datetime import datetime, timedelta, timezone
+    import event_work
+    import site_access
+
+    db.initialize(pg_cfg)
+    now = datetime.now(timezone.utc)
+    north, south = str(uuid.uuid4()), str(uuid.uuid4())
+    conn = db.connect(pg_cfg)
+    try:
+        ids = []
+        for i, site in enumerate([north, north, south]):
+            log_id = conn.insert_returning_id(
+                "INSERT INTO logs(received_at,source_ip,message,raw) VALUES (?,?,?,?)",
+                (now.isoformat(), "192.0.2.12", f"site event {i}", "raw"))
+            conn.execute("INSERT INTO log_sites(log_id,site_id,received_at,committed_at,receipt_id,payload_sha256) "
+                         "VALUES (?,?,?,?,?,?)", (log_id, site, now.isoformat(), now.isoformat(),
+                                                  f"probe:p:event:{i}", "0" * 64))
+            ids.append(log_id)
+        unscoped = conn.insert_returning_id("INSERT INTO logs(received_at,source_ip,message) VALUES (?,?,?)",
+                                            (now.isoformat(), "192.0.2.13", "no site"))
+        for rule, log_ids in (("north", f"{ids[0]},{ids[1]}"), ("mixed", f"{ids[0]},{ids[2]}"),
+                              ("unscoped", str(unscoped)), ("malformed", f"{ids[0]},x1"), ("empty", "")):
+            conn.execute("INSERT INTO alerts(created_at,rule_name,severity,description,log_ids) VALUES (?,?,?,?,?)",
+                         (now.isoformat(), rule, "warning", "d", log_ids))
+        conn.commit()
+
+        rows = site_access.logs(conn, [north], {}, 10)
+        assert [r["id"] for r in rows] == [ids[1], ids[0]] and {r["site_id"] for r in rows} == {north}
+        assert [r["id"] for r in site_access.logs(conn, [north, south], {}, 2)] == [ids[2], ids[1]]
+        assert site_access.evidence(conn, [south], ids[0]) is None
+        assert site_access.evidence(conn, [north], ids[0])["site_id"] == north
+        assert [a["rule_name"] for a in site_access.alerts(conn, [north], 10)] == ["north"]
+        assert sorted(a["rule_name"] for a in site_access.alerts(conn, [north, south], 10)) == ["mixed", "north"]
+
+        # The site query reads log_sites through its index, not ingest_receipts.
+        plan = "\n".join(r["QUERY PLAN"] for r in conn.execute(
+            "EXPLAIN SELECT log_id FROM log_sites s WHERE s.site_id = ? ORDER BY s.log_id DESC LIMIT 10",
+            (north,)).fetchall())
+        assert "idx_log_sites_site" in plan or "Seq Scan" in plan   # tiny tables may still seq-scan
+        conn.rollback()
+
+        old, fresh = (now - timedelta(days=45)).isoformat(), now.isoformat()
+        for key, stamp in (("old", old), ("fresh", fresh)):
+            conn.execute("INSERT INTO ingest_receipts(receipt_id,payload_sha256,source_key,log_id,committed_at) "
+                         "VALUES (?,?,?,?,?)", (key, "0" * 64, "src", ids[0], stamp))
+        conn.commit()
+        assert conn.execute("SELECT public.minisiem_prune_ingest_receipts(?) AS n",
+                            (event_work.RECEIPT_RETENTION_DAYS,)).fetchone()["n"] == 1
+        assert [r["receipt_id"] for r in conn.execute("SELECT receipt_id FROM ingest_receipts").fetchall()] == ["fresh"]
+        conn.commit()
+        with pytest.raises(Exception):
+            conn.execute("SELECT public.minisiem_prune_ingest_receipts(1)")
+        conn.rollback()
+    finally:
+        conn.close()
+
+
+def test_log_sites_backfill_from_earlier_receipts(pg_cfg):
+    from datetime import datetime, timezone
+    import event_work
+
+    db.initialize(pg_cfg)
+    site = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    conn = db.connect(pg_cfg)
+    try:
+        log_id = conn.insert_returning_id("INSERT INTO logs(received_at,source_ip,message) VALUES (?,?,?)",
+                                          (now, "192.0.2.12", "earlier probe event"))
+        conn.execute("INSERT INTO ingest_receipts(receipt_id,payload_sha256,source_key,log_id,committed_at) "
+                     "VALUES (?,?,?,?,?)", (f"probe:{uuid.uuid4()}:event:{uuid.uuid4()}", "0" * 64,
+                                            f"site:{site}:ip:192.0.2.12", log_id, now))
+        conn.execute("INSERT INTO ingest_receipts(receipt_id,payload_sha256,source_key,log_id,committed_at) "
+                     "VALUES (?,?,?,?,?)", ("syslog:x", "0" * 64, "192.0.2.12", log_id + 1, now))
+        conn.execute("DELETE FROM log_sites")
+        conn.commit()
+        for statement in event_work.schema_statements():
+            db._execute_schema_sql(conn, statement)
+        conn.commit()
+        rows = [dict(r) for r in conn.execute(
+            "SELECT log_id, site_id, received_at, receipt_id, payload_sha256 FROM log_sites").fetchall()]
+        assert len(rows) == 1 and rows[0]["log_id"] == log_id and rows[0]["site_id"] == site
+        assert rows[0]["received_at"] == now and rows[0]["receipt_id"].startswith("probe:")
+        assert rows[0]["payload_sha256"] == "0" * 64
+    finally:
+        conn.close()

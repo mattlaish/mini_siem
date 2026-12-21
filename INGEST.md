@@ -37,8 +37,14 @@ the original receipt ID and checksum, so that journal entry is stored once.
 Each newly received submission gets a new receipt ID. This does not deduplicate
 independent retransmissions or repeated API/poller deliveries.
 
-Receipt rows remain in the main database. They prevent replay after hot evidence
-has moved into an archive. Failed source batches remain in the journal and retry
+Receipt rows stay in the main database for 30 days, long enough to stop any
+journal re-entry or lost-acknowledgement replay from being stored twice. Daily
+maintenance then removes them (PostgreSQL: the maintenance role through
+`minisiem_prune_ingest_receipts`; SQLite: the Dashboard's retention job).
+A Listener left down for more than 30 days with a committed but unacknowledged
+batch could store that batch again. Probe provenance does not depend on
+receipts: `log_sites` keeps each Probe event's site, receipt key and content
+hash permanently. Failed source batches remain in the journal and retry
 with bounded backoff, while other sources can continue. Checksum conflicts also
 retain their input for inspection. The code never discards a failed batch.
 
@@ -126,9 +132,14 @@ Dashboard publishes API and poller input for the listener to consume.
 ## Upgrading and recovery
 
 Migration 45 creates `ingest_receipts` and `event_work` on both backends.
+Owner setup also creates `log_sites` (Probe event site and provenance), the
+receipt time index and the receipt pruner, and fills `log_sites` once from
+earlier Probe receipts. These need no new migration number; re-run the owner
+upgrade and the split-role grant refresh.
 Use the existing owner upgrade workflow for PostgreSQL, refresh split-role
 grants, and re-run service installation before restarting the new source.
-Only the listener identity can append receipts and mutate event work.
+Only the listener identity can append receipts, append `log_sites` rows and
+mutate event work.
 Dashboard and maintenance identities can read those tables. SQLite setup
 creates the tables through its normal initializer.
 

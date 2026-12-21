@@ -40,7 +40,8 @@ control boundary. The Central database remains on migration 45.
 - The Listener records the original syslog body, enrolled site and Probe, trusted
   HTTPS peer, and the origin sender address, port, transport and timestamps as
   reported by that Probe. Searchable provenance uses probe.* fields. For proof of
-  origin, correlate the internal receipt key with the raw log ID. Extracted
+  origin, use the event's `log_sites` row: it binds the raw log ID to the site,
+  the receipt key and the content hash, and is kept after receipts are pruned. Extracted
   fields in arbitrary raw logs are not authentication or authorization evidence.
 - Each batch holds up to 256 events, with an 8 MiB wire limit and 1 MiB per event.
   Polling while pending returns retryable HTTP 503. The success response is sent
