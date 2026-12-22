@@ -50,7 +50,13 @@ def test_reliable_set_only_shrinks_until_a_full_reindex(conn):
     assert "act" in policy["reliable"]
     field_rows.save(conn, False, [])
     assert field_rows.relation(conn, ["policy"]) == field_rows.FIELD_VIEW
-    assert field_rows.after_full_reindex(conn)["reliable"] is None
+    import time
+    saved = field_rows.load(conn, fresh=True)["saved_at"]
+    # A pass that began while listeners could still cache the old policy
+    # (restricted rows for events past its last ID) must not clear the marker.
+    too_soon = field_rows.after_full_reindex(conn, saved + field_rows.CACHE_SECONDS - 1)
+    assert too_soon["reliable"] is not None
+    assert field_rows.after_full_reindex(conn, saved + field_rows.CACHE_SECONDS + 2)["reliable"] is None
     assert field_rows.relation(conn, ["policy"]) == "log_fields"
 
 

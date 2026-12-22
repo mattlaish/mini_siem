@@ -10,6 +10,9 @@ assumed an in-product case system that ROADMAP 13.2 rules out.
   `static/alert_workspace.js`; "Open investigation page →" in the alert queue
   drawer. The entity/window logic is shared with `/context`
   (`web_blueprints.workflow.alert_context_data`).
+- Timeline shows the first and last 25 event receipts plus a "N more events"
+  line; status changes, notes, evidence merges, ticket steps and AI triage are
+  never dropped (review fix, 2026-12-22).
 - Timeline sources: `logs` receive times, `alert_workflow_events`, and
   `audit_log` entries targeted at the alert (`alert_correlation` evidence
   merges and `ticket_delivery_*`), plus `ai_triaged_at`. New index

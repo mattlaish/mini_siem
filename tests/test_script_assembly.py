@@ -146,3 +146,25 @@ def test_durable_rules_stage_reassembles_and_rolls_back_with_the_event(tmp_path)
         assert worker.real.execute("SELECT COUNT(*) AS n FROM script_fragments").fetchone()["n"] == 0
     finally:
         worker.close()
+
+
+def test_non_fragment_windows_events_do_not_touch_the_database():
+    """Single-part script blocks and process events skip reassembly entirely."""
+    import threading
+    from rules import RuleEngine
+
+    class Sink:                       # like the capacity benchmark: no .conn
+        lock = threading.RLock()
+
+        def insert_alert(self, **_kw):
+            return None
+
+    engine = RuleEngine(Sink())
+    errors = engine.errors
+    engine.process(1, fragment(1, 1, "Get-Process"))
+    event = parse_syslog(json.dumps({"EventID": 4688, "Channel": "Security",
+                                     "SourceName": "Microsoft-Windows-Security-Auditing", "Hostname": "HMSWEB1",
+                                     "NewProcessName": r"C:\\Windows\\System32\\notepad.exe",
+                                     "EventTime": "2026-10-15T10:00:00+08:00"}), "10.0.0.10")
+    engine.process(2, event)
+    assert engine.errors == errors

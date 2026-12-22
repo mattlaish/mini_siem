@@ -75,7 +75,10 @@ match case-insensitively. Everything else stays in the JSONB copy.
 - Turning the list off writes every row again for new events. Events stored
   while it was on still lack rows, so unlisted fields keep being read from the
   copy until **Update fields in earlier logs** runs a full pass with the list
-  off; that pass restores every row and returns reads to `log_fields`.
+  off; that pass restores every row and returns reads to `log_fields`. A pass
+  started within about six seconds of the change (while listeners may still
+  hold the old setting) restores rows but keeps reading from the copy; run it
+  again later to switch reads back.
 - SQLite has no JSONB copy and always stores every row.
 - New events follow a change within five seconds (per-process cache).
 

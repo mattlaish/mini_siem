@@ -253,6 +253,8 @@ def reindex(conn, batch_size: int = 500, progress=None):
     config = detection.load_config(conn)
     # Rows written while the allow-list was enabled are incomplete; a pass
     # that runs entirely with it disabled and unchanged restores every row.
+    import time as _time
+    started_at = _time.time()
     start_policy = field_rows.load(conn, fresh=True)
     row = conn.execute("SELECT MAX(id) AS m FROM logs").fetchone()
     max_id = (row["m"] if row else None) or 0
@@ -300,6 +302,6 @@ def reindex(conn, batch_size: int = 500, progress=None):
             progress(done_logs, last_id, max_id)
     if (not start_policy["enabled"] and start_policy["reliable"] is not None
             and field_rows.load(conn, fresh=True) == start_policy):
-        field_rows.after_full_reindex(conn)
+        field_rows.after_full_reindex(conn, started_at)
         conn.commit()
     return done_logs, done_fields

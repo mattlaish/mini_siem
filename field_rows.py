@@ -42,7 +42,7 @@ _lock = threading.Lock()
 
 
 def default_policy():
-    return {"enabled": False, "fields": [], "reliable": None}
+    return {"enabled": False, "fields": [], "reliable": None, "saved_at": None}
 
 
 def _clean_names(values):
@@ -65,11 +65,13 @@ def _parse(text):
         policy["fields"] = _clean_names(data.get("fields", []))
         reliable = data.get("reliable")
         policy["reliable"] = None if reliable is None else _clean_names(list(reliable))
+        saved_at = data.get("saved_at")
+        policy["saved_at"] = saved_at if isinstance(saved_at, (int, float)) else None
         return policy
     except (TypeError, ValueError, AttributeError):
         # A damaged policy must not lose search results: treat every field as
         # possibly missing a row, and keep writing every row.
-        return {"enabled": False, "fields": [], "reliable": []}
+        return {"enabled": False, "fields": [], "reliable": [], "saved_at": None}
 
 
 def load(conn, *, fresh=False):
@@ -159,7 +161,9 @@ def save(conn, enabled, fields):
     if enabled:
         new_kept = sorted(kept({"fields": names}))
         reliable = new_kept if reliable is None else sorted(set(reliable) & set(new_kept))
-    policy = {"enabled": bool(enabled), "fields": names, "reliable": reliable}
+    # saved_at (wall clock) lets a later full reindex tell whether every
+    # process's cached copy of the previous policy had expired when it began.
+    policy = {"enabled": bool(enabled), "fields": names, "reliable": reliable, "saved_at": time.time()}
     text = json.dumps(policy, sort_keys=True)
     conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) "
                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (KEY, text))
@@ -167,10 +171,17 @@ def save(conn, enabled, fields):
     return policy
 
 
-def after_full_reindex(conn):
-    """A complete reindex with the list disabled restored every row; caller commits."""
+def after_full_reindex(conn, started_at):
+    """A complete reindex with the list disabled restored every row; caller commits.
+
+    ``started_at`` (time.time() when the pass began) must be later than the
+    last policy change plus the cache lifetime: until then a listener could
+    still store restricted rows for events newer than the pass's last ID.
+    """
     policy = load(conn, fresh=True)
     if policy["enabled"] or policy["reliable"] is None:
+        return policy
+    if policy["saved_at"] is not None and started_at < policy["saved_at"] + CACHE_SECONDS + 1:
         return policy
     text = json.dumps({**policy, "reliable": None}, sort_keys=True)
     conn.execute("UPDATE app_config SET value=? WHERE key=?", (text, KEY))

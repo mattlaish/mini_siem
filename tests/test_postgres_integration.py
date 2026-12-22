@@ -309,10 +309,20 @@ def test_split_roles_can_append_logs_but_not_write_entities(pg_cfg):
         raw.cursor_factory = RealDictCursor
         conn = db.Connection(raw, "postgres")
         from event_work import verify_privileges
-        for identity, role in (("listener", roles["ingest"]), ("dashboard", roles["dashboard"])):
+        for identity, role in (("listener", roles["ingest"]), ("dashboard", roles["dashboard"]),
+                               ("maintenance", roles["maintenance"])):
             conn.execute_raw('SET LOCAL ROLE "' + role + '"')
-            assert verify_privileges(conn, identity)["insert_fragments"] is (identity == "listener")
+            checked = verify_privileges(conn, identity)
+            assert checked["insert_fragments"] is (identity == "listener")
+            assert checked["update_labels"] is (identity == "dashboard")
             raw.rollback()
+        # A widened label grant is reported, not silently accepted.
+        with raw.cursor() as cur:
+            cur.execute(sql.SQL("GRANT UPDATE ON TABLE public.entity_labels TO {}").format(sql.Identifier(roles["ingest"])))
+            cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["ingest"])))
+        with pytest.raises(RuntimeError, match="entity label privilege mismatch"):
+            verify_privileges(conn, "listener")
+        raw.rollback()
         with raw.cursor() as cur:
             cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["ingest"])))
         base = {"event.kind": "script_execution", "host.name": "HMSWEB1", "script.id": "block-1", "script.parts": "2"}
@@ -1259,6 +1269,9 @@ def test_field_row_allow_list_keeps_search_display_and_reindex_complete(pg_cfg, 
     # A full reindex with the list off restores every row and clears the marker.
     conn = db.connect(pg_cfg)
     try:
+        # The pass would normally have to start after listeners' policy
+        # caches expire; let it count here.
+        monkeypatch.setattr(field_rows, "CACHE_SECONDS", -2)
         normalize.reindex(conn)
         assert field_rows.load(conn, fresh=True)["reliable"] is None
     finally:

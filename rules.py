@@ -377,7 +377,9 @@ class RuleEngine:
         and windowed (threshold/sequence) rules keep counting fragments only.
         """
         import detection
-        from script_assembly import observe
+        from script_assembly import fragment_key, observe
+        if fragment_key(normalized) is None:
+            return []                    # not a split block: no database work
         with self.storage.lock:
             assembled = observe(self.storage.conn, normalized, log_id, matched)
             self.storage.conn.commit()

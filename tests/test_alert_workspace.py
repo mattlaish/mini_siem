@@ -75,7 +75,9 @@ def test_timeline_merges_events_workflow_and_ticket_history_in_order(app):
     client.post(f"/api/alerts/{alert}/workflow", json={"note": "checking the source"}, headers=H)
     entries = client.get(f"/api/alerts/{alert}/timeline").get_json()["entries"]
     kinds = [e["kind"] for e in entries]
-    assert kinds.count("event") == 60 and "workflow" in kinds and "ticket" in kinds and "alert" in kinds
+    # 60 receipts: the first and last 25 plus one "10 more" line.
+    assert kinds.count("event") == 51 and "workflow" in kinds and "ticket" in kinds and "alert" in kinds
+    assert any(e["title"] == "10 more events received" for e in entries)
     times = [e["at"] for e in entries]
     assert times == sorted(times)
     note = next(e for e in entries if e["kind"] == "workflow")
@@ -118,3 +120,14 @@ def test_plain_notes_no_longer_overwrite_the_resolution_note(app):
     assert reopened["workflow_resolution_note"] == ""
     notes = [e["note"] for e in client.get(url).get_json()["events"]]
     assert notes == ["expected scan", "follow-up only", ""]
+
+
+def test_timeline_keeps_history_on_busy_alerts(app, monkeypatch):
+    from web_blueprints import alert_workspace
+    _, client, alert, _ = app
+    monkeypatch.setattr(alert_workspace, "TIMELINE_LIMIT", 5)
+    for i in range(3):
+        client.post(f"/api/alerts/{alert}/workflow", json={"note": f"note {i}"}, headers=H)
+    entries = client.get(f"/api/alerts/{alert}/timeline").get_json()["entries"]
+    notes = [e for e in entries if e["kind"] == "workflow"]
+    assert len(notes) == 3 and notes[-1]["detail"].endswith("note 2")

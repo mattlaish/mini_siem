@@ -19,6 +19,9 @@ _svc = None
 EVIDENCE_LIMIT = 500
 PAGE_SIZE = 50
 TIMELINE_LIMIT = 500
+# Event receipts shown in the timeline: the first and last few. The linked
+# events list pages through all of them; history entries are never dropped.
+TIMELINE_EVENT_EDGE = 25
 PIVOT_EVENTS = 20
 MESSAGE_PREVIEW = 300
 SUMMARY_FIELD_LIMIT = 300
@@ -92,11 +95,12 @@ def _timeline(conn, alert):
     entries = [{"at": alert["created_at"], "kind": "alert", "title": "Alert created",
                 "detail": f"{alert['rule_name']} · {alert['severity']}"}]
     ids = _evidence_ids(alert)
+    events = []
     if ids:
         sql = "SELECT id,received_at,hostname,source_ip FROM logs WHERE id IN (" + placeholders(len(ids)) + ")"
         for r in conn.execute(sql, ids).fetchall():
-            entries.append({"at": r["received_at"], "kind": "event", "title": f"Event #{r['id']} received",
-                            "detail": " · ".join(v for v in (r["hostname"], r["source_ip"]) if v), "log_id": r["id"]})
+            events.append({"at": r["received_at"], "kind": "event", "title": f"Event #{r['id']} received",
+                           "detail": " · ".join(v for v in (r["hostname"], r["source_ip"]) if v), "log_id": r["id"]})
     for e in conn.execute("SELECT at,actor,from_status,to_status,assignee,note,outcome FROM alert_workflow_events "
                           "WHERE alert_id=? ORDER BY id LIMIT ?", (alert["id"], TIMELINE_LIMIT)).fetchall():
         moved = e["from_status"] != e["to_status"]
@@ -130,8 +134,20 @@ def _timeline(conn, alert):
             return (t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t).timestamp()
         except (TypeError, ValueError):
             return float("inf")
-    entries.sort(key=key)
-    return entries[:TIMELINE_LIMIT], len(entries) > TIMELINE_LIMIT
+    # History first: it is bounded by its own queries and must never be cut by
+    # event receipts. Busy alerts show their first and last receipts and a
+    # count of the rest.
+    capped = len(entries) > TIMELINE_LIMIT
+    entries = sorted(entries, key=key)[:TIMELINE_LIMIT]
+    events.sort(key=key)
+    if len(events) > 2 * TIMELINE_EVENT_EDGE:
+        hidden = len(events) - 2 * TIMELINE_EVENT_EDGE
+        middle = events[TIMELINE_EVENT_EDGE]
+        events = (events[:TIMELINE_EVENT_EDGE]
+                  + [{"at": middle["at"], "kind": "event", "title": f"{hidden} more events received",
+                      "detail": "See Linked events for every event."}]
+                  + events[-TIMELINE_EVENT_EDGE:])
+    return sorted(entries + events, key=key), capped
 
 
 @bp.get("/api/alerts/<int:alert_id>/timeline")

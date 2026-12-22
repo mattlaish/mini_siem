@@ -401,7 +401,12 @@ def verify_privileges(conn, identity):
         has_table_privilege(current_user,'script_fragments','INSERT') AS insert_fragments,
         has_table_privilege(current_user,'script_fragments','DELETE') AS delete_fragments,
         has_any_column_privilege(current_user,'script_fragments','UPDATE') AS update_fragments,
-        has_table_privilege(current_user,'script_fragments','TRUNCATE') AS truncate_fragments""").fetchone()
+        has_table_privilege(current_user,'script_fragments','TRUNCATE') AS truncate_fragments,
+        has_table_privilege(current_user,'entity_labels','SELECT') AS read_labels,
+        has_table_privilege(current_user,'entity_labels','INSERT') AS insert_labels,
+        has_any_column_privilege(current_user,'entity_labels','UPDATE') AS update_labels,
+        has_table_privilege(current_user,'entity_labels','DELETE') AS delete_labels,
+        has_table_privilege(current_user,'entity_labels','TRUNCATE') AS truncate_labels""").fetchone()
     expected = identity == "listener"
     if (not row["read_receipts"] or not row["read_work"] or row["update_receipts"] or row["remove_receipts"]
             or row["truncate_work"] or row["update_fragments"] or row["truncate_fragments"]
@@ -409,4 +414,9 @@ def verify_privileges(conn, identity):
                    ("append_receipts", "insert_work", "update_work", "delete_work",
                     "insert_fragments", "delete_fragments"))):
         raise RuntimeError(f"{identity} durable ingest privilege mismatch")
+    # Analyst entity labels: everyone reads, only the dashboard writes.
+    labels_writer = identity == "dashboard"
+    if (not row["read_labels"] or row["truncate_labels"]
+            or any(bool(row[key]) != labels_writer for key in ("insert_labels", "update_labels", "delete_labels"))):
+        raise RuntimeError(f"{identity} entity label privilege mismatch")
     return dict(row)

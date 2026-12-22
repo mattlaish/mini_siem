@@ -1,5 +1,20 @@
 # AI Handover Prompt - mini-SIEM
 
+## Branch review fixes — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+Code review of the whole branch found four issues, all fixed with tests:
+- PowerShell reassembly committed on every Windows event (and failed in the
+  capacity benchmark); it now does nothing unless the event is a fragment.
+- The alert timeline's 500-entry cap could cut status changes and notes on
+  busy alerts; event receipts are now summarised (first/last 25) and history is
+  never dropped.
+- A reindex started within the field-policy cache lifetime after disabling the
+  allow-list could clear the "rows incomplete" marker too early; the policy now
+  records `saved_at` and the marker clears only for passes started after
+  every cache has expired.
+- `event_work.verify_privileges` (both checkers) now verifies `entity_labels`:
+  everyone reads, only the dashboard writes; a widened grant is reported.
+
 ## Analyst entity labels — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 `entity_labels` table and module: one label per IP/host/account with
