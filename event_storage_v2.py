@@ -21,6 +21,8 @@ import json
 import re
 from typing import Any
 
+from field_rows import VIEW_SQL as FIELD_VIEW_SQL
+
 
 SEVERITY_SCORE = {
     "debug": 7,
@@ -172,6 +174,10 @@ def postgres_schema_statements() -> list[str]:
               FROM security_event_logs e
               LEFT JOIN assets a ON a.id=e.asset_id
               LEFT JOIN identities i ON i.id=e.identity_id""",
+        # Every field of every event from the JSONB copy, in log_fields'
+        # columns. Readers use it for fields the optional allow-list did not
+        # store as rows (field_rows.relation); one indexed lookup per event.
+        FIELD_VIEW_SQL,
         """CREATE OR REPLACE FUNCTION public.minisiem_ensure_security_event_partitions(
                 p_start TIMESTAMPTZ DEFAULT now(), p_months INTEGER DEFAULT 3)
             RETURNS INTEGER

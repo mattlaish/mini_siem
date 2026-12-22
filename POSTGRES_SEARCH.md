@@ -51,6 +51,34 @@ remain unmeasured. SQLite keeps its storage layout and default Log Search scope.
   leading exclamation marks and trailing asterisks. SQLite answers the same
   request from its field table.
 
+## Field rows allow-list (optional, off by default)
+
+Each extracted field is stored three times on PostgreSQL: as its own indexed
+row in `log_fields`, in `security_events.fields` (original values) and in
+`security_events.search_fields` (normalized values, GIN index for exact
+matches). Measured on PostgreSQL 16 with 40 fields per event, the rows were
+about 8.6 KB per event against 3.4 KB for the whole projection and 1.3 KB of
+raw evidence — at 1M events/day roughly 8.6 GB/day, ~260 GB over the default
+30-day hot window.
+
+**Settings → Search & fields → Field storage** can limit the rows to the
+fields you list plus the core fields (host, user, IP, process and script
+fields that the AI, correlation and summary code look up by name). Names
+match case-insensitively. Everything else stays in the JSONB copy.
+
+- Results do not change. Every reader goes through `field_rows.relation()`:
+  `log_fields` for fields that have had a row for every event, otherwise the
+  `event_field_values` view, which presents the same columns from the copy.
+  Exact matches keep using the GIN index; starts-with, contains, exclusion,
+  sorting and column display on an unlisted field scan the copy within the
+  search window, so they are slower.
+- Turning the list off writes every row again for new events. Events stored
+  while it was on still lack rows, so unlisted fields keep being read from the
+  copy until **Update fields in earlier logs** runs a full pass with the list
+  off; that pass restores every row and returns reads to `log_fields`.
+- SQLite has no JSONB copy and always stores every row.
+- New events follow a change within five seconds (per-process cache).
+
 ## Fresh PostgreSQL installation
 
 Month remains the default; no measured reason to prefer week or day yet.

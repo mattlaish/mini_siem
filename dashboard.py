@@ -29,6 +29,7 @@ import alert_workflow as alert_workflow_mod
 import auth
 import saac
 import ingest_settings_store
+import field_rows
 from sql_helpers import placeholders, identifier, where_clause
 
 import ai_soc
@@ -945,6 +946,13 @@ def _base_match_clause(column, concept, mode, needle, backend="sqlite_like"):
     return f"{column} LIKE ? COLLATE NOCASE ESCAPE '\\'", [pattern]
 
 
+def _field_relation(names=None):
+    """``log_fields`` or the JSONB field view (see field_rows); both constants."""
+    if _db_config().get("backend") != "postgres":
+        return "log_fields"
+    return field_rows.cached_relation(get_conn, names)
+
+
 def _alias_match_clause(concept, mode, needle, aliases, backend="sqlite_like", bounds=("", "")):
     if not aliases:
         return "", []
@@ -965,7 +973,8 @@ def _alias_match_clause(concept, mode, needle, aliases, backend="sqlite_like", b
                 time_params.append(value)
         if dates:
             temporal = " AND ((" + " AND ".join(dates) + ") OR hf.event_time='-infinity'::timestamptz)"
-    return (f"EXISTS (SELECT 1 FROM log_fields hf WHERE hf.log_id=l.id{temporal} "
+    relation = _field_relation(aliases)
+    return (f"EXISTS (SELECT 1 FROM {relation} hf WHERE hf.log_id=l.id{temporal} "
             f"AND hf.field IN ({ph}) AND {pred})"), time_params + list(aliases) + pp
 
 
@@ -1021,7 +1030,8 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
             entity_ip = str(ipaddress.ip_address(entity_ip))
         except ValueError:
             raise ValueError("Choose a valid IP address") from None
-        entity_clause, entity_params = ai_soc._related_entities_predicate([entity_ip])
+        entity_clause, entity_params = ai_soc._related_entities_predicate(
+            [entity_ip], _field_relation(ai_soc._RELATED_IP_FIELDS))
         clauses.append(entity_clause)
         params.extend(entity_params)
     if peer:
@@ -1341,7 +1351,7 @@ def _query_logs_window(args, limit, select_cols, sort_cap=100000, offset=0):
                 pred, pp = _field_value_predicate("fe", "exact", value, backend=search_backend)
                 # The legacy fallback belongs to the old projection only.
                 bounds, times = _field_lookup_window(args, True)
-                fallback = f"l.id IN (SELECT fe.log_id FROM log_fields fe WHERE fe.field=? AND {pred}{bounds})"
+                fallback = f"l.id IN (SELECT fe.log_id FROM {_field_relation([name])} fe WHERE fe.field=? AND {pred}{bounds})"
                 legacy_values = [name] + pp + times
                 if negate:
                     sql_filter, params_filter = exact_match([{name: [value]}], fallback, legacy_values, exclude=True)
@@ -1360,7 +1370,7 @@ def _query_logs_window(args, limit, select_cols, sort_cap=100000, offset=0):
                 pred, pred_params = _field_value_predicate("fx", spec2["mode"], spec2["needle"], backend=search_backend)
                 temporal, times = field_time("fx")
                 extra_where.append(
-                    "NOT EXISTS (SELECT 1 FROM log_fields fx WHERE fx.log_id = l.id "
+                    "NOT EXISTS (SELECT 1 FROM " + _field_relation([name]) + " fx WHERE fx.log_id = l.id "
                     + temporal + " AND fx.field = ? AND " + pred + ")")
                 extra_params.extend(times + [name] + pred_params)
             else:
@@ -1378,14 +1388,14 @@ def _query_logs_window(args, limit, select_cols, sort_cap=100000, offset=0):
                     pred, pred_params = _field_value_predicate("fo", spec2["mode"], spec2["needle"], backend=search_backend)
                     temporal, times = field_time("fo")
                     or_group.append(
-                        "EXISTS (SELECT 1 FROM log_fields fo WHERE fo.log_id = l.id "
+                        "EXISTS (SELECT 1 FROM " + _field_relation([name]) + " fo WHERE fo.log_id = l.id "
                         + temporal + " AND fo.field = ? AND " + pred + ")")
                     or_group_params.extend(times + [name] + pred_params)
                 else:
                     alias = f"f{ji}"
                     temporal, times = field_time(alias)
                     pred, pred_params = _field_value_predicate(alias, spec2["mode"], spec2["needle"], backend=search_backend)
-                    join = (f"JOIN log_fields {alias} ON {alias}.log_id = l.id "
+                    join = (f"JOIN {_field_relation([name])} {alias} ON {alias}.log_id = l.id "
                             f"{temporal} AND {alias}.field = ? AND {pred}")
                     joins.append(join)
                     join_params.extend(times + [name] + pred_params)
@@ -1395,7 +1405,7 @@ def _query_logs_window(args, limit, select_cols, sort_cap=100000, offset=0):
                         # are checked row by row on recent events only.
                         temporal, times = field_time("fc")
                         contains_probes.append(
-                            "EXISTS (SELECT 1 FROM log_fields fc WHERE fc.log_id = l.id"
+                            "EXISTS (SELECT 1 FROM " + _field_relation([name]) + " fc WHERE fc.log_id = l.id"
                             + temporal + " AND fc.field = ? AND strpos(fc.value_norm, ?) > 0)")
                         contains_probe_params.extend(times + [name, spec2["needle"]])
                     else:
@@ -1438,7 +1448,7 @@ def _query_logs_window(args, limit, select_cols, sort_cap=100000, offset=0):
             temporal, times = field_time("sv")
             sv_sql = (f"SELECT l.id AS lid, sv.value AS sval FROM {relation} l "
                       + " ".join(joins)
-                      + " LEFT JOIN log_fields sv ON sv.log_id = l.id" + temporal + " AND sv.field = ?")
+                      + " LEFT JOIN " + _field_relation([name]) + " sv ON sv.log_id = l.id" + temporal + " AND sv.field = ?")
             sv_params = list(join_params) + times + [name]
             if combined_where:
                 sv_sql += " WHERE " + combined_where
@@ -1505,7 +1515,7 @@ def _query_logs_window(args, limit, select_cols, sort_cap=100000, offset=0):
             ph = placeholders(len(ids))
             fph = placeholders(len(fields))
             vals = {}
-            field_sql = ("SELECT log_id, field, value FROM log_fields WHERE log_id IN ("
+            field_sql = ("SELECT log_id, field, value FROM " + _field_relation(fields) + " WHERE log_id IN ("
                          + ph + ") AND field IN (" + fph + ")")
             time_sql, time_params = _field_lookup_window(args, pg)
             query = field_sql + time_sql            # placeholders and fixed fragments only
@@ -1627,7 +1637,7 @@ def api_logs():
         conn = get_conn()
         ph = placeholders(len(ids))
         wanted = ("endpoint_ip",) + _SUMMARY_FIELDS
-        field_sql = ("SELECT log_id, field, value FROM log_fields "
+        field_sql = ("SELECT log_id, field, value FROM " + _field_relation(wanted) + " "
                      "WHERE field IN (" + placeholders(len(wanted)) + ") AND log_id IN (" + ph + ")")
         per_log = {}
         time_sql, time_params = _field_lookup_window(args, pg)
@@ -1693,7 +1703,7 @@ def api_logs_facets():
                 if not field.strip() or len(field) > 60:
                     return jsonify(error="Field name must be 1–60 characters"), 400
                 sql = ("SELECT f.value_norm AS value, COUNT(DISTINCT l.id) AS count "
-                       "FROM security_event_logs l JOIN log_fields f ON f.log_id=l.id "
+                       "FROM security_event_logs l JOIN " + _field_relation([field]) + " f ON f.log_id=l.id "
                        "AND f.event_time IN (l.event_time,'-infinity'::timestamptz) "
                        "WHERE f.field=? AND f.value_norm IS NOT NULL" + bound
                        + " GROUP BY f.value_norm ORDER BY count DESC, f.value_norm LIMIT 200")
@@ -3528,9 +3538,8 @@ def api_log_fields(log_id):
     live message extraction only if no stored fields exist (e.g. old rows
     ingested before field extraction ran)."""
     conn = get_conn()
-    rows = conn.execute(
-        "SELECT field, value FROM log_fields WHERE log_id=? ORDER BY field",
-        (log_id,)).fetchall()
+    fields_sql = "SELECT field, value FROM " + field_rows.relation(conn) + " WHERE log_id=? ORDER BY field"
+    rows = conn.execute(fields_sql, (log_id,)).fetchall()
     fields = {r["field"]: r["value"] for r in rows}
     if not fields:
         # fallback: re-extract from the message for rows with no stored fields
@@ -3952,6 +3961,46 @@ def api_capacity_benchmark():
     conn = get_conn()
     try:
         return jsonify(_capacity_view(conn))
+    finally:
+        conn.close()
+
+
+def _field_rows_view(conn):
+    policy = field_rows.load(conn, fresh=True)
+    return {"backend": _db_config().get("backend", "sqlite"),
+            "enabled": policy["enabled"], "fields": policy["fields"],
+            "reads_from_copy": policy["reliable"] is not None,
+            "core_fields": sorted(field_rows.CORE_FIELDS),
+            "usage": field_rows.usage(conn)}
+
+
+@app.route("/api/field-rows", methods=["GET"])
+@admin_required
+def api_field_rows():
+    conn = get_conn()
+    try:
+        return jsonify(_field_rows_view(conn))
+    finally:
+        conn.close()
+
+
+@app.route("/api/field-rows", methods=["POST"])
+@admin_required
+def api_field_rows_set():
+    """Change which fields are stored as rows; audited in the same transaction."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
+        return jsonify(error="Send enabled (true or false) and a list of field names"), 400
+    conn = get_conn()
+    try:
+        policy = field_rows.save(conn, body["enabled"], body.get("fields", []))
+        _write_audit(conn, "field_row_policy_changed", field_rows.KEY,
+                     f"enabled={policy['enabled']}; fields={len(policy['fields'])}")
+        conn.commit()
+        return jsonify(_field_rows_view(conn))
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
     finally:
         conn.close()
 

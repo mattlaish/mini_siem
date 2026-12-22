@@ -1,12 +1,21 @@
 """PostgreSQL *text* field filters: answer newest pages from recent events first."""
 from datetime import datetime, timezone
 
+import pytest
+
 from werkzeug.datastructures import MultiDict
 
 import dashboard
 
 COLS = "id, received_at, source_ip, severity, hostname, app_name, message"
 
+
+
+@pytest.fixture(autouse=True)
+def _complete_field_rows(monkeypatch):
+    """These fakes count search statements; field rows are complete here."""
+    import field_rows
+    monkeypatch.setattr(field_rows, "cached_relation", lambda open_conn, names=None: "log_fields")
 
 class Result:
     def __init__(self, rows):

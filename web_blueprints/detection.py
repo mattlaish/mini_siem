@@ -309,13 +309,19 @@ _FIELD_LIST_MAX = 100
 def extracted_fields():
     """Extracted field names seen in recent logs, most common first, for the
     rule editor's field picker (usable in rules as field.<name>)."""
+    import field_rows
     conn = _svc.get_conn()
     try:
-        top = conn.execute("SELECT MAX(id) AS m FROM log_fields").fetchone()["m"] or 0
-        rows = conn.execute(
-            "SELECT field, COUNT(*) AS n FROM log_fields WHERE id > ? "
-            "GROUP BY field ORDER BY n DESC, field LIMIT ?",
-            (top - _FIELD_SAMPLE_ROWS, _FIELD_LIST_MAX * 2)).fetchall()
+        if field_rows.relation(conn) != "log_fields":
+            # Rows exist only for allow-listed fields; read names from the
+            # JSONB copy of the newest events instead.
+            rows = [{"field": f["name"], "n": f["count"]} for f in field_rows.usage(conn)["fields"]]
+        else:
+            top = conn.execute("SELECT MAX(id) AS m FROM log_fields").fetchone()["m"] or 0
+            rows = conn.execute(
+                "SELECT field, COUNT(*) AS n FROM log_fields WHERE id > ? "
+                "GROUP BY field ORDER BY n DESC, field LIMIT ?",
+                (top - _FIELD_SAMPLE_ROWS, _FIELD_LIST_MAX * 2)).fetchall()
     finally:
         conn.close()
     fields = [{"name": "field." + r["field"], "count": r["n"]} for r in rows

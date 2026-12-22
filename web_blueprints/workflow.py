@@ -93,7 +93,9 @@ def alert_context(alert_id):
         add("host", fields.get("host.name") or (rows[0]["hostname"] if rows else None))
         add("account", fields.get("user.name"))
         if rows and not fields.get("user.name"):
-            account = conn.execute("SELECT value FROM log_fields WHERE log_id=? AND field IN ('user.name','user','username') LIMIT 1", (rows[0]["id"],)).fetchone()
+            import field_rows
+            relation = field_rows.relation(conn, ("user.name", "user", "username"))
+            account = conn.execute("SELECT value FROM " + relation + " WHERE log_id=? AND field IN ('user.name','user','username') LIMIT 1", (rows[0]["id"],)).fetchone()
             if account:
                 add("account", account["value"])
         times = []

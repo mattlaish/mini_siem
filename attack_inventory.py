@@ -236,8 +236,11 @@ def _page(conn, job, config):
     by_event = {}
     truncated = set()
     if ids:
-        fields_sql = ("SELECT log_id,field,substr(value,1,?) AS value FROM log_fields WHERE log_id IN ("
-                      + placeholders(len(ids)) + ") ORDER BY log_id,id LIMIT ?")
+        import field_rows
+        relation = field_rows.relation(conn)
+        order = "log_id,id" if relation == "log_fields" else "log_id,field"
+        fields_sql = ("SELECT log_id,field,substr(value,1,?) AS value FROM " + relation + " WHERE log_id IN ("
+                      + placeholders(len(ids)) + ") ORDER BY " + order + " LIMIT ?")
         entries = conn.execute(fields_sql, (MAX_FIELD_CHARS + 1, *ids, MAX_FIELD_ROWS + 1)).fetchall()
         if len(entries) > MAX_FIELD_ROWS:
             job["status"] = "LIMITED"

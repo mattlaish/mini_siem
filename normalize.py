@@ -103,6 +103,9 @@ def write_fields(conn, log_id: int, fields: dict, event_time=None):
     ``value_norm`` is the case-folded indexed representation used by exact and
     prefix query semantics; ``value`` preserves the display/evidence value.
     """
+    if getattr(conn, "backend", "sqlite") == "postgres":
+        from field_rows import row_fields
+        fields = row_fields(conn, fields)
     rows = list(normalized_field_rows(fields))
     if getattr(conn, "backend", "sqlite") == "postgres":
         # Bound parameters and statement size; commit remains with the caller.
@@ -245,8 +248,12 @@ def reindex(conn, batch_size: int = 500, progress=None):
     saved patterns. Replaces each log's rows. Returns (logs, fields)."""
     patterns = load_patterns_from_conn(conn)
     import detection
+    import field_rows
     from windows_events import resolve_host_time
     config = detection.load_config(conn)
+    # Rows written while the allow-list was enabled are incomplete; a pass
+    # that runs entirely with it disabled and unchanged restores every row.
+    start_policy = field_rows.load(conn, fresh=True)
     row = conn.execute("SELECT MAX(id) AS m FROM logs").fetchone()
     max_id = (row["m"] if row else None) or 0
     done_logs, done_fields = 0, 0
@@ -291,4 +298,8 @@ def reindex(conn, batch_size: int = 500, progress=None):
         conn.commit()
         if progress:
             progress(done_logs, last_id, max_id)
+    if (not start_policy["enabled"] and start_policy["reliable"] is not None
+            and field_rows.load(conn, fresh=True) == start_policy):
+        field_rows.after_full_reindex(conn)
+        conn.commit()
     return done_logs, done_fields

@@ -127,7 +127,8 @@ def _resolve_identity(conn, rows, group_by, aliases):
     ph = placeholders(len(fields))
     id_ph = placeholders(len(ids))
     found = {}
-    alias_sql = ("SELECT log_id, field, value FROM log_fields WHERE log_id IN ("
+    import field_rows
+    alias_sql = ("SELECT log_id, field, value FROM " + field_rows.relation(conn, fields) + " WHERE log_id IN ("
                  + id_ph + ") AND field IN (" + ph + ") ORDER BY log_id")
     for r in conn.execute(alias_sql, ids + fields).fetchall():
         # first matching field wins, but for ip_shaped concepts only accept

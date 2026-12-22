@@ -1186,3 +1186,88 @@ def test_ioc_match_evidence_moves_out_of_app_config_on_postgres(pg_cfg):
         conn.rollback()
     finally:
         conn.close()
+
+
+def test_field_row_allow_list_keeps_search_display_and_reindex_complete(pg_cfg, monkeypatch):
+    """Unlisted fields lose their rows but stay searchable from the JSONB copy."""
+    from datetime import datetime, timedelta, timezone
+    from urllib.parse import urlencode
+    import dashboard
+    import field_rows
+    import normalize
+    import json
+    from listener import Storage, parse_syslog
+    from normalize import FieldIndexer
+    from session_helpers import sign_in
+
+    db.initialize(pg_cfg)
+    monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+    dashboard.init_auth(None)
+    field_rows.forget_cache()
+    def insert(**fields):
+        # Fields come from the raw JSON, so a reindex can rebuild them.
+        event = parse_syslog(json.dumps({"msg": "allowlist payload", **fields}), "192.0.2.21")
+        event["received_at"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        store = Storage(db_config=pg_cfg)
+        try:
+            return store.insert_log(event, FieldIndexer(store, background=False).extract(event))
+        finally:
+            store.close()
+
+    def rows(log_id):
+        conn = db.connect(pg_cfg)
+        try:
+            return {r["field"] for r in conn.execute("SELECT field FROM log_fields WHERE log_id=?", (log_id,))}
+        finally:
+            conn.close()
+
+    before = insert(act="deny", zone="remote-office", SrcIP="198.51.100.4")
+    client = dashboard.app.test_client()
+    sign_in(dashboard, client)
+    saved = client.post("/api/field-rows", json={"enabled": True, "fields": ["act"]},
+                        headers={"X-CSRF-Token": "t"})
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["reads_from_copy"] is True
+    during = insert(act="allow", zone="remote-lab", SrcIP="198.51.100.5", user="Alice")
+    other = insert(act="allow", zone="hq")
+    # Only listed and core fields (case-insensitive) get rows for new events.
+    assert rows(before) >= {"msg", "act", "zone", "srcip"}
+    assert "zone" not in rows(during) and "msg" not in rows(during)
+    assert rows(during) >= {"act", "srcip", "user"}
+
+    def search(expected, **filters):
+        response = client.get("/api/logs?" + urlencode({"page": 1, **filters}))
+        assert response.status_code == 200, response.get_json()
+        assert {r["id"] for r in response.get_json()["items"]} == expected
+        return response.get_json()["items"]
+
+    search({before, during}, fpre_zone="remote")
+    search({during}, fcontains_zone="lab")
+    search({other}, feq_zone="hq")
+    search({other}, fne_zone="remote-office", f_act="allow", fc_op="and", **{"f_zone": "h*"})
+    items = search({before, during, other}, fields="zone", sort="x_zone", dir="asc")
+    assert [i["extracted"]["zone"] for i in items] == ["hq", "remote-lab", "remote-office"]
+    detail = client.get(f"/api/log-fields/{during}").get_json()
+    assert detail["stored"] is True and detail["fields"]["zone"] == "remote-lab"
+    picker = client.get("/api/detection/fields").get_json()["fields"]
+    assert "field.zone" in {f["name"] for f in picker}
+
+    # Disabling keeps reading unlisted fields from the copy: `during` has no row.
+    client.post("/api/field-rows", json={"enabled": False, "fields": ["act"]}, headers={"X-CSRF-Token": "t"})
+    after = insert(act="deny", zone="remote-dc")
+    search({before, during, after}, fpre_zone="remote")
+    # A full reindex with the list off restores every row and clears the marker.
+    conn = db.connect(pg_cfg)
+    try:
+        normalize.reindex(conn)
+        assert field_rows.load(conn, fresh=True)["reliable"] is None
+    finally:
+        conn.close()
+    assert "zone" in rows(during)
+    search({before, during, after}, fpre_zone="remote")
+    with pytest.raises(ValueError):
+        conn = db.connect(pg_cfg)
+        try:
+            field_rows.save(conn, True, ["x" * 61])
+        finally:
+            conn.close()

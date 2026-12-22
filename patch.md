@@ -7,6 +7,12 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · Optional field row allow-list
+
+- Added an off-by-default PostgreSQL setting that stores per-field rows only
+  for listed and core fields; every reader falls back to the JSONB copy, so
+  search results stay the same.
+
 ### 2026-12-22 · Split PowerShell script blocks and PRAGMA helper
 
 - Reassembled 4104 script blocks split across events so managed rules see the

@@ -1,5 +1,25 @@
 # AI Handover Prompt - mini-SIEM
 
+## Field row allow-list — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+- Measured: `log_fields` ≈ 8.6 KB/event (40 fields) vs 3.4 KB projection and
+  1.3 KB raw, about two thirds of storage. Optional allow-list, off by default,
+  PostgreSQL only (`field_rows.py`, app_config `field_row_policy_v1`, admin
+  API `/api/field-rows`, Settings → Field storage). Writes rows only for
+  listed + `CORE_FIELDS` (case-insensitive) in `normalize.write_fields`.
+- Readers never assume rows: every `log_fields` reader in dashboard, ai_soc,
+  correlations, attack_inventory, workflow and the rule-field picker uses
+  `field_rows.relation()`, which returns `log_fields` or the new
+  `event_field_values` view (from `security_events.fields`, created with the
+  projection DDL, so owner setup and upgrade apply it). `reliable` (the
+  intersection of kept sets ever enabled) survives disabling; a full reindex
+  with the list off clears it. A damaged policy writes all rows and reads the
+  copy. Details in POSTGRES_SEARCH.md.
+- Tests: tests/test_field_rows.py, PostgreSQL integration test through the
+  dashboard API (before/during/after, prefix/contains/exact/exclusion/sort,
+  display, detail, picker, reindex). Browser check of the settings section.
+  Not measured at scale: search speed on unlisted fields.
+
 ## Split PowerShell script blocks, PRAGMA helper — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 - D5: PowerShell 4104 blocks split over several events are reassembled in the
@@ -43,8 +63,8 @@ scan 8 HIGH (pre-existing). No load benchmark.
 
 Still open, not code-only: Probe Track B remaining B3 kinds/activation need the
 owner's R49 source ZIP (not in the repo); B5/B6 and Track A managed delivery
-are two-host Linux qualification; 13.3–13.6 have no spec; field-table
-allow-list deferred until SSD measurement; P11 needs the target server.
+are two-host Linux qualification; 13.3–13.6 have no spec; P11 needs the
+target server. (Field-table allow-list: done later the same day, see above.)
 
 ## Test suite green — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
