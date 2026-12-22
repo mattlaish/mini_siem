@@ -46,7 +46,7 @@
       {% for group, items in nav_groups %}
       <div class="nav-group" aria-hidden="true">{{ group }}</div>
       {% for href, label, ico in items %}
-      <a href="{{ href }}"{% if request.path == href %} aria-current="page"{% endif %}>
+      <a href="{{ href }}"{% if request.path == href or (href == '/security-alerts' and request.path.startswith('/alerts/')) %} aria-current="page"{% endif %}>
         <span class="ico" aria-hidden="true">{{ ico }}</span>{{ label }}
       </a>
       {% endfor %}

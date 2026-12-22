@@ -1971,7 +1971,14 @@ def _apply_alert_workflow(conn, row, req, actor, updated_at):
     if description is not None:
         conn.execute("UPDATE alerts SET description=? WHERE id=?", (description, row["id"]))
     new_assignee = req["assignee"] if req["assignee_supplied"] else (row["workflow_assignee"] or "")
-    resolution_note = req["note"] if req["note"] else (row["workflow_resolution_note"] or "")
+    # Only a move into resolved/closed records the resolution note; reopening
+    # clears it. Other notes live in the workflow history alone.
+    if target in alert_workflow_mod.DONE and target != current and req["note"]:
+        resolution_note = req["note"]
+    elif target not in alert_workflow_mod.DONE and current in alert_workflow_mod.DONE:
+        resolution_note = ""
+    else:
+        resolution_note = row["workflow_resolution_note"] or ""
     conn.execute(
         """UPDATE alerts
            SET workflow_status=?, workflow_assignee=?, workflow_updated_at=?,
@@ -4144,6 +4151,7 @@ def _register_split_blueprints():
     from web_blueprints import workflow as workflow_routes
     from web_blueprints import probes as probe_routes
     from web_blueprints import site_access as site_access_routes
+    from web_blueprints import alert_workspace as alert_workspace_routes
     import dashboard_connector
 
     services = SimpleNamespace(
@@ -4155,7 +4163,7 @@ def _register_split_blueprints():
     )
     for module in (ai_routes, db_health_routes, user_routes, report_routes,
                    ticket_routes, feed_routes, detection_routes, workflow_routes, probe_routes,
-                   site_access_routes):
+                   site_access_routes, alert_workspace_routes):
         module.configure(services)
         app.register_blueprint(module.bp)
 

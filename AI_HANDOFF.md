@@ -1,5 +1,19 @@
 # AI Handover Prompt - mini-SIEM
 
+## 13.3 alert investigation workspace — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`/alerts/<id>` (new blueprint `web_blueprints/alert_workspace.py`, template,
+`static/alert_workspace.js`), opened from the alert queue drawer. APIs:
+`/api/alerts/<id>/evidence-events` (50 per page, archived IDs marked),
+`/timeline` (logs, workflow history, audit_log evidence merges and ticket
+delivery, AI triage; new `idx_audit_target`), `/pivots` (existing bounded
+investigations, alert window, only the alert's own entities), `/summary`
+(Markdown/JSON hand-off, IDs and matched values only). Fixed: a plain note no
+longer overwrites `workflow_resolution_note`. Site viewers are denied by
+`auth.py` as for all global alert views. Alerts nav item stays highlighted on
+the page. Tests: tests/test_alert_workspace.py, PostgreSQL test, browser check
+(13 checks, desktop and phone). Details and deviations in INVESTIGATION_WORKSPACE.md.
+
 ## Alert outcome — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 First step of the 13.x drafts. `alerts.workflow_outcome` and

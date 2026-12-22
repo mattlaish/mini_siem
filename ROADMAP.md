@@ -197,12 +197,12 @@ Draft specs (2026-12-22), alert-centered to match 13.2, status `DRAFT — awaiti
 
 | Item | Spec | First step |
 | --- | --- | --- |
-| 13.3 Alert investigation workspace | [INVESTIGATION_WORKSPACE.md](INVESTIGATION_WORKSPACE.md) | One page per alert: evidence, merged timeline, inline pivots, notes, hand-off summary |
+| 13.3 Alert investigation workspace (implemented 2026-12-22) | [INVESTIGATION_WORKSPACE.md](INVESTIGATION_WORKSPACE.md) | One page per alert: evidence, merged timeline, inline pivots, notes, hand-off summary |
 | 13.4 Entity context | [ENTITY_CONTEXT_MODEL.md](ENTITY_CONTEXT_MODEL.md) | On-demand ip/host/account profiles with plain signals; user-name index |
 | 13.6 SOC metrics | [SOC_METRICS_DASHBOARD.md](SOC_METRICS_DASHBOARD.md) | Alert outcome on resolve (prerequisite), then time-to-acknowledge/resolve, rule effectiveness, workload |
 | 13.2 boundary | [SOC_CASE_WORKFLOW.md](SOC_CASE_WORKFLOW.md) | External ticket handoff only |
 
-Suggested order: 13.6 outcome field (done 2026-12-22), 13.3, 13.6 metrics page, 13.4.
+Suggested order: 13.6 outcome field (done 2026-12-22), 13.3 (done 2026-12-22), 13.6 metrics page, 13.4.
 
 ## P7 — AI SOC / OpenAI integration
 

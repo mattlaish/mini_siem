@@ -444,6 +444,8 @@ def _schema_statements(backend: str):
         "CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at)",
         "CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(username)",
         "CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action)",
+        # Per-alert history (SAAC merges, ticket delivery) in the alert workspace.
+        "CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target, at)",
         """CREATE TABLE IF NOT EXISTS ai_usage_audit (
             at                TEXT NOT NULL,
             provider          TEXT NOT NULL,

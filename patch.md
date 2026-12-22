@@ -7,6 +7,12 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · Alert investigation page
+
+- Added one page per alert with linked events, a combined timeline, entity
+  look-arounds, status and notes, AI triage and a copyable hand-off summary.
+- A plain note no longer replaces the alert's resolution note.
+
 ### 2026-12-22 · Alert outcome on resolve
 
 - Resolving an alert now records why: true positive, false positive, benign,

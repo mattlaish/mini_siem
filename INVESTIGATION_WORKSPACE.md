@@ -1,8 +1,33 @@
 # 13.3 Alert investigation workspace — DRAFT spec
 
-Status: `DRAFT — awaiting owner approval` (2026-12-22). Supersedes the case-based
-outline in `investigation_workspace/`, which assumed an in-product case system
-that ROADMAP 13.2 rules out.
+Status: `IMPLEMENTED_TESTING_DEFERRED` (2026-12-22; drafted and built the same
+day). Supersedes the case-based outline in `investigation_workspace/`, which
+assumed an in-product case system that ROADMAP 13.2 rules out.
+
+## As built
+
+- `web_blueprints/alert_workspace.py`, `templates/alert_workspace.html`,
+  `static/alert_workspace.js`; "Open investigation page →" in the alert queue
+  drawer. The entity/window logic is shared with `/context`
+  (`web_blueprints.workflow.alert_context_data`).
+- Timeline sources: `logs` receive times, `alert_workflow_events`, and
+  `audit_log` entries targeted at the alert (`alert_correlation` evidence
+  merges and `ticket_delivery_*`), plus `ai_triaged_at`. New index
+  `idx_audit_target ON audit_log(target, at)` keeps that lookup per alert.
+- Pivots: IP uses `gather_ip_investigation` with 0 hops; host and account use
+  `gather_named_investigation`, both limited to the alert window, with 20
+  events shown and a link to `/correlate` for more.
+- AI: the stored triage plus "Run AI triage" (`/api/ai/triage`). The generic
+  chat was not wired in, because it searches recent logs by keyword rather
+  than this alert.
+- Site viewers: no change needed. `auth.py` denies every route outside their
+  site workspace, so the page and its APIs return 403 for them.
+- Notes: a note is a workflow event with equal from and to status. The
+  resolution note is now set only when entering resolved or closed, and
+  cleared on reopen.
+- Not built (open question 1): sending the summary to the ticket system.
+- Tests: tests/test_alert_workspace.py, a PostgreSQL integration test, and
+  browser checks at desktop and phone width under the strict script policy.
 
 ## Goal
 
@@ -65,9 +90,8 @@ adds no evidence store and no case object.
 
 ## Rules
 
-- **Site viewers:** every section applies the `log_sites` scope already used by
-  search and alerts. Pivots must not reveal events from other sites. An alert
-  outside the viewer's scope returns 404, as today.
+- **Site viewers:** have no access, like the rest of the global alert views
+  (deny by default in `auth.py`).
 - **Viewers** read; analysts and admins add notes and change status (existing
   write guard).
 - **Bounds:** at most 500 evidence IDs, 500 timeline entries, 5 entities, and

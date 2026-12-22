@@ -1299,3 +1299,49 @@ def test_alert_outcome_columns_upgrade_and_resolve_on_postgres(pg_cfg, monkeypat
     assert done.status_code == 200 and done.get_json()["workflow_outcome"] == "benign"
     events = client.get("/api/alerts/1/workflow").get_json()["events"]
     assert [(e["to_status"], e["outcome"]) for e in events] == [("resolved", "benign")]
+
+
+def test_alert_workspace_endpoints_on_postgres(pg_cfg, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+    import dashboard
+    from listener import Storage, parse_syslog
+    from session_helpers import sign_in
+
+    db.initialize(pg_cfg)
+    store = Storage(db_config=pg_cfg)
+    try:
+        ids = []
+        for i in range(3):
+            event = parse_syslog(f"<134>Oct 15 14:00:00 web01 sshd: failed login {i}", "198.51.100.8")
+            event["received_at"] = (datetime.now(timezone.utc) - timedelta(minutes=5, seconds=-i)).isoformat()
+            ids.append(store.insert_log(event))
+        store.conn.commit()
+    finally:
+        store.close()
+    conn = db.connect(pg_cfg)
+    try:
+        alert = conn.insert_returning_id(
+            "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids) VALUES(?,?,?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), "ssh_bruteforce", "critical", "198.51.100.8", "burst",
+             ",".join(map(str, ids))))
+        conn.execute("INSERT INTO audit_log(at,username,source_ip,action,target,detail) VALUES(?,?,?,?,?,?)",
+                     (datetime.now(timezone.utc).isoformat(), "saac", "", "alert_correlation", str(alert),
+                      json.dumps({"decision": "merged_verified_identity", "revision": 2})))
+        conn.commit()
+        assert "idx_audit_target" in {r["indexname"] for r in conn.execute(
+            "SELECT indexname FROM pg_indexes WHERE tablename='audit_log'")}
+    finally:
+        conn.close()
+    monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+    dashboard.init_auth(None)
+    client = dashboard.app.test_client()
+    sign_in(dashboard, client, "alice", "analyst")
+    entries = client.get(f"/api/alerts/{alert}/timeline").get_json()["entries"]
+    assert [e["kind"] for e in entries].count("event") == 3
+    assert any(e["kind"] == "evidence" and "revision 2" in e["title"] for e in entries)
+    events = client.get(f"/api/alerts/{alert}/evidence-events").get_json()
+    assert [e["id"] for e in events["events"]] == sorted(ids, reverse=True)
+    pivot = client.get(f"/api/alerts/{alert}/pivots?kind=ip&entity=198.51.100.8").get_json()
+    assert pivot["evidence_count"] >= 1
+    assert client.get(f"/api/alerts/{alert}/summary").get_json()["text"].startswith(f"# Alert #{alert}")

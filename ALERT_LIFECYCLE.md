@@ -32,6 +32,10 @@ closed. Resolved/closed alerts may be reopened to `investigating`.
 - `workflow_outcome`: why the alert was resolved, one of `true_positive`,
   `false_positive`, `benign`, `duplicate`, `unknown`
 
+`workflow_resolution_note` is set only when an alert enters `resolved` or
+`closed` with a note, and cleared on reopen; other notes are kept in the
+workflow history only (before 2026-12-22 any note overwrote it).
+
 The outcome is required when an alert enters `resolved` (single and bulk),
 kept when it moves to `closed`, may be corrected while resolved or closed, and
 is cleared on reopen. Alerts resolved before the field existed have an empty

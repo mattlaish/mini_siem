@@ -186,7 +186,7 @@
       const position=rows.findIndex(row=>row.id===id);
       drawer.innerHTML = `
         <h2><span>Alert #${a.id}</span><button type="button" id="aqClose" aria-label="Close detail">Close</button></h2>
-        <p class="muted">${position>=0?`Alert ${position+1} of ${rows.length} loaded`:'This alert is outside the current filters'}</p>${contextLinks}
+        <p class="muted">${position>=0?`Alert ${position+1} of ${rows.length} loaded`:'This alert is outside the current filters'} · <a href="/alerts/${a.id}">Open investigation page →</a></p>${contextLinks}
         <div><span class="badge sev-${esc(a.severity)}">${esc(MS.alertSeverity(a.severity))}</span> <strong>${esc(MS.label(a.rule_name))}</strong></div>
         <p style="font-size:13px;line-height:1.5;">${esc(a.description)}</p>
         <dl><dt>Created</dt><dd>${MS.timeHTML(a.created_at, true)}</dd><dt>Source</dt><dd>${esc(a.source_ip || '—')}</dd>
