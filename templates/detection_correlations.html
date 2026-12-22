@@ -40,7 +40,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const policyForm = document.getElementById('corrPolicyForm');
 if (policyForm) {
   const status = document.getElementById('corrPolicyStatus');

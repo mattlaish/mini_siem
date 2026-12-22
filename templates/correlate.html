@@ -144,7 +144,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 
 async function loadPlaybooks() {
@@ -168,7 +168,7 @@ async function loadPlaybooks() {
           <option value="1440" ${pb.params.window_minutes >= 1440 ? 'selected' : ''}>24h</option>
           <option value="10080">7d</option>
         </select>
-        <button class="secondary" onclick="runPlaybook('${pb.id}')">Run</button>
+        <button class="secondary" data-action="runPlaybook" data-args="${MS.args(pb.id)}">Run</button>
       </div>
     </div>`).join('');
 }
@@ -395,9 +395,9 @@ async function loadReports(){
       <td>${r.window_days}d</td>
       <td>${r.findings>0? '<strong style="color:var(--warn)">'+esc(r.summary)+'</strong>' : esc(r.summary)}</td>
       <td style="white-space:nowrap;text-align:right;">
-        <button class="secondary small" onclick="viewReport(${r.id})">View</button>
+        <button class="secondary small" data-action="viewReport" data-args="${MS.args(r.id)}">View</button>
         <a class="secondary small" style="text-decoration:none;display:inline-block;padding:4px 10px;border:1px solid var(--accent);color:var(--accent);border-radius:6px;font-size:11.5px;font-weight:600;" href="/api/reports/${r.id}" download="siem-report-${r.id}.json">JSON</a>
-        <button class="danger small" onclick="delReport(${r.id})">Delete</button></td>
+        <button class="danger small" data-action="delReport" data-args="${MS.args(r.id)}">Delete</button></td>
     </tr>`).join('');
 }
 async function viewReport(id){
@@ -443,5 +443,6 @@ if (document.getElementById('saveSchedBtn')) document.getElementById('saveSchedB
   catch (e) { document.getElementById('repStatus').textContent = 'Could not load the report schedule: ' + e.message; }
 })();
 loadReports();
+MS.registerActions({runPlaybook, viewReport, delReport});
 </script>
 {% endblock %}

@@ -217,7 +217,7 @@ badsite.example.net,domain,Phishing kit
 
 {% block scripts %}
 <script defer src="{{ url_for('static', filename='ioc-explorer.js') }}"></script>
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
 
@@ -273,8 +273,8 @@ async function loadIocs(){
       <td class="mono">${esc(i.source||'—')}</td>
       <td class="mono">${i.created_at? MS.fmtTime(i.created_at).slice(0, 10):'—'}</td>
       <td style="text-align:right;white-space:nowrap;">
-        ${CAN_TRIAGE ? `<button class="secondary small" onclick="toggleIoc(${i.id}, ${i.enabled?0:1})">${i.enabled?'Disable':'Enable'}</button>` : ''}
-        ${IS_ADMIN ? `<button class="danger small" onclick="delIoc(${i.id})">Delete</button>` : ''}
+        ${CAN_TRIAGE ? `<button class="secondary small" data-action="toggleIoc" data-args="${MS.args(i.id, i.enabled ? 0 : 1)}">${i.enabled?'Disable':'Enable'}</button>` : ''}
+        ${IS_ADMIN ? `<button class="danger small" data-action="delIoc" data-args="${MS.args(i.id)}">Delete</button>` : ''}
       </td>
     </tr>`).join('');
 }
@@ -333,10 +333,10 @@ async function loadFeeds(){
       <td class="mono">${f.last_fetch_at? MS.fmtTime(f.last_fetch_at):'never'}</td>
       <td class="mono" style="font-size:11px;">${esc(f.last_status||'—')}</td>
       <td style="white-space:nowrap;text-align:right;">
-        ${CAN_TRIAGE ? `<button class="secondary small" onclick="fetchFeed(${f.id})">Fetch now</button>` : ''}
-        ${CAN_TRIAGE && f.json_connector ? `<button class="secondary small" onclick="watchFeed(${f.id})">Check import</button>` : ''}
-        ${IS_ADMIN ? `<button class="secondary small" onclick="editJsonProfile(${f.id})">JSON profile</button>` : ''}
-        ${IS_ADMIN ? `<button class="danger small" onclick="delFeed(${f.id})">Delete</button>` : ''}</td>
+        ${CAN_TRIAGE ? `<button class="secondary small" data-action="fetchFeed" data-args="${MS.args(f.id)}">Fetch now</button>` : ''}
+        ${CAN_TRIAGE && f.json_connector ? `<button class="secondary small" data-action="watchFeed" data-args="${MS.args(f.id)}">Check import</button>` : ''}
+        ${IS_ADMIN ? `<button class="secondary small" data-action="editJsonProfile" data-args="${MS.args(f.id)}">JSON profile</button>` : ''}
+        ${IS_ADMIN ? `<button class="danger small" data-action="delFeed" data-args="${MS.args(f.id)}">Delete</button>` : ''}</td>
     </tr>`).join('');
 }
 async function fetchFeed(id){
@@ -472,5 +472,6 @@ if ($('addFeedBtn')) $('addFeedBtn').addEventListener('click', async () => {
   if (!d.json_connector) fetchFeed(d.id);
 });
 loadFeeds();
+MS.registerActions({toggleIoc, delIoc, fetchFeed, watchFeed, editJsonProfile, delFeed});
 </script>
 {% endblock %}

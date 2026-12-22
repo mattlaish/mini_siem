@@ -257,6 +257,31 @@
     var key = value == null ? '' : String(value);
     return Object.prototype.hasOwnProperty.call(DISPLAY_LABELS, key) ? DISPLAY_LABELS[key] : key;
   };
+  // Strict CSP blocks inline handlers (onclick=...). Elements declare
+  // data-action="name" with optional data-args (a JSON array, encode it with
+  // MS.args) and data-action-self (only when the element itself is clicked).
+  // Only actions a page registers can run, so injected markup cannot call
+  // arbitrary functions. The element and event are appended to the arguments.
+  MS.actions = Object.create(null);
+  MS.registerActions = function (map) {
+    Object.keys(map).forEach(function (name) { if (typeof map[name] === 'function') MS.actions[name] = map[name]; });
+  };
+  MS.args = function () {
+    return JSON.stringify(Array.prototype.slice.call(arguments)).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  };
+  document.addEventListener('click', function (e) {
+    var el = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-action]') : null;
+    if (!el || typeof el.getAttribute !== 'function') return;
+    if (el.hasAttribute('data-action-self') && e.target !== el) return;
+    var fn = MS.actions[el.getAttribute('data-action')];
+    if (!fn) return;
+    var args;
+    try { args = JSON.parse(el.getAttribute('data-args') || '[]'); } catch (err) { return; }
+    if (!Array.isArray(args)) return;
+    fn.apply(el, args.concat([el, e]));
+  });
   // Alert importance differs from a source log's original syslog error level.
   MS.alertSeverity = function (value) { return value === 'error' ? 'High' : MS.label(value); };
   const SETTING_ERRORS = {

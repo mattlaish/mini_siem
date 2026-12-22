@@ -937,6 +937,41 @@ def ensure_alert_workflow_schema(conn: Connection):
     conn.commit()
 
 
+def ensure_ioc_match_evidence_schema(conn: Connection):
+    """Owner/setup-only: keep IOC match evidence with the match row.
+
+    Earlier releases wrote one app_config row per IOC hit (key
+    ``ioc_match_evidence_v1:<log>:<ioc>``) and rewrote it with the evidence,
+    which grew the settings table by every hit forever. The evidence now lives
+    in ``ioc_matches.evidence``; a partial unique index on (log_id, ioc_id)
+    takes over duplicate protection and (ioc_id, id) serves the Explorer.
+    Existing evidence rows are moved here once and removed from app_config.
+    """
+    if conn.backend == "postgres":
+        if not postgres_schema_has_column(conn.raw, "ioc_matches", "evidence"):
+            _execute_schema_sql(conn, "ALTER TABLE ioc_matches ADD COLUMN evidence TEXT")
+        same_match = "(c.value::jsonb->>'match_id') = m.id::text"
+    else:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(ioc_matches)").fetchall()}
+        if "evidence" not in existing:
+            _execute_schema_sql(conn, "ALTER TABLE ioc_matches ADD COLUMN evidence TEXT")
+        same_match = "CAST(json_extract(c.value, '$.match_id') AS TEXT) = CAST(m.id AS TEXT)"
+    legacy = ("c.key = 'ioc_match_evidence_v1:' || CAST(m.log_id AS TEXT) || ':' || CAST(m.ioc_id AS TEXT)")
+    _execute_schema_sql(conn, f"""UPDATE ioc_matches SET evidence = (
+            SELECT c.value FROM app_config c WHERE {legacy.replace('m.', 'ioc_matches.')}
+              AND {same_match.replace('m.', 'ioc_matches.')})
+        WHERE evidence IS NULL AND EXISTS (
+            SELECT 1 FROM app_config c WHERE {legacy.replace('m.', 'ioc_matches.')}
+              AND {same_match.replace('m.', 'ioc_matches.')})""")
+    _execute_schema_sql(conn, f"""DELETE FROM app_config WHERE key IN (
+            SELECT c.key FROM app_config c JOIN ioc_matches m ON {legacy}
+             WHERE m.evidence IS NOT NULL)""")
+    _execute_schema_sql(conn, "CREATE UNIQUE INDEX IF NOT EXISTS idx_ioc_matches_event "
+                              "ON ioc_matches(log_id, ioc_id) WHERE evidence IS NOT NULL")
+    _execute_schema_sql(conn, "CREATE INDEX IF NOT EXISTS idx_ioc_matches_ioc ON ioc_matches(ioc_id, id)")
+    conn.commit()
+
+
 def ensure_log_fields_normalized_schema(conn: Connection):
     """Owner/setup-only repair for legacy log_fields normalization columns.
 
@@ -1308,6 +1343,7 @@ def initialize(config: dict):
 
         ensure_log_fields_normalized_schema(conn)
         ensure_alert_workflow_schema(conn)
+        ensure_ioc_match_evidence_schema(conn)
         _ensure_performance_indexes(conn)
 
         # Durable migration tracking. This prevents repeated PostgreSQL

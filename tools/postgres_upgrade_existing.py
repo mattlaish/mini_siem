@@ -149,6 +149,7 @@ def _upgrade_existing_owner_schema(cfg: dict):
         print("[upgrade-sql] normalized-log-fields: checking value_norm/index", flush=True)
         try:
             db.ensure_log_fields_normalized_schema(conn)
+            db.ensure_ioc_match_evidence_schema(conn)
         except Exception as exc:
             try:
                 conn.rollback()

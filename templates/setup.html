@@ -324,7 +324,7 @@ sudo systemctl restart auditd</pre>
         <span role="status" id="cloudflarePreviewStatus"></span>
       </form>
     </details>
-    <script>
+    <script nonce="{{ csp_nonce() }}">
     document.getElementById('cloudflarePreview').addEventListener('submit', async event => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -642,7 +642,7 @@ sudo systemctl restart auditd</pre>
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 document.addEventListener('click', e => {
   const b=e.target.closest && e.target.closest('[data-action]'); if(!b)return;
@@ -825,8 +825,8 @@ async function loadForwarders() {
         <td class="mono-cell">${f.last_forward_at ? esc(f.last_forward_at.replace('T',' ').slice(0,19)) : '—'}</td>
         <td>${f.last_error ? `<span class="err-text">${esc(f.last_error)}</span>` : '—'}</td>
         <td><div class="row-actions">
-          <button class="secondary small" onclick="toggleFw(${f.id}, ${f.enabled ? 0 : 1})">${f.enabled ? 'Disable' : 'Enable'}</button>
-          <button class="secondary small" onclick="testFw(${f.id}, this)">Test</button>
+          <button class="secondary small" data-action="toggleFw" data-args="${MS.args(f.id, f.enabled ? 0 : 1)}">${f.enabled ? 'Disable' : 'Enable'}</button>
+          <button class="secondary small" data-action="testFw" data-args="${MS.args(f.id)}">Test</button>
           <button class="danger small" data-action="forwarder-delete" data-id="${f.id}" data-name="${esc(f.name)}">Delete</button>
         </div></td>
       </tr>`).join('')}</tbody></table>`;
@@ -908,7 +908,7 @@ async function loadApiKeys() {
       <td style="padding:6px;">${k.last_used ? MS.fmtTime(k.last_used) : '<span class="muted">never</span>'}</td>
       <td style="padding:6px;">${k.use_count||0}</td>
       <td style="padding:6px;text-align:right;white-space:nowrap;">
-        <button class="secondary small" onclick="toggleApiKey(${k.id})">${k.enabled?'Disable':'Enable'}</button>
+        <button class="secondary small" data-action="toggleApiKey" data-args="${MS.args(k.id)}">${k.enabled?'Disable':'Enable'}</button>
         <button class="danger small" data-action="api-key-delete" data-id="${k.id}" data-name="${esc(k.name)}">Delete</button>
       </td>
     </tr>`).join('');
@@ -1593,5 +1593,6 @@ document.getElementById('tkTestBtn').addEventListener('click', async () => {
   st.className = 'status-line ' + (d.ok ? 'ok' : 'err');
 });
 loadTicketCfg();
+MS.registerActions({toggleFw, testFw, toggleApiKey});
 </script>
 {% endblock %}

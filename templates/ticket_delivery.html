@@ -30,7 +30,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.querySelectorAll('[data-alert][data-action]').forEach(button => button.addEventListener('click', async () => {
   const action = button.dataset.action;
   let reference = '';

@@ -184,21 +184,32 @@ def _clear_login_pair(source_ip, username):
         _LOGIN_FAILURES_BY_PAIR.pop((source_ip, username.lower()), None)
 
 
+def csp_nonce():
+    """Per-response nonce for the page's own inline <script> blocks."""
+    if not getattr(g, "csp_nonce", None):
+        g.csp_nonce = _secrets.token_urlsafe(18)
+    return g.csp_nonce
+
+
+@app.context_processor
+def _csp_template_context():
+    return {"csp_nonce": csp_nonce}
+
+
 @app.after_request
 def _security_headers(resp):
-    # Defensive response headers. Kept conservative so they don't break the
-    # dashboard's own inline scripts/styles: a report-only-friendly CSP would
-    # need nonces, so we set the high-value, low-risk headers here.
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
-    # Compatibility CSP: blocks external scripts/framing but still permits
-    # inline handlers. This is not a substitute for escaping untrusted data;
-    # a nonce-based policy needs a separate complete inline-script migration.
+    # Strict script policy: only same-origin files and inline blocks carrying
+    # this response's nonce run. Inline event handlers (onclick=...) and
+    # injected <script> tags are blocked; pages use MS.registerActions with
+    # data-action attributes instead. Inline styles remain allowed.
     resp.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        f"default-src 'self'; script-src 'self' 'nonce-{csp_nonce()}'; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; "
         "frame-ancestors 'none'")
     return resp
 
@@ -2722,17 +2733,25 @@ def api_ioc_explore():
                 raise ValueError
         except ValueError:
             return jsonify(error="Invalid match cursor"), 400
-        # Limit the historical rows examined per request on both schema 45 backends.
-        rows = conn.execute("""SELECT id, ioc_id, log_id, matched_at FROM ioc_matches
-                               WHERE id<? ORDER BY id DESC LIMIT 500""", (before,)).fetchall()
+        # This indicator's matches, newest first, through idx_ioc_matches_ioc.
+        rows = conn.execute("""SELECT id, ioc_id, log_id, matched_at, evidence FROM ioc_matches
+                               WHERE ioc_id=? AND id<? ORDER BY id DESC LIMIT 500""",
+                            (indicator["id"], before)).fetchall()
         matches = []
         for row in rows:
-            if row["ioc_id"] == indicator["id"]:
-                item = dict(row)
-                item["evidence"] = quality.get(conn, quality.evidence_key(row["log_id"], row["ioc_id"])) or None
-                if item["evidence"] and item["evidence"].get("match_id") != row["id"]:
-                    item["evidence"] = None
-                matches.append(item)
+            item = {key: row[key] for key in ("id", "ioc_id", "log_id", "matched_at")}
+            try:
+                evidence = json.loads(row["evidence"]) if row["evidence"] else None
+            except ValueError:
+                evidence = None
+            if evidence is None:     # recorded by an earlier release, not yet moved by owner setup
+                evidence = quality.get(conn, quality.evidence_key(row["log_id"], row["ioc_id"])) or None
+            if evidence is not None:
+                evidence["match_id"] = row["id"]
+                if evidence.get("ioc_id") not in (None, row["ioc_id"]):
+                    evidence = None
+            item["evidence"] = evidence
+            matches.append(item)
         if request.path.endswith(".csv"):
             import csv
             import io

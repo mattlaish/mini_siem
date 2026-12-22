@@ -1124,3 +1124,36 @@ def test_log_sites_backfill_from_earlier_receipts(pg_cfg):
         assert rows[0]["payload_sha256"] == "0" * 64
     finally:
         conn.close()
+
+
+def test_ioc_match_evidence_moves_out_of_app_config_on_postgres(pg_cfg):
+    import json
+    from datetime import datetime, timezone
+
+    db.initialize(pg_cfg)
+    conn = db.connect(pg_cfg)
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        ioc = conn.insert_returning_id(
+            "INSERT INTO iocs(ioc_type,value,value_norm,threat,source,severity,enabled,created_at) "
+            "VALUES ('ip','198.51.100.7','198.51.100.7','t','manual','warning',1,?)", (now,))
+        match = conn.insert_returning_id(
+            "INSERT INTO ioc_matches(matched_at,ioc_id,ioc_type,ioc_value,threat,log_id) VALUES (?,?,?,?,?,?)",
+            (now, ioc, "ip", "198.51.100.7", "t", 77))
+        conn.execute("INSERT INTO app_config(key,value) VALUES (?,?)",
+                     (f"ioc_match_evidence_v1:77:{ioc}", json.dumps({"match_id": match, "decision": "RECORDED"})))
+        conn.execute("INSERT INTO app_config(key,value) VALUES ('unrelated_setting','not json')")
+        conn.commit()
+        db.ensure_ioc_match_evidence_schema(conn)
+        row = conn.execute("SELECT evidence FROM ioc_matches WHERE id=?", (match,)).fetchone()
+        assert json.loads(row["evidence"])["decision"] == "RECORDED"
+        keys = [r["key"] for r in conn.execute("SELECT key FROM app_config WHERE key LIKE ? OR key='unrelated_setting'",
+                                               ("ioc_match_evidence_v1:%",)).fetchall()]
+        assert keys == ["unrelated_setting"]
+        # Duplicate protection now comes from the partial unique index.
+        with pytest.raises(Exception):
+            conn.execute("INSERT INTO ioc_matches(matched_at,ioc_id,log_id,evidence) VALUES (?,?,?,?)",
+                         (now, ioc, 77, "{}"))
+        conn.rollback()
+    finally:
+        conn.close()

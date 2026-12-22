@@ -102,7 +102,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 let auto = true, lastGood = '';
 // Administrator-only cards explain themselves instead of requesting (and being
