@@ -7,6 +7,11 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · Entity profiles
+
+- Added Entity Profiles: for an IP, host or account, when it was seen, what
+  it was seen with, related alerts, threat intelligence and warning signs.
+
 ### 2026-12-22 · SOC metrics page
 
 - Added SOC Metrics: alerts per day, open backlog and age, time to

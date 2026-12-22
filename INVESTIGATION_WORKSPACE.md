@@ -1,4 +1,4 @@
-# 13.3 Alert investigation workspace — DRAFT spec
+# 13.3 Alert investigation workspace — spec
 
 Status: `IMPLEMENTED_TESTING_DEFERRED` (2026-12-22; drafted and built the same
 day). Supersedes the case-based outline in `investigation_workspace/`, which

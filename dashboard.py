@@ -4153,6 +4153,7 @@ def _register_split_blueprints():
     from web_blueprints import site_access as site_access_routes
     from web_blueprints import alert_workspace as alert_workspace_routes
     from web_blueprints import soc_metrics as soc_metrics_routes
+    from web_blueprints import entities as entity_routes
     import dashboard_connector
 
     services = SimpleNamespace(
@@ -4164,7 +4165,7 @@ def _register_split_blueprints():
     )
     for module in (ai_routes, db_health_routes, user_routes, report_routes,
                    ticket_routes, feed_routes, detection_routes, workflow_routes, probe_routes,
-                   site_access_routes, alert_workspace_routes, soc_metrics_routes):
+                   site_access_routes, alert_workspace_routes, soc_metrics_routes, entity_routes):
         module.configure(services)
         app.register_blueprint(module.bp)
 

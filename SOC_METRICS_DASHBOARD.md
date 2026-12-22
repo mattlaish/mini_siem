@@ -1,4 +1,4 @@
-# 13.6 SOC metrics — DRAFT spec
+# 13.6 SOC metrics — spec
 
 Status: `IMPLEMENTED_TESTING_DEFERRED` (2026-12-22). Supersedes the outline in
 `soc_metrics_dashboard/`. There are no cases (ROADMAP 13.2), so all metrics are

@@ -122,6 +122,8 @@ def postgres_schema_statements() -> list[str]:
         "CREATE INDEX IF NOT EXISTS idx_se_src_ip_time ON security_events(src_ip, event_time DESC)",
         "CREATE INDEX IF NOT EXISTS idx_se_dst_ip_time ON security_events(dst_ip, event_time DESC)",
         "CREATE INDEX IF NOT EXISTS idx_se_hostname_prefix_time ON security_events(lower(hostname) text_pattern_ops, event_time DESC)",
+        # Account profiles (13.4 entity context).
+        "CREATE INDEX IF NOT EXISTS idx_se_user_lower_time ON security_events(lower(user_name), event_time DESC)",
         "CREATE INDEX IF NOT EXISTS idx_se_destination_prefix_time ON security_events(lower(destination) text_pattern_ops, event_time DESC)",
         """CREATE OR REPLACE VIEW security_event_logs AS
             SELECT legacy_log_id AS id,

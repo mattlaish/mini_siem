@@ -1,5 +1,17 @@
 # AI Handover Prompt - mini-SIEM
 
+## 13.4 entity profiles — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`/entity` and `GET /api/entities/<kind>/<value>` for ip, host and account:
+first/last seen, events per day, senders, values seen together, related
+alerts, threat intelligence (IP), and plain signals (new, open alerts, threat
+intel, spread). On request only, capped at 50,000 events and 20,000 alerts
+scanned, 5 s per section on PostgreSQL. New `idx_se_user_lower_time`. Shared
+fixture `tests/entity_fixture.py`; SQLite and PostgreSQL profiles identical;
+browser-checked. Analyst labels not built (owner decision). Details in
+ENTITY_CONTEXT_MODEL.md. All four 13.x items from the drafts are now done
+except labels.
+
 ## 13.6 SOC metrics — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 `/soc-metrics` and `GET /api/soc/metrics?window=7d|30d|90d` (analysts/admins,

@@ -1364,3 +1364,38 @@ def test_soc_metrics_match_between_sqlite_and_postgres(pg_cfg, tmp_path):
             conn.close()
     assert results[0] == results[1]
     assert results[0][0]["noisy_rules"] == ["noisy_rule"]
+
+
+def test_entity_profiles_match_sqlite_and_use_the_account_index(pg_cfg, tmp_path):
+    from datetime import timedelta
+    import entity_context
+    from entity_fixture import NOW, build
+
+    db.initialize(pg_cfg)
+    lite = db.config_from_path(str(tmp_path / "entity.db"))
+    db.initialize(lite)
+    results = []
+    for cfg in (pg_cfg, lite):
+        build(cfg)
+        conn = db.connect(cfg)
+        try:
+            out = []
+            for kind, value in (("account", "alice"), ("ip", "203.0.113.77"), ("ip", "198.51.100.200"), ("host", "web01")):
+                p = entity_context.profile(conn, kind, value, (NOW - timedelta(days=7)).isoformat(), NOW.isoformat(), now=NOW)
+                p.pop("clock")
+                p["alerts"]["recent"] = sorted(a["rule"] for a in p["alerts"]["recent"])
+                out.append(p)
+            results.append(out)
+        finally:
+            conn.close()
+    assert results[0] == results[1]
+    conn = db.connect(pg_cfg)
+    try:
+        conn.execute("SET enable_seqscan = off")
+        sql, _ = entity_context._events_sql(conn, "account")
+        plan = " ".join(r["QUERY PLAN"] for r in conn.execute(
+            "EXPLAIN " + sql, ["alice", (NOW - timedelta(days=7)).isoformat(), NOW.isoformat(), 10]).fetchall())
+        # Partitions report their own copy of idx_se_user_lower_time.
+        assert "Index Scan" in plan and "Index Cond: ((lower(user_name) =" in plan, plan
+    finally:
+        conn.close()

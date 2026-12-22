@@ -1,8 +1,34 @@
-# 13.4 Entity context — DRAFT spec
+# 13.4 Entity context — spec
 
-Status: `DRAFT — awaiting owner approval` (2026-12-22). Supersedes the outline in
+Status: `IMPLEMENTED_TESTING_DEFERRED` (2026-12-22) for profiles; analyst labels
+not built (open question 1). Supersedes the outline in
 `entity_context_intelligence/`. The IP-centered multi-hop expansion in
 `/correlate` is already implemented and stays as it is.
+
+## As built
+
+- `entity_context.py` (`profile`), blueprint `web_blueprints/entities.py`
+  (`/entity?kind=&value=&days=`, `GET /api/entities/<kind>/<value>?from=&to=`),
+  `templates/entity.html`, `static/entity.js`; "Entity Profiles" in the
+  sidebar; "Profile" links on the alert investigation page; host, account and
+  IP values in a profile link to their own profiles.
+- PostgreSQL reads `security_events` by event time (new index
+  `idx_se_user_lower_time`); SQLite reads `logs` by receipt time and account
+  names from field rows (`field_rows.relation`). Both give identical profiles
+  for the same data (integration test), and the account query uses the index
+  (EXPLAIN check).
+- Related alerts: alerts created in the window whose evidence IDs include a
+  matching event or whose source equals the value (newest 20,000 scanned).
+- Signals: new (no events in the 30 days before first seen; skipped when
+  capped), open alerts with highest severity, threat-intelligence listing, and
+  spread (latest day's distinct destinations/accounts/hosts ≥ 3 and ≥ 3× the
+  window's median per day).
+- Each section runs in its own transaction with a 5 s statement timeout on
+  PostgreSQL; a failed section is listed as incomplete.
+- Not built: analyst labels (and retiring `assets`/`identities`), adding the
+  profile to AI triage context, profile links from Log Search cells.
+- Default window 7 days (1, 7 or 31 on the page). Viewers may use it; site
+  viewers are denied by `auth.py`.
 
 ## Goal
 

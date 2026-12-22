@@ -88,9 +88,10 @@ event context without writing these entity tables. New events leave entity
 references empty. The typed `peer_ip` still identifies the sender, and
 `src_ip` and `user_name` continue to record the event's source and user.
 
-This is only the relational foundation.  Phase 13.4 Entity Context &
-Intelligence remains `PLANNED`; there is not yet a full CMDB, AD identity graph,
-vulnerability model, risk engine, or analyst entity workspace.
+This is only the relational foundation. Phase 13.4 entity profiles
+(2026-12-22, ENTITY_CONTEXT_MODEL.md) are computed on request from the typed
+projection and do not use these tables; there is no CMDB, AD identity graph,
+vulnerability model or risk engine.
 
 ## Archive behavior
 
