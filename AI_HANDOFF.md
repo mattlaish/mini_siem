@@ -1,5 +1,18 @@
 # AI Handover Prompt - mini-SIEM
 
+## Test suite green — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+All 35 failing tests resolved; see TESTING.md "Suite aligned with the source
+baseline" for the per-test list. Every failure traced to work dropped by the
+2026-09-10 baseline reset (5e38b53). Tests of removed features were retired;
+tests whose rule still applies were rewritten against the current API; two
+real gaps were fixed in code (SQLite field writes batched with executemany;
+reindex batches its DELETE/INSERT per batch). Dead `_domain_suffixes` helper
+removed. Result: 671 passed without PostgreSQL; 699 passed, 1 skipped (opt-in
+live OpenAI) with PostgreSQL 16; static scan 8 HIGH. ROADMAP E4 wording now
+names `log_sites`. P12's "clean source gates / full pytest collection" item is
+met for this source; live qualification remains.
+
 ## Review fixes on schema 45 — 2026-12-21 (cloud session, branch claude/test-onxon1)
 
 From the 2026-12-16 review of 28e706a. No new migration number; owner setup

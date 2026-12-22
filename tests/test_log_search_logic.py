@@ -61,11 +61,13 @@ def search_db(tmp_path, monkeypatch):
             message TEXT
         );
         CREATE TABLE log_fields (
+            id INTEGER PRIMARY KEY,
             log_id INTEGER NOT NULL,
             field TEXT NOT NULL,
-            value TEXT NOT NULL
+            value TEXT NOT NULL,
+            value_norm TEXT
         );
-        CREATE INDEX idx_lf_field_value ON log_fields(field, value);
+        CREATE INDEX idx_lf_field_value_norm ON log_fields(field, value_norm COLLATE NOCASE);
         CREATE INDEX idx_lf_log_id ON log_fields(log_id);
         """
     )
@@ -79,7 +81,7 @@ def search_db(tmp_path, monkeypatch):
         ],
     )
     conn.executemany(
-        "INSERT INTO log_fields(log_id, field, value) VALUES (?,?,?)",
+        "INSERT INTO log_fields(log_id, field, value, value_norm) VALUES (?,?,?,lower(?3))",
         [
             (1, "group", "UPDATING"), (1, "event_id", "19"),
             (2, "group", "MALWARE"), (2, "event_id", "111"),
@@ -107,62 +109,44 @@ def _ids(args):
     return [row["id"] for row in rows]
 
 
+# Field filters use one f_<field> condition per field (the UI replaces a
+# second chip for the same field) and fc_op=or between fields. The repeated
+# `fc` chips and the per-box source_op/host_op/destination_op OR modes were
+# removed from the API on 2026-09-10; comma-separated terms in the source,
+# host and destination boxes are ANDed, with !term exclusions.
+
+
 def test_message_text_and_field_filter_are_conjunctive(search_db):
-    assert _ids([("q", "Update"), ("fc", "group=UPDATING")]) == [3, 1]
-    # This is the key regression guard: field filters must not be ORed with
-    # message text merely because the field-chip operator is OR.
+    assert _ids([("q", "Update"), ("f_group", "UPDATING")]) == [3, 1]
+    # Key regression guard: field filters must not be ORed with message text
+    # merely because the field operator is OR.
     assert _ids([
         ("q", "Malware"),
-        ("fc", "group=UPDATING"),
-        ("fc", "event_id=19"),
+        ("f_group", "UPDATING"),
+        ("f_event_id", "19"),
         ("fc_op", "or"),
     ]) == []
 
 
-def test_field_or_preserves_duplicate_field_names(search_db):
-    assert _ids([
-        ("fc", "event_id=19"),
-        ("fc", "event_id=111"),
-        ("fc_op", "or"),
-    ]) == [3, 2, 1]
-    assert _ids([
-        ("fc", "event_id=19"),
-        ("fc", "event_id=111"),
-    ]) == []
+def test_field_or_combines_different_fields(search_db):
+    assert _ids([("f_group", "HEALTH"), ("f_event_id", "111"), ("fc_op", "or")]) == [4, 2]
+    assert _ids([("f_group", "HEALTH"), ("f_event_id", "111")]) == []
 
 
-def test_source_or_is_scoped_to_source_and_other_filters_stay_and(search_db):
-    assert _ids([
-        ("source_ip", "sophos,firewall"),
-        ("source_op", "or"),
-    ]) == [3, 2, 1]
-    assert _ids([
-        ("source_ip", "sophos,firewall"),
-        ("source_op", "or"),
-        ("hostname", "EHWS447"),
-    ]) == [2, 1]
+def test_comma_separated_identity_terms_are_conjunctive(search_db):
     assert _ids([("source_ip", "sophos,firewall")]) == []
+    assert _ids([("source_ip", "sophos"), ("hostname", "EHWS447")]) == [2, 1]
+    assert _ids([("hostname", "EHWS447,!EHWS448")]) == [2, 1]
 
 
-def test_host_and_destination_support_or(search_db):
-    assert _ids([
-        ("hostname", "EHWS447,FW01"),
-        ("host_op", "or"),
-    ]) == [3, 2, 1]
-    assert _ids([
-        ("destination", "cloud,archive"),
-        ("destination_op", "or"),
-    ]) == [4, 3, 1]
+def test_destination_exclusion_and_terms(search_db):
+    assert _ids([("destination", "cloud")]) == [3, 1]
+    assert _ids([("destination", "!cloud")]) == [4, 2]
 
 
 def test_negations_remain_conjunctive_in_or_mode(search_db):
-    assert _ids([
-        ("source_ip", "sophos,firewall,!firewall"),
-        ("source_op", "or"),
-    ]) == [2, 1]
-    assert _ids([
-        ("fc", "group=UPDATING"),
-        ("fc", "group=MALWARE"),
-        ("fc", "event_id=!111"),
-        ("fc_op", "or"),
-    ]) == [3, 1]
+    # (event_id=19) AND NOT group=MALWARE: the exclusion is never ORed in.
+    assert _ids([("f_event_id", "19"), ("f_group", "!MALWARE"), ("fc_op", "or")]) == [3, 1]
+    # Both event_id=19 rows are UPDATING, so excluding UPDATING leaves none;
+    # an ORed exclusion would wrongly return rows 4 and 2.
+    assert _ids([("f_event_id", "19"), ("f_group", "!UPDATING"), ("fc_op", "or")]) == []

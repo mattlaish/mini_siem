@@ -113,11 +113,12 @@ def write_fields(conn, log_id: int, fields: dict, event_time=None):
                     for v in (log_id, k, text, norm, event_time or "-infinity")]
             sql = "INSERT INTO log_fields (log_id, field, value, value_norm, event_time) VALUES " + values
             conn.execute(sql, args)
-        return
-    for key, text, norm in rows:
-        conn.execute(
-            "INSERT INTO log_fields (log_id, field, value, value_norm) VALUES (?,?,?,?)",
-            (log_id, key, text, norm))
+        return len(rows)
+    # One prepared statement for all fields of the event (SQLite).
+    if rows:
+        conn.executemany("INSERT INTO log_fields (log_id, field, value, value_norm) VALUES (?,?,?,?)",
+                         [(log_id, key, text, norm) for key, text, norm in rows])
+    return len(rows)
 
 
 class FieldIndexer:
@@ -259,9 +260,14 @@ def reindex(conn, batch_size: int = 500, progress=None):
         if not rows:
             conn.commit()
             break
+        pg = getattr(conn, "backend", "sqlite") == "postgres"
+        # One batched DELETE per batch; on SQLite also one batched INSERT.
+        # PostgreSQL keeps per-log inserts because each carries its event time
+        # and refreshes the typed projection.
+        conn.executemany("DELETE FROM log_fields WHERE log_id=?", [(r["id"],) for r in rows])
+        inserts = []
         for r in rows:
             last_id = r["id"]
-            conn.execute("DELETE FROM log_fields WHERE log_id=?", (r["id"],))
             from listener import parse_syslog
             event = parse_syslog(r["raw"] or r["message"], r["source_ip"])
             event["received_at"] = r["received_at"]
@@ -269,17 +275,19 @@ def reindex(conn, batch_size: int = 500, progress=None):
             fields = extract_fields(r["message"], patterns, json_obj=event.get("_json") or event.get("_cef"))
             fields.update(normalized)
             if fields:
-                if getattr(conn, "backend", "sqlite") == "postgres":
+                if pg:
                     row = conn.execute("SELECT event_time FROM security_events WHERE legacy_log_id=? LIMIT 1",
                                        (r["id"],)).fetchone()
                     write_fields(conn, r["id"], fields, row["event_time"] if row else None)
                 else:
-                    write_fields(conn, r["id"], fields)
+                    inserts.extend((r["id"], key, text, norm) for key, text, norm in normalized_field_rows(fields))
                 done_fields += len(fields)
-            if getattr(conn, "backend", "sqlite") == "postgres":
+            if pg:
                 from event_storage_v2 import update_projection_fields
                 update_projection_fields(conn, r["id"], event, fields, search_ready=True)
             done_logs += 1
+        if inserts:
+            conn.executemany("INSERT INTO log_fields (log_id, field, value, value_norm) VALUES (?,?,?,?)", inserts)
         conn.commit()
         if progress:
             progress(done_logs, last_id, max_id)

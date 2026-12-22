@@ -44,22 +44,6 @@ _DOMAIN = re.compile(r"(?<![\w.-])([a-z0-9-]+(?:\.[a-z0-9-]+)+)\.?(?![\w.-])", r
 # High-volume text matching helpers
 # --------------------------------------------------------------------------
 
-def _domain_suffixes(host: str):
-    """Yield progressively broader domain suffixes.
-
-    Example:
-        a.b.example -> a.b.example, b.example, example
-    """
-    value = (host or "").strip().lower().strip(".")
-    if not value or "." not in value:
-        return
-    parts = value.split(".")
-    for index in range(len(parts)):
-        suffix = ".".join(parts[index:])
-        if suffix:
-            yield suffix
-
-
 class MultiPatternMatcher:
     """Simple multi-pattern matcher interface used by performance paths.
 
