@@ -7,6 +7,11 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · SOC metrics page
+
+- Added SOC Metrics: alerts per day, open backlog and age, time to
+  acknowledge and resolve, outcomes, noisy rules and workload per analyst.
+
 ### 2026-12-22 · Alert investigation page
 
 - Added one page per alert with linked events, a combined timeline, entity

@@ -1,8 +1,30 @@
 # 13.6 SOC metrics — DRAFT spec
 
-Status: `DRAFT — awaiting owner approval` (2026-12-22). Supersedes the outline in
+Status: `IMPLEMENTED_TESTING_DEFERRED` (2026-12-22). Supersedes the outline in
 `soc_metrics_dashboard/`. There are no cases (ROADMAP 13.2), so all metrics are
 about alerts, rules and analysts.
+
+## As built
+
+- `soc_metrics.py` (definitions, one function `compute`), blueprint
+  `web_blueprints/soc_metrics.py` (`/soc-metrics`, `GET /api/soc/metrics`),
+  `templates/soc_metrics.html`, `static/soc_metrics.js`; "SOC Metrics" in the
+  sidebar for analysts and administrators only.
+- Window figures cover alerts created in the window; the backlog is every open
+  alert now. Time to acknowledge and resolve use one grouped query over
+  `alert_workflow_events` for the window's alerts (`idx_alert_workflow_events_alert`),
+  so the planned index on `at` was not needed.
+- Page: six tiles, alerts per day (one-colour bars with hover/focus tooltip and
+  a table view), backlog by status and age (linked to the filtered queue),
+  outcomes, workload, and a rules table with a "Noisy" mark and a link to
+  Detection Rules.
+- Viewers and site viewers get 403 from the API; viewers see an explanation on
+  the page.
+- Noisy threshold is fixed at 20 resolved and 80% (open question 2); workload
+  shows assignee names (question 3).
+- Tests: tests/test_soc_metrics.py (each definition on a shared fixture), a
+  PostgreSQL test proving identical results to SQLite, browser check in both
+  themes and at phone width. Not measured: speed at 100,000 alerts.
 
 ## Goal
 

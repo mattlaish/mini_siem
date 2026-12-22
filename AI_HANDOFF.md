@@ -1,5 +1,16 @@
 # AI Handover Prompt - mini-SIEM
 
+## 13.6 SOC metrics — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`/soc-metrics` and `GET /api/soc/metrics?window=7d|30d|90d` (analysts/admins,
+60 s cache per window). `soc_metrics.compute` holds every definition:
+volume per day/severity, open backlog by status and age (current state), time
+to acknowledge/resolve (first transition, median and p90), outcomes, per-rule
+effectiveness with a noisy mark (≥20 resolved with outcome, ≥80% false
+positive or benign), workload per assignee, SAAC re-notifications. Shared
+fixture `tests/soc_metrics_fixture.py`; PostgreSQL and SQLite results are
+identical. Browser-checked in both themes. Speed at 100k alerts not measured.
+
 ## 13.3 alert investigation workspace — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 `/alerts/<id>` (new blueprint `web_blueprints/alert_workspace.py`, template,

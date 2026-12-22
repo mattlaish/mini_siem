@@ -1345,3 +1345,22 @@ def test_alert_workspace_endpoints_on_postgres(pg_cfg, monkeypatch):
     pivot = client.get(f"/api/alerts/{alert}/pivots?kind=ip&entity=198.51.100.8").get_json()
     assert pivot["evidence_count"] >= 1
     assert client.get(f"/api/alerts/{alert}/summary").get_json()["text"].startswith(f"# Alert #{alert}")
+
+
+def test_soc_metrics_match_between_sqlite_and_postgres(pg_cfg, tmp_path):
+    import soc_metrics
+    from soc_metrics_fixture import NOW, build
+
+    db.initialize(pg_cfg)
+    lite_cfg = db.config_from_path(str(tmp_path / "parity.db"))
+    db.initialize(lite_cfg)
+    results = []
+    for cfg in (pg_cfg, lite_cfg):
+        conn = db.connect(cfg)
+        try:
+            build(conn)
+            results.append([soc_metrics.compute(conn, window, now=NOW) for window in ("7d", "30d")])
+        finally:
+            conn.close()
+    assert results[0] == results[1]
+    assert results[0][0]["noisy_rules"] == ["noisy_rule"]
