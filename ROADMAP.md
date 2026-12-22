@@ -191,7 +191,18 @@ mini-SIEM **will not become a full case-management or SOAR product**. Existing T
 
 ### 13.3-13.6 Revisit backlog
 
-The current AI Analyst, `/correlate` Investigate workspace, bounded IP entity expansion, correlation playbooks and operational metrics are real implemented capabilities. Dedicated rule management and process execution monitoring are now implemented under P14 below. A separate consolidated investigation workspace, broader non-IP entity graph and additional SOC metrics remain revisit items rather than current blockers.
+The current AI Analyst, `/correlate` Investigate workspace, bounded IP entity expansion, correlation playbooks and operational metrics are real implemented capabilities. 13.5 (dedicated rule management and process execution monitoring) is implemented under P14 below.
+
+Draft specs (2026-12-22), alert-centered to match 13.2, status `DRAFT — awaiting owner approval`:
+
+| Item | Spec | First step |
+| --- | --- | --- |
+| 13.3 Alert investigation workspace | [INVESTIGATION_WORKSPACE.md](INVESTIGATION_WORKSPACE.md) | One page per alert: evidence, merged timeline, inline pivots, notes, hand-off summary |
+| 13.4 Entity context | [ENTITY_CONTEXT_MODEL.md](ENTITY_CONTEXT_MODEL.md) | On-demand ip/host/account profiles with plain signals; user-name index |
+| 13.6 SOC metrics | [SOC_METRICS_DASHBOARD.md](SOC_METRICS_DASHBOARD.md) | Alert outcome on resolve (prerequisite), then time-to-acknowledge/resolve, rule effectiveness, workload |
+| 13.2 boundary | [SOC_CASE_WORKFLOW.md](SOC_CASE_WORKFLOW.md) | External ticket handoff only |
+
+Suggested order: 13.6 outcome field, 13.3, 13.6 metrics page, 13.4.
 
 ## P7 — AI SOC / OpenAI integration
 

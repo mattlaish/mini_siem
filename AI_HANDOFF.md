@@ -1,5 +1,17 @@
 # AI Handover Prompt - mini-SIEM
 
+## 13.x draft specs — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+Drafted alert-centered specs replacing the case-based stubs (no in-product
+cases, per ROADMAP 13.2): INVESTIGATION_WORKSPACE.md (13.3),
+ENTITY_CONTEXT_MODEL.md (13.4), SOC_METRICS_DASHBOARD.md (13.6), and a
+boundary/handoff note in SOC_CASE_WORKFLOW.md (13.2). 13.5 was rule
+management, done under P14. Found while drafting: alerts have no outcome
+(true/false positive), so a false-positive rate is impossible today; a plain
+note overwrites `workflow_resolution_note`; PostgreSQL has no index on
+`security_events.user_name`. Each spec ends with owner questions. Nothing is
+implemented yet.
+
 ## Field row allow-list — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 - Measured: `log_fields` ≈ 8.6 KB/event (40 fields) vs 3.4 KB projection and
