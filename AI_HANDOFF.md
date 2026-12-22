@@ -1,5 +1,33 @@
 # AI Handover Prompt - mini-SIEM
 
+## IOC match evidence, strict CSP, dark-mode panels — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+- IOC write amplification: per-hit evidence moved from `app_config` rows
+  (`ioc_match_evidence_v1:<log>:<ioc>`) into `ioc_matches.evidence`. Owner
+  setup (`db.ensure_ioc_match_evidence_schema`, also run by
+  `tools/postgres_upgrade_existing.py`) adds the column, moves legacy rows and
+  deletes them, adds a partial unique index `(log_id, ioc_id) WHERE evidence IS
+  NOT NULL` and `(ioc_id, id)` for the explorer. One insert per hit (plus one
+  update on alert promotion) instead of an extra config upsert; the explorer is
+  a keyset scan on `ioc_id`. No new migration number.
+- Strict CSP: `script-src 'self' 'nonce-…'` per request, no unsafe-inline/eval.
+  All 11 inline scripts carry the nonce; the 20 inline `onclick` handlers became
+  `data-action` + `MS.registerActions`. SECURITY_HARDENING.md updated;
+  `tests/test_strict_csp.py` guards it. Chromium check: 13 pages load without
+  CSP/script errors, converted actions work, an injected `onerror` is blocked.
+- Dark mode: 18 hard-coded `background:#fff` in index/threatintel/setup/
+  correlate/health/ai now use `var(--panel)` (unchanged in light mode). Closes
+  both follow-ups listed under the 2026-10 UI section.
+- Start-guard proof refreshed for dashboard.py and db.py — review before merge.
+
+Validation: 703 passed, 1 skipped with PostgreSQL 16 (29 integration); static
+scan 8 HIGH (pre-existing). No load benchmark.
+
+Still open, not code-only: Probe Track B remaining B3 kinds/activation need the
+owner's R49 source ZIP (not in the repo); B5/B6 and Track A managed delivery
+are two-host Linux qualification; 13.3–13.6 have no spec; field-table
+allow-list deferred until SSD measurement; P11 needs the target server.
+
 ## Test suite green — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 All 35 failing tests resolved; see TESTING.md "Suite aligned with the source
@@ -1088,9 +1116,8 @@ Reworked all 10 Flask templates onto one shell and fixed two UI bugs.
 - No external/CDN deps; element IDs and page scripts unchanged (behavior
   preserved). pytest unchanged at 243 passed / 38 pre-existing failures.
 
-Follow-ups not done: externalize per-page inline `<script>` blocks to allow a
-strict `script-src` CSP; move a few sub-element hardcoded light hex in secondary
-pages to vars for perfect dark-mode tint.
+Follow-ups (strict `script-src` CSP; hard-coded light panel backgrounds) were
+done on 2026-12-22 — see the entry at the top.
 
 ## Managed detection + process execution monitoring — 2026-10-15
 

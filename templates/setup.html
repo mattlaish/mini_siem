@@ -61,9 +61,9 @@
 
   button { padding: 8px 14px; border: none; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff; }
   button:hover { background: var(--accent-dark); }
-  button.secondary { background: #fff; color: var(--accent); border: 1px solid var(--accent); }
+  button.secondary { background:var(--panel); color: var(--accent); border: 1px solid var(--accent); }
   button.secondary:hover { background: var(--accent-soft); }
-  button.danger { background: #fff; color: var(--warn); border: 1px solid var(--warn); }
+  button.danger { background:var(--panel); color: var(--warn); border: 1px solid var(--warn); }
   button.danger:hover { background: var(--warn-soft); }
   button.small { padding: 5px 10px; font-size: 12px; }
   button:disabled { opacity: 0.6; cursor: default; }
@@ -399,7 +399,7 @@ sudo systemctl restart auditd</pre>
     <p class="sub" style="margin-top:0;">Paste a sample JSON log, or use the unidentified event above, to check how its fields will appear before saving.</p>
     <textarea id="profTestRaw" class="mono" style="width:100%;min-height:90px;font-size:12px;" placeholder='{"customer_id":"...","location":"srv-1","name":"...","severity":"low"}'></textarea>
     <div style="margin-top:8px;">
-      <button id="profPreviewBtn" style="background:#fff;border:1px solid var(--accent);color:var(--accent);">Preview mapping</button>
+      <button id="profPreviewBtn" style="background:var(--panel);border:1px solid var(--accent);color:var(--accent);">Preview mapping</button>
       <button id="profSaveBtn">Save profile</button>
       <button id="profClearBtn" style="background:var(--canvas);border:1px solid var(--line);color:var(--ink-soft);">Clear form</button>
       <span class="status-line" id="profStatus"></span>

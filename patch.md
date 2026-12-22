@@ -7,6 +7,13 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · IOC match evidence, strict CSP, dark-mode panels
+
+- Stored IOC hit evidence on `ioc_matches.evidence` instead of one `app_config`
+  row per hit; owner setup moves legacy rows and indexes the explorer path.
+- Enforced a per-request nonce script policy with no inline handlers.
+- Replaced hard-coded white panel backgrounds with the theme variable.
+
 ### 2026-12-15 · Track B5 host isolation and local pending work
 
 - Added independent Linux controllers to stop and mask the dedicated Probe

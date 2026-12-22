@@ -45,8 +45,8 @@
       </label>
       <span id="aiQueueBar" style="font-size:12px;font-weight:400;color:var(--ink-soft);display:none;">
         <span id="aiQueueText"></span>
-        {% if is_admin %}<button id="aiRetryBtn" style="margin-left:8px;padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Retry all</button>
-        <button id="aiClearBtn" style="margin-left:4px;padding:3px 10px;font-size:11px;border:1px solid var(--warn);background:#fff;color:var(--warn);border-radius:6px;cursor:pointer;font-weight:600;">Clear queue</button>{% endif %}
+        {% if is_admin %}<button id="aiRetryBtn" style="margin-left:8px;padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Retry all</button>
+        <button id="aiClearBtn" style="margin-left:4px;padding:3px 10px;font-size:11px;border:1px solid var(--warn);background:var(--panel);color:var(--warn);border-radius:6px;cursor:pointer;font-weight:600;">Clear queue</button>{% endif %}
       </span>
     </h2>
     <div class="table-scroll">
@@ -89,7 +89,7 @@
         </optgroup>
       </select>
       <input type="text" id="fieldFilterBox" aria-label="Filter by extracted field (field=value)" placeholder="field=value (e.g. action=accept)" title="Filter by any extracted field. Type field=value and press Enter — e.g. action=accept, user=matt. Works on any field, no need to add a column first." style="border-color:var(--accent);min-width:210px;">
-      <button type="button" id="topValuesBtn" style="background:#fff;color:var(--accent);border:1px solid var(--accent);" title="Most common values of one field in the selected time range">Top values</button>
+      <button type="button" id="topValuesBtn" style="background:var(--panel);color:var(--accent);border:1px solid var(--accent);" title="Most common values of one field in the selected time range">Top values</button>
     </div>
     <div id="topValues" hidden style="margin:0 0 10px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--canvas);">
       <div class="toolbar" style="margin-bottom:6px;">
@@ -97,7 +97,7 @@
         <input id="topField" list="topFieldList" placeholder="e.g. action" maxlength="60" style="min-width:180px;">
         <datalist id="topFieldList"></datalist>
         <button type="button" id="topShow">Show</button>
-        <button type="button" id="topClose" style="background:#fff;color:var(--ink-soft);border:1px solid var(--line);">Close</button>
+        <button type="button" id="topClose" style="background:var(--panel);color:var(--ink-soft);border:1px solid var(--line);">Close</button>
         <span class="muted" id="topNote" style="align-self:center;font-size:12px;"></span>
       </div>
       <div id="topList" aria-live="polite" style="font-size:12.5px;"></div>
@@ -124,16 +124,16 @@
       <label class="muted" style="align-self:center;">To</label>
       <input type="datetime-local" id="toBox" aria-label="To time" title="Only events at or before this time">
       <button id="refreshBtn">Apply / Refresh</button>
-      <button id="clearBtn" style="background:#fff;color:var(--ink-soft);border:1px solid var(--line);">Clear</button>
+      <button id="clearBtn" style="background:var(--panel);color:var(--ink-soft);border:1px solid var(--line);">Clear</button>
       <select id="exportFmt" title="Export format">
         <option value="csv">CSV</option>
         <option value="json">JSON</option>
       </select>
-      <button id="exportBtn" style="background:#fff;color:var(--accent);border:1px solid var(--accent);">Export filtered</button>
+      <button id="exportBtn" style="background:var(--panel);color:var(--accent);border:1px solid var(--accent);">Export filtered</button>
     </div>
     <div id="drillBanner" style="display:none;align-items:center;gap:10px;margin-bottom:10px;padding:8px 12px;border:1px solid var(--accent);background:var(--accent-soft);border-radius:6px;font-size:12.5px;">
       <span id="drillText"></span>
-      <button id="drillClear" style="padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Show all logs</button>
+      <button id="drillClear" style="padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Show all logs</button>
     </div>
     <div class="table-scroll">
       <table>
@@ -148,7 +148,7 @@
       <textarea id="normPatterns"{% if not is_admin %} readonly{% endif %} style="width:100%;min-height:70px;font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px;" placeholder="Failed password for (?P&lt;user&gt;\S+) from (?P&lt;src&gt;[\d.]+)"></textarea>
       <p class="muted" style="font-size:12px;margin:12px 0 6px;"><strong>Extracted columns:</strong> field names (comma-separated) to show as sortable, filterable columns to the right of Message — from key=value pairs or your patterns' named groups, e.g. <span class="mono">user, action, srcport</span></p>
       <input type="text" id="normColumns"{% if not can_triage %} readonly{% endif %} class="mono" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;" placeholder="user, action">
-      <div style="margin-top:8px;">{% if is_admin %}<button id="savePatternsBtn">Save patterns &amp; columns</button> <button id="reindexBtn" style="background:#fff;color:var(--accent);border:1px solid var(--accent);">Update fields in earlier logs</button>{% elif can_triage %}<button id="savePatternsBtn">Save columns</button>{% endif %}<span class="muted" id="patternsStatus" style="margin-left:10px;"></span></div>
+      <div style="margin-top:8px;">{% if is_admin %}<button id="savePatternsBtn">Save patterns &amp; columns</button> <button id="reindexBtn" style="background:var(--panel);color:var(--accent);border:1px solid var(--accent);">Update fields in earlier logs</button>{% elif can_triage %}<button id="savePatternsBtn">Save columns</button>{% endif %}<span class="muted" id="patternsStatus" style="margin-left:10px;"></span></div>
       {% if not is_admin %}<p class="muted" style="font-size:11.5px;margin:6px 0 0;">Administrators manage extraction patterns. {% if can_triage %}You can change the shared display columns.{% else %}Columns you add from a log row are shown for you until you reload.{% endif %}</p>{% endif %}
       <p class="muted" style="font-size:11.5px;margin:6px 0 0;">New logs use your saved field settings automatically. After changing a pattern, choose <strong>Update fields in earlier logs</strong> to make those fields searchable in older logs too. Original events are kept unchanged.</p>
     </details>
@@ -170,7 +170,7 @@
     </div>
     <div id="aiModalBody" style="padding:18px 22px;overflow-y:auto;max-height:60vh;min-height:120px;white-space:pre-wrap;font-size:13px;line-height:1.6;"></div>
     <div style="padding:12px 22px;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:flex-end;">
-      <button id="aiModalLogs" style="padding:8px 14px;border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">View related logs</button>
+      <button id="aiModalLogs" style="padding:8px 14px;border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">View related logs</button>
       <button data-action="closeAiModal" style="padding:8px 14px;border:none;background:var(--accent);color:#fff;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">Close</button>
     </div>
   </div>
