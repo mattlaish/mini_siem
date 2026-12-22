@@ -1,5 +1,23 @@
 # AI Handover Prompt - mini-SIEM
 
+## Split PowerShell script blocks, PRAGMA helper — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+- D5: PowerShell 4104 blocks split over several events are reassembled in the
+  rules stage (`script_assembly.py`, table `script_fragments`, created by
+  `event_work.schema_statements` so owner setup and the upgrade refresh apply
+  it; no new migration number). Written in each event's own rules transaction,
+  so a failed event rolls back its fragment. Last missing part runs managed
+  rules once on the joined text; alert links all fragments; rules that matched
+  a fragment and windowed rules are not raised again. PostgreSQL: advisory xact
+  lock per block; ingest gets INSERT/DELETE, others SELECT only;
+  `event_work.verify_privileges` (used by both checkers) verifies it. Bounds
+  and expiry in DETECTION_RULE_MANAGEMENT.md. Needs real multi-part samples.
+- Static scan 8 HIGH -> 0: SQLite PRAGMA tuning goes through an allow-listed
+  integer helper (`db._set_int_pragma`). Start-guard proof refreshed for db.py.
+- Not done, needs a decision: replacing `secretbox.py` with AES-GCM/Fernet
+  means a required `cryptography` dependency, against the zero-dependency rule
+  stated in secretbox.py/requirements.txt.
+
 ## IOC match evidence, strict CSP, dark-mode panels — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 - IOC write amplification: per-hit evidence moved from `app_config` rows

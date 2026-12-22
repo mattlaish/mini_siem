@@ -364,5 +364,37 @@ class RuleEngine:
                     self._report(f"alert write for {finding['rule_id']}", exc)
         if changed_window:
             self.storage.conn.commit()
+        if normalized:
+            completed.extend(self._reassembled_script(log_id, event, fields, normalized,
+                                                      {f["rule_id"] for f in result["findings"]}))
         result["findings"] = completed
         return result, candidate
+
+    def _reassembled_script(self, log_id, event, fields, normalized, matched):
+        """Run managed rules once on a PowerShell block split over 4104 events.
+
+        Rules that already matched one of its fragments are not raised again,
+        and windowed (threshold/sequence) rules keep counting fragments only.
+        """
+        import detection
+        from script_assembly import observe
+        with self.storage.lock:
+            assembled = observe(self.storage.conn, normalized, log_id, matched)
+            self.storage.conn.commit()
+        if not assembled:
+            return []
+        candidate = {**detection.generic_fields(event, fields), **assembled["fields"]}
+        emitted = []
+        for finding in detection.evaluate(self.config, candidate)["findings"]:
+            if finding["rule_id"] in assembled["matched"] or finding.get("execution_mode"):
+                continue
+            finding["reason"] += f" (script block reassembled from {len(assembled['log_ids'])} events)"
+            finding["window_evidence_ids"] = assembled["log_ids"]
+            with self.storage.lock:
+                try:
+                    detection.emit(self.storage.conn, finding, log_id, event.get("source_ip", "unknown"))
+                    emitted.append(finding)
+                except Exception as exc:  # noqa: BLE001 - keep emitting the other findings
+                    self.storage.conn.rollback()
+                    self._report(f"alert write for {finding['rule_id']}", exc)
+        return emitted

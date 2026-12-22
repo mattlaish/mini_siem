@@ -295,6 +295,35 @@ def test_split_roles_can_append_logs_but_not_write_entities(pg_cfg):
                                       has_table_privilege(%s,'log_sites','UPDATE,DELETE,TRUNCATE')""",
                             (roles[identity],) * 3)
                 assert cur.fetchone() == (True, identity == "ingest", False), identity
+                # Split PowerShell blocks: stored and removed by the rules stage only.
+                cur.execute("""SELECT has_table_privilege(%s,'script_fragments','SELECT'),
+                                      has_table_privilege(%s,'script_fragments','INSERT,DELETE'),
+                                      has_table_privilege(%s,'script_fragments','UPDATE,TRUNCATE')""",
+                            (roles[identity],) * 3)
+                assert cur.fetchone() == (True, identity == "ingest", False), identity
+        import script_assembly
+        with raw.cursor() as cur:
+            cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["ingest"])))
+        from psycopg2.extensions import cursor as plain_cursor
+        from psycopg2.extras import RealDictCursor
+        raw.cursor_factory = RealDictCursor
+        conn = db.Connection(raw, "postgres")
+        from event_work import verify_privileges
+        for identity, role in (("listener", roles["ingest"]), ("dashboard", roles["dashboard"])):
+            conn.execute_raw('SET LOCAL ROLE "' + role + '"')
+            assert verify_privileges(conn, identity)["insert_fragments"] is (identity == "listener")
+            raw.rollback()
+        with raw.cursor() as cur:
+            cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["ingest"])))
+        base = {"event.kind": "script_execution", "host.name": "HMSWEB1", "script.id": "block-1", "script.parts": "2"}
+        assert script_assembly.observe(conn, {**base, "script.part": "2", "script.text": "Down"}, 11, {"r1"}) is None
+        assert script_assembly.observe(conn, {**base, "script.part": "2", "script.text": "dup"}, 12) is None
+        done = script_assembly.observe(conn, {**base, "script.part": "1", "script.text": "IEX "}, 13)
+        assert done["fields"]["script.text"] == "IEX Down" and done["log_ids"] == [13, 11]
+        assert done["matched"] == {"r1"}
+        assert conn.execute("SELECT COUNT(*) AS n FROM script_fragments").fetchone()["n"] == 0
+        raw.rollback()
+        raw.cursor_factory = plain_cursor
         with raw.cursor() as cur:
             cur.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(roles["maintenance"])))
             cur.execute("SELECT public.minisiem_prune_log_sources(15), public.minisiem_prune_ingest_receipts(30)")

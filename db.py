@@ -71,7 +71,7 @@ RUNTIME_REQUIRED_TABLES = (
     "audit_log", "log_fields", "api_keys", "schema_migrations", "ai_usage_audit",
     "runtime_stats", "archive_segments", "archive_occurrence_catalog", "log_source_last_seen",
     "security_events", "assets", "identities",
-    "ingest_receipts", "event_work", "log_sites",
+    "ingest_receipts", "event_work", "log_sites", "script_fragments",
     "dashboard_reader_tokens", "dashboard_export_counters",
     "dashboard_export_records", "dashboard_export_snapshots",
     "dashboard_export_snapshot_records",
@@ -653,6 +653,17 @@ def _disable_sqlite_fts5_triggers(conn):
 # Connection factories
 # --------------------------------------------------------------------------
 
+_INT_PRAGMAS = frozenset({"busy_timeout", "cache_size", "mmap_size", "wal_autocheckpoint"})
+
+
+def _set_int_pragma(raw, name, value):
+    """Set an allow-listed SQLite PRAGMA to an integer value."""
+    if name not in _INT_PRAGMAS or type(value) is not int:
+        raise ValueError("unsupported SQLite PRAGMA setting")
+    statement = "PRAGMA %s=%d" % (name, value)
+    raw.execute(statement)
+
+
 def _connect_sqlite(config: dict, *, initialize_empty=False) -> Connection:
     sq = config.get("sqlite", {}) or {}
     raw = sqlite3.connect(sq.get("path", "siem.db"), check_same_thread=False)
@@ -676,18 +687,18 @@ def _connect_sqlite(config: dict, *, initialize_empty=False) -> Connection:
         raw.execute("PRAGMA journal_mode=WAL")
         raw.execute("PRAGMA synchronous=NORMAL")
         raw.execute("PRAGMA cell_size_check=ON")   # catch some corruption at write time
-        # Optional, bounded runtime tuning. All keys are integer-coerced (PRAGMA
-        # values cannot be bound parameters), so they are injection-safe.
-        raw.execute(f"PRAGMA busy_timeout={max(0, int(sq.get('busy_timeout_ms', 5000)))}")
+        # Optional, bounded runtime tuning through an allow-listed integer helper
+        # (PRAGMA values cannot be bound parameters).
+        _set_int_pragma(raw, "busy_timeout", max(0, int(sq.get("busy_timeout_ms", 5000))))
         if sq.get("cache_size_kib") is not None:
             # negative cache_size is interpreted by SQLite as KiB, not pages.
-            raw.execute(f"PRAGMA cache_size={-max(0, int(sq['cache_size_kib']))}")
+            _set_int_pragma(raw, "cache_size", -max(0, int(sq["cache_size_kib"])))
         if sq.get("temp_store_memory"):
             raw.execute("PRAGMA temp_store=MEMORY")
         if sq.get("mmap_size_mb") is not None:
-            raw.execute(f"PRAGMA mmap_size={max(0, int(sq['mmap_size_mb'])) * 1024 * 1024}")
+            _set_int_pragma(raw, "mmap_size", max(0, int(sq["mmap_size_mb"])) * 1024 * 1024)
         if sq.get("wal_autocheckpoint_pages") is not None:
-            raw.execute(f"PRAGMA wal_autocheckpoint={max(0, int(sq['wal_autocheckpoint_pages']))}")
+            _set_int_pragma(raw, "wal_autocheckpoint", max(0, int(sq["wal_autocheckpoint_pages"])))
     except sqlite3.Error:
         pass  # e.g. read-only media; fall back to defaults
     return Connection(raw, "sqlite")

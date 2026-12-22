@@ -7,6 +7,13 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · Split PowerShell script blocks and PRAGMA helper
+
+- Reassembled 4104 script blocks split across events so managed rules see the
+  whole text; bounded, transactional, ingest-role only.
+- Routed SQLite PRAGMA tuning through an allow-listed integer helper (static
+  scan 0 HIGH).
+
 ### 2026-12-22 · IOC match evidence, strict CSP, dark-mode panels
 
 - Stored IOC hit evidence on `ioc_matches.evidence` instead of one `app_config`

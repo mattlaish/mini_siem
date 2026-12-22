@@ -7,6 +7,7 @@ import threading
 import time
 
 from ingest_journal import BUCKETS, bucket, source_key
+import script_assembly
 
 STAGES = ("rules", "ioc", "forward")
 PROCESSING_STAGES = (*STAGES, "correlation")
@@ -59,6 +60,8 @@ def schema_statements():
             WHERE r.receipt_id LIKE 'probe:%:event:%' AND r.source_key LIKE 'site:%:ip:%'
               AND NOT EXISTS (SELECT 1 FROM log_sites)
            ON CONFLICT (log_id) DO NOTHING""",
+        # Pending fragments of split PowerShell 4104 script blocks (rules stage).
+        *script_assembly.schema_statements(),
     ]
 
 
@@ -394,10 +397,16 @@ def verify_privileges(conn, identity):
         has_table_privilege(current_user,'event_work','INSERT') AS insert_work,
         has_table_privilege(current_user,'event_work','UPDATE') AS update_work,
         has_table_privilege(current_user,'event_work','DELETE') AS delete_work,
-        has_table_privilege(current_user,'event_work','TRUNCATE') AS truncate_work""").fetchone()
+        has_table_privilege(current_user,'event_work','TRUNCATE') AS truncate_work,
+        has_table_privilege(current_user,'script_fragments','INSERT') AS insert_fragments,
+        has_table_privilege(current_user,'script_fragments','DELETE') AS delete_fragments,
+        has_any_column_privilege(current_user,'script_fragments','UPDATE') AS update_fragments,
+        has_table_privilege(current_user,'script_fragments','TRUNCATE') AS truncate_fragments""").fetchone()
     expected = identity == "listener"
     if (not row["read_receipts"] or not row["read_work"] or row["update_receipts"] or row["remove_receipts"]
-            or row["truncate_work"] or any(bool(row[key]) != expected for key in
-                                         ("append_receipts", "insert_work", "update_work", "delete_work"))):
+            or row["truncate_work"] or row["update_fragments"] or row["truncate_fragments"]
+            or any(bool(row[key]) != expected for key in
+                   ("append_receipts", "insert_work", "update_work", "delete_work",
+                    "insert_fragments", "delete_fragments"))):
         raise RuntimeError(f"{identity} durable ingest privilege mismatch")
     return dict(row)

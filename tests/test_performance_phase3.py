@@ -71,6 +71,23 @@ def test_sqlite_runtime_tuning_is_applied_and_bounded():
             conn.close()
 
 
+def test_sqlite_integer_pragma_helper_refuses_unlisted_names_and_non_integers():
+    import sqlite3
+    raw = sqlite3.connect(":memory:")
+    try:
+        for name, value in (("journal_mode", 1), ("busy_timeout", "1; DROP TABLE x"),
+                            ("busy_timeout", True), ("busy_timeout", 1.5)):
+            try:
+                db._set_int_pragma(raw, name, value)
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted {name}={value!r}")
+        db._set_int_pragma(raw, "busy_timeout", 1234)
+        assert raw.execute("PRAGMA busy_timeout").fetchone()[0] == 1234
+    finally:
+        raw.close()
+
+
 def test_old_log_fields_schema_is_backfilled_with_normalized_index():
     with tempfile.TemporaryDirectory() as td:
         path = os.path.join(td, "legacy.db")

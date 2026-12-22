@@ -59,6 +59,7 @@ REQUIRED_FILES = {
     "ingest_journal.py": 1000,
     "ingest_settings_store.py": 1000,
     "event_work.py": 1000,
+    "script_assembly.py": 1000,
     "durable_ingest.py": 1000,
     "collection_status.py": 1000,
     "ioc_quality.py": 1000,

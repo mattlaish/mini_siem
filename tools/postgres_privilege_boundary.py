@@ -375,6 +375,14 @@ def _apply_grants(raw, *, runtime_role, ingest_role, dashboard_role, maintenance
         # Site ownership of Probe events: appended at ingest, read by the
         # site viewer workspace, never changed afterwards.
         cur.execute(sql.SQL("GRANT INSERT ON TABLE public.log_sites TO {}").format(ingest))
+        # Pending PowerShell script-block fragments: the rules stage (listener)
+        # stores, reads and removes them; nobody updates them in place.
+        fragments = sql.Identifier('public', 'script_fragments')
+        cur.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC").format(fragments))
+        for role in (runtime, ingest, dashboard, maintenance):
+            cur.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE {} FROM {}").format(fragments, role))
+        cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(fragments, runtime))
+        cur.execute(sql.SQL("GRANT INSERT, DELETE ON TABLE {} TO {}").format(fragments, ingest))
 
         # INSERT on logs is already shared across these components. The
         # invoker trigger needs only summary read/append/update, not deletion.
