@@ -157,7 +157,7 @@ def pivots(alert_id):
         context = alert_context_data(conn, alert_id)
         if context is None:
             return jsonify(error="Alert not found"), 404
-        if {"kind": kind, "value": value} not in context["entities"]:
+        if not any(e["kind"] == kind and e["value"] == value for e in context["entities"]):
             return jsonify(error="Choose an entity of this alert"), 400
         window = context["window"]
         if kind == "ip":
@@ -195,7 +195,11 @@ def _summary(conn, alert):
         "reason": evidence.get("reason") or "", "fields": fields,
         "evidence_revision": evidence.get("evidence_revision"),
         "reviewed_revision": evidence.get("reviewed_revision"),
-        "entities": context["entities"], "window": context["window"],
+        # Hand-off carries the label and importance, not the owner or note.
+        "entities": [{"kind": e["kind"], "value": e["value"],
+                      "label": ({"label": e["label"]["label"], "criticality": e["label"]["criticality"]}
+                                if e.get("label") else None)} for e in context["entities"]],
+        "window": context["window"],
         "timeline": [{"at": e["at"], "title": e["title"], "detail": e["detail"]} for e in entries if e["kind"] != "event"],
         "notes": notes, "ai_analysis": alert.get("ai_analysis") or "",
         "evidence_ids": _evidence_ids(alert),
@@ -215,7 +219,9 @@ def _markdown(s):
     if s["fields"]:
         lines += ["## Key fields", *(f"- {k}: {v}" for k, v in sorted(s["fields"].items())), ""]
     if s["entities"]:
-        lines += ["## Entities", *(f"- {e['kind']}: {e['value']}" for e in s["entities"]), ""]
+        lines += ["## Entities", *(f"- {e['kind']}: {e['value']}"
+                                   + (f" ({e['label']['label']}, importance {e['label']['criticality']})" if e.get("label") else "")
+                                   for e in s["entities"]), ""]
     if s["timeline"]:
         lines += ["## Timeline", *(f"- {e['at']} {e['title']}" + (f" — {e['detail']}" if e["detail"] else "")
                                    for e in s["timeline"]), ""]

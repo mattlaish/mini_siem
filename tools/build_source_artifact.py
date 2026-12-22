@@ -154,6 +154,7 @@ REQUIRED_FILES = {
     "templates/soc_metrics.html": 1000,
     "static/soc_metrics.js": 1000,
     "entity_context.py": 1000,
+    "entity_labels.py": 1000,
     "web_blueprints/entities.py": 1000,
     "templates/entity.html": 1000,
     "static/entity.js": 1000,

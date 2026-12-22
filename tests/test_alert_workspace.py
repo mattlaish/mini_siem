@@ -87,7 +87,7 @@ def test_timeline_merges_events_workflow_and_ticket_history_in_order(app):
 def test_pivots_only_for_the_alerts_own_entities(app):
     _, client, alert, _ = app
     entities = client.get(f"/api/alerts/{alert}/context").get_json()["entities"]
-    assert {"kind": "ip", "value": "198.51.100.7"} in entities
+    assert ("ip", "198.51.100.7") in [(e["kind"], e["value"]) for e in entities]
     ip = client.get(f"/api/alerts/{alert}/pivots?kind=ip&entity=198.51.100.7").get_json()
     assert ip["evidence_count"] >= 1 and len(ip["events"]) <= 20
     assert all(len(e["message"]) <= 301 for e in ip["events"])

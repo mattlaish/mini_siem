@@ -169,8 +169,8 @@ def test_context_carries_entities_evidence_and_historical_window(web, config):
     _, client = web
     now, ids, alert_id = seed(config)
     context = client.get(f"/api/alerts/{alert_id}/context").get_json()
-    assert {"kind": "host", "value": "WEB1"} in context["entities"]
-    assert {"kind": "account", "value": "alice"} in context["entities"]
+    pairs = [(e["kind"], e["value"]) for e in context["entities"]]      # each also carries its analyst label
+    assert ("host", "WEB1") in pairs and ("account", "alice") in pairs
     assert context["evidence_ids"] == ids[:1] and context["sample"] == "host activity"
     assert datetime.fromisoformat(context["window"]["from"]) < now < datetime.fromisoformat(context["window"]["to"])
 

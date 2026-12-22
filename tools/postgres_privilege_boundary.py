@@ -383,6 +383,13 @@ def _apply_grants(raw, *, runtime_role, ingest_role, dashboard_role, maintenance
             cur.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE {} FROM {}").format(fragments, role))
         cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(fragments, runtime))
         cur.execute(sql.SQL("GRANT INSERT, DELETE ON TABLE {} TO {}").format(fragments, ingest))
+        # Analyst entity labels: edited through the dashboard only, read by all.
+        labels = sql.Identifier('public', 'entity_labels')
+        cur.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC").format(labels))
+        for role in (runtime, ingest, dashboard, maintenance):
+            cur.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE {} FROM {}").format(labels, role))
+        cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(labels, runtime))
+        cur.execute(sql.SQL("GRANT INSERT, UPDATE, DELETE ON TABLE {} TO {}").format(labels, dashboard))
 
         # INSERT on logs is already shared across these components. The
         # invoker trigger needs only summary read/append/update, not deletion.

@@ -1,7 +1,7 @@
 # 13.4 Entity context — spec
 
-Status: `IMPLEMENTED_TESTING_DEFERRED` (2026-12-22) for profiles; analyst labels
-not built (open question 1). Supersedes the outline in
+Status: `IMPLEMENTED_TESTING_DEFERRED` (2026-12-22): profiles and analyst
+labels. Supersedes the outline in
 `entity_context_intelligence/`. The IP-centered multi-hop expansion in
 `/correlate` is already implemented and stays as it is.
 
@@ -25,8 +25,24 @@ not built (open question 1). Supersedes the outline in
   window's median per day).
 - Each section runs in its own transaction with a 5 s statement timeout on
   PostgreSQL; a failed section is listed as incomplete.
-- Not built: analyst labels (and retiring `assets`/`identities`), adding the
-  profile to AI triage context, profile links from Log Search cells.
+- Analyst labels (`entity_labels.py`, table `entity_labels`): one per entity
+  (canonical IP, case-insensitive host/account) with label (≤60), importance
+  low/medium/high/critical, owner (≤120) and note (≤500). Display-only: never
+  changes severity or rules. Edited on the profile page by analysts and
+  administrators (`PUT`/`DELETE /api/entity-labels/<kind>/<value>`, audited as
+  `entity_label_changed` / `entity_label_removed`; `auth.py` write guard).
+  PostgreSQL: only the dashboard role may write; all roles read.
+- Labels are shown in five places: profile header (with owner and note), alert
+  queue rows (`/api/alerts` → `entity_labels`), alert drawer and investigation
+  page entities (`/context` → `entities[].label`), the hand-off summary (label
+  and importance only), and AI triage ("ANALYST ENTITY LABELS": entity, label
+  and importance only, never owner or note; lines use "; " so strict redaction
+  hides the IP/host/account but keeps the label).
+- `assets`/`identities` stay as they are: nothing writes them since Event
+  Storage v2, and they are not dropped (no evidence is removed). Labels are the
+  only analyst-maintained entity model.
+- Not built: profile links and label tags in Log Search cells; adding the
+  whole profile to AI triage context.
 - Default window 7 days (1, 7 or 31 on the page). Viewers may use it; site
   viewers are denied by `auth.py`.
 

@@ -122,7 +122,7 @@
     if (!list.length) { $('awEntities').innerHTML = '<p class="muted">No IP, host or account was found for this alert.</p>'; return; }
     $('awEntities').innerHTML = list.map((e, i) => {
       const q = new URLSearchParams({entity: e.value, entity_type: e.kind, ...summary.window, alert: id, return: location.pathname});
-      return `<div class="aw-pivot"><h3><span>${esc(MS.label(e.kind))}: <span class="mono">${esc(e.value)}</span></span>
+      return `<div class="aw-pivot"><h3><span>${esc(MS.label(e.kind))}: <span class="mono">${esc(e.value)}</span>${MS.entityTag(e.label)}</span>
         <span class="aw-actions"><button type="button" class="secondary small" data-action="awPivot" data-args="${MS.args(i)}">Look around</button>
         <a href="/entity?${esc(new URLSearchParams({kind: e.kind, value: e.value}).toString())}">Profile</a>
         <a href="/correlate?${esc(q.toString())}">Open in Investigate</a></span></h3><div id="awPivot${i}"></div></div>`;

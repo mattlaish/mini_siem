@@ -7,6 +7,12 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · Analyst entity labels
+
+- Analysts can label an IP, host or account (for example "Domain controller",
+  importance critical). The label shows in the alert queue, alert details,
+  investigation page, hand-off summary and AI triage.
+
 ### 2026-12-22 · Entity profiles
 
 - Added Entity Profiles: for an IP, host or account, when it was seen, what

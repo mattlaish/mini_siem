@@ -1,5 +1,18 @@
 # AI Handover Prompt - mini-SIEM
 
+## Analyst entity labels — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`entity_labels` table and module: one label per IP/host/account with
+importance, owner and note; display-only. Edited on the entity profile page
+(analysts/admins; `auth.py` soc set gained `entities.set_label` and
+`entities.delete_label`; audited). PostgreSQL boundary: dashboard role writes,
+all read (tested). Shown in the profile header, alert queue rows, drawer and
+investigation page entities, hand-off summary, and the AI triage prompt (label
+and importance only; "; " separator survives strict redaction while the
+entity value is redacted — tested). `/context` entities now carry `label`;
+callers comparing whole entity dicts were updated. Start-guard proof refreshed
+for auth.py, dashboard.py and db.py.
+
 ## 13.4 entity profiles — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 `/entity` and `GET /api/entities/<kind>/<value>` for ip, host and account:

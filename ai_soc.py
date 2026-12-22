@@ -1171,7 +1171,28 @@ def gather_alert_context(conn, alert_id: int, stage: str = "short"):
         "candidate_count": candidate_count,
         "evidence_count": len(related_history),
         "pattern_summaries": pattern_summaries,
+        "entity_labels": _alert_entity_labels(conn, alert, related, investigation_entities),
     }
+
+
+ENTITY_LABEL_LIMIT = 10
+
+
+def _alert_entity_labels(conn, alert, related, investigation_entities):
+    """Analyst labels (label and importance only) for the alert's entities."""
+    import detection
+    import entity_labels
+    fields = (detection.describe_alert(dict(alert)).get("detection_evidence") or {}).get("fields") or {}
+    pairs = [("ip", ip) for ip in (investigation_entities or [])]
+    pairs += [("ip", alert["source_ip"]), ("host", fields.get("host.name")), ("account", fields.get("user.name"))]
+    pairs += [("host", r["hostname"]) for r in related[:MAX_CONTEXT_EVENTS] if r["hostname"]]
+    try:
+        found = entity_labels.lookup(conn, [(k, v) for k, v in pairs if v])
+    except Exception:  # noqa: BLE001 - labels are optional context, never block triage
+        conn.rollback()
+        return []
+    labels = list({(l["kind"], l["value"]): l for l in found.values()}.values())
+    return sorted(labels, key=lambda l: (l["kind"], l["value"]))[:ENTITY_LABEL_LIMIT]
 
 
 def _keywords(question: str):
@@ -1270,6 +1291,13 @@ def build_triage_messages(ctx: dict, system_prompt: str = None, user_template: s
         f"Source: {a['source_ip'] or '-'}",
         f"Description: {a['description']}",
         "",
+    ]
+    if ctx.get("entity_labels"):
+        import entity_labels
+        lines += ["=== ANALYST ENTITY LABELS ===",
+                  "Context recorded by analysts about these entities; it does not change the alert's severity.",
+                  *entity_labels.ai_lines(ctx["entity_labels"]), ""]
+    lines += [
         "=== EVENTS THAT TRIGGERED THIS ALERT ===",
     ]
     lines += [_fmt_event(r) for r in ctx["related"]] or ["(none linked)"]

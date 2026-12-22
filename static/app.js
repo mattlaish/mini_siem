@@ -256,6 +256,15 @@
     ,detection_workers:'Detection workers',spool_max_bytes:'Receive buffer limit',source_assignments:'Source owners',
     spool_directory:'Receive buffer location',batch_size:'Events per save batch',udp_buffer_kb:'UDP receive buffer',threads:'Receive threads',processes:'Receive processes',mode:'Processing mode'
   };
+  // Analyst entity label tag (entity_labels): text first, importance as words.
+  MS.entityTag = function (l) {
+    if (!l || !l.label) return '';
+    var e = function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); };
+    var imp = String(l.criticality || 'medium');
+    var title = l.label + ' · importance ' + imp + (l.owner ? ' · owner ' + l.owner : '');
+    return '<span class="el-tag el-' + e(imp) + '" title="' + e(title) + '">' + e(l.label)
+      + (imp === 'high' || imp === 'critical' ? ' <span class="el-imp">· ' + e(imp) + '</span>' : '<span class="sr-only"> (importance ' + e(imp) + ')</span>') + '</span>';
+  };
   // Alert outcome (mirrors alert_workflow.OUTCOMES): required when resolving.
   MS.OUTCOMES = ['true_positive', 'false_positive', 'benign', 'duplicate', 'unknown'];
   MS.outcomeField = function (value) {

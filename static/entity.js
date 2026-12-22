@@ -9,6 +9,8 @@
   const KIND = {ip: 'IP address', host: 'Host', account: 'Account'};
   const GROUPS = {hosts: 'Hosts', accounts: 'Accounts', source_ips: 'Source IPs', destinations: 'Destinations'};
   const form = $('enForm');
+  const canEdit = ['admin', 'analyst'].includes(document.body.dataset.role);
+  const IMPORTANCE = ['low', 'medium', 'high', 'critical'];
   const params = new URLSearchParams(location.search);
   let days = Number(params.get('days')) || 7;
 
@@ -45,7 +47,8 @@
     const together = Object.entries(p.together || {});
     const investigate = new URLSearchParams({entity: p.value, entity_type: p.kind, from: p.window.from, to: p.window.to});
     $('enBody').innerHTML = `
-      <h2 style="margin:0 0 4px;">${esc(KIND[p.kind])}: <span class="mono" style="font-size:inherit;">${esc(p.value)}</span></h2>
+      <h2 style="margin:0 0 4px;">${esc(KIND[p.kind])}: <span class="mono" style="font-size:inherit;">${esc(p.value)}</span>${MS.entityTag(p.label)}</h2>
+      <div id="enLabel"></div>
       <p class="sub">${esc(MS.fmtTime(p.window.from))} to ${esc(MS.fmtTime(p.window.to))} · by ${esc(p.clock)} ·
         <a href="/correlate?${esc(investigate.toString())}">Open in Investigate</a></p>
       ${p.capped ? `<p class="sub">More than ${num(p.events)} events matched; figures below are from the newest ${num(p.events)}.</p>` : ''}
@@ -73,6 +76,39 @@
           : '<p class="muted">Not listed by any threat-intelligence indicator.</p>'}</div>` : ''}
       </div>`;
     chart(p.per_day, $('enChart'));
+    renderLabel(p);
+  }
+
+  function renderLabel(p) {
+    const l = p.label, box = $('enLabel');
+    const facts = l ? `<p class="sub" style="margin:2px 0 8px;">Analyst label: <strong>${esc(l.label)}</strong> · importance ${esc(l.criticality)}`
+      + (l.owner ? ` · owner ${esc(l.owner)}` : '') + ` · by ${esc(l.updated_by)} ${MS.timeHTML(l.updated_at)}`
+      + (l.note ? `<br>${esc(l.note)}` : '') + '</p>' : '';
+    if (!canEdit) { box.innerHTML = facts; return; }
+    box.innerHTML = facts + `<details${l ? '' : ' open'} style="margin:0 0 12px;"><summary>${l ? 'Edit label' : 'Add an analyst label'}</summary>
+      <form id="enLabelForm" class="en-bar" style="margin:8px 0 0;align-items:flex-end;">
+        <label>Label<br><input name="label" maxlength="60" required value="${esc(l ? l.label : '')}" placeholder="Domain controller"></label>
+        <label>Importance<br><select name="criticality">${IMPORTANCE.map(i => `<option value="${i}"${(l ? l.criticality : 'medium') === i ? ' selected' : ''}>${i}</option>`).join('')}</select></label>
+        <label>Owner<br><input name="owner" maxlength="120" value="${esc(l ? l.owner : '')}" placeholder="IT operations"></label>
+        <label style="flex:1 1 240px;">Note<br><input name="note" maxlength="500" style="width:100%;" value="${esc(l ? l.note : '')}" placeholder="Why it matters"></label>
+        <button type="submit" class="btn-primary">Save label</button>
+        ${l ? '<button type="button" class="secondary" id="enLabelRemove">Remove</button>' : ''}
+        <span class="status-line" id="enLabelStatus"></span>
+      </form></details>`;
+    const f = $('enLabelForm'), url = `/api/entity-labels/${encodeURIComponent(p.kind)}/${encodeURIComponent(p.value)}`;
+    const send = async (method, body) => {
+      $('enLabelStatus').textContent = 'Saving…'; $('enLabelStatus').className = 'status-line';
+      try {
+        const r = await fetch(url, {method, headers: {'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || `Request failed (HTTP ${r.status})`);
+        MS.toast(method === 'DELETE' ? 'Label removed.' : 'Label saved.', 'success');
+        load();
+      } catch (err) { $('enLabelStatus').textContent = err.message; $('enLabelStatus').className = 'status-line err'; }
+    };
+    f.addEventListener('submit', e => { e.preventDefault();
+      send('PUT', {label: f.label.value, criticality: f.criticality.value, owner: f.owner.value, note: f.note.value}); });
+    if ($('enLabelRemove')) $('enLabelRemove').addEventListener('click', () => send('DELETE'));
   }
 
   async function load() {

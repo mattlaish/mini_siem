@@ -101,7 +101,7 @@
         <td class="msg-cell t">${MS.timeHTML(a.created_at, true)}</td>
         <td><span class="badge sev-${esc(a.severity)}">${esc(MS.alertSeverity(a.severity))}</span></td>
         <td>${esc(MS.label(a.rule_name))}</td>
-        <td class="msg-cell">${esc(host(a))}</td>
+        <td class="msg-cell">${esc(host(a))}${(a.entity_labels || []).map(MS.entityTag).join('')}</td>
         <td class="desc c-desc"><div class="line">${esc(a.description)}</div></td>
         <td><span class="st st-${esc(status(a))}">${esc(MS.label(status(a)))}</span></td>
         <td>${esc(a.workflow_assignee) || '<span class="muted">—</span>'}</td>
@@ -180,7 +180,7 @@
       let contextLinks='';
       if(context?.window){
         const back=location.pathname+location.search;
-        contextLinks='<div class="aq-context-links">'+(context.entities||[]).map(entity=>`<a class="aq-context" href="/correlate?${esc(new URLSearchParams({entity:entity.value,entity_type:entity.kind,...context.window,alert:id,return:back}).toString())}">Investigate ${esc(entity.kind)}: ${esc(entity.value)}</a>`).join('')
+        contextLinks='<div class="aq-context-links">'+(context.entities||[]).map(entity=>`<a class="aq-context" href="/correlate?${esc(new URLSearchParams({entity:entity.value,entity_type:entity.kind,...context.window,alert:id,return:back}).toString())}">Investigate ${esc(entity.kind)}: ${esc(entity.value)}</a>${MS.entityTag(entity.label)}`).join('')
           +`<a class="aq-context" href="/detection-rules?${esc(new URLSearchParams({sample_alert:id,rule:context.rule_id,return:back}).toString())}">Test the rule with this event</a></div>`;
       }
       const position=rows.findIndex(row=>row.id===id);

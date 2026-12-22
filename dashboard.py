@@ -946,6 +946,37 @@ def _base_match_clause(column, concept, mode, needle, backend="sqlite_like"):
     return f"{column} LIKE ? COLLATE NOCASE ESCAPE '\\'", [pattern]
 
 
+def _alert_entities(alert):
+    """(kind, value) candidates of an alert for analyst label lookups."""
+    fields = (alert.get("detection_evidence") or {}).get("fields") or {}
+    out = []
+    source = alert.get("source_ip") or ""
+    try:
+        out.append(("ip", str(ipaddress.ip_address(source))))
+    except ValueError:
+        if source and source != "-":
+            out.append(("host", source))      # e.g. telemetry alerts name the host
+    if fields.get("host.name"):
+        out.append(("host", fields["host.name"]))
+    if fields.get("user.name"):
+        out.append(("account", fields["user.name"]))
+    return out
+
+
+def _attach_entity_labels(conn, rows):
+    """Add ``entity_labels`` (display-only analyst labels) to each alert row."""
+    import entity_labels
+    wanted = {id(row): _alert_entities(row) for row in rows}
+    found = entity_labels.lookup(conn, [pair for pairs in wanted.values() for pair in pairs])
+    for row in rows:
+        labels = []
+        for kind, value in wanted[id(row)]:
+            label = entity_labels.label_for(found, kind, value)
+            if label and label not in labels:
+                labels.append(label)
+        row["entity_labels"] = labels
+
+
 def _field_relation(names=None):
     """``log_fields`` or the JSONB field view (see field_rows); both constants."""
     if _db_config().get("backend") != "postgres":
@@ -1813,11 +1844,13 @@ def api_alerts():
     # user-supplied value is in `params` and bound as a parameter.
     filter_sql = (" WHERE " + " AND ".join(where)) if where else ""
     query = "SELECT * FROM alerts" + filter_sql + " ORDER BY id DESC LIMIT ?"
-    conn = get_conn()
-    rows = [dict(r) for r in conn.execute(query, params + [limit]).fetchall()]
-    conn.close()
     import detection
-    rows = [detection.describe_alert(row) for row in rows]
+    conn = get_conn()
+    try:
+        rows = [detection.describe_alert(dict(r)) for r in conn.execute(query, params + [limit]).fetchall()]
+        _attach_entity_labels(conn, rows)
+    finally:
+        conn.close()
     if not group:
         return jsonify(rows)
 

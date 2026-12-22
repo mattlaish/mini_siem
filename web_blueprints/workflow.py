@@ -107,6 +107,10 @@ def alert_context_data(conn, alert_id):
     start, end = min(times or [anchor])-timedelta(minutes=15), max(times or [anchor])+timedelta(minutes=15)
     if end-start > timedelta(days=31):
         start, end = anchor-timedelta(minutes=15), anchor+timedelta(minutes=15)
+    import entity_labels
+    found = entity_labels.lookup(conn, [(e["kind"], e["value"]) for e in entities])
+    for entity in entities:
+        entity["label"] = entity_labels.label_for(found, entity["kind"], entity["value"])
     sample = rows[0]["raw"] if rows else None
     if sample and len(sample.encode("utf-8")) > 65536:
         sample = None

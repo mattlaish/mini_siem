@@ -1399,3 +1399,40 @@ def test_entity_profiles_match_sqlite_and_use_the_account_index(pg_cfg, tmp_path
         assert "Index Scan" in plan and "Index Cond: ((lower(user_name) =" in plan, plan
     finally:
         conn.close()
+
+
+def test_entity_labels_written_by_dashboard_role_only(pg_cfg):
+    from psycopg2 import sql
+    from psycopg2.extras import RealDictCursor
+    from psycopg2.extensions import cursor as plain_cursor
+    import entity_labels
+    from tools.postgres_privilege_boundary import _apply_grants
+
+    db.initialize(pg_cfg)
+    p = pg_cfg["postgres"]
+    raw = psycopg2.connect(dbname=p["dbname"], **_admin())
+    roles = {name: name + "_" + p["dbname"].rsplit("_", 1)[-1] for name in ("runtime", "ingest", "dashboard", "maintenance")}
+    try:
+        _apply_grants(raw, **{name + "_role": role for name, role in roles.items()})
+        with raw.cursor() as cur:
+            for identity, role in roles.items():
+                cur.execute("""SELECT has_table_privilege(%s,'entity_labels','SELECT'),
+                                      has_table_privilege(%s,'entity_labels','INSERT,UPDATE,DELETE'),
+                                      has_table_privilege(%s,'entity_labels','TRUNCATE')""", (role,) * 3)
+                assert cur.fetchone() == (True, identity == "dashboard", False), identity
+        raw.commit()
+        raw.cursor_factory = RealDictCursor
+        conn = db.Connection(raw, "postgres")
+        conn.execute_raw('SET LOCAL ROLE "' + roles["dashboard"] + '"')
+        entity_labels.save(conn, "host", "DC01", {"label": "Domain controller", "criticality": "critical"}, "alice")
+        entity_labels.save(conn, "host", "dc01", {"label": "Domain controller", "criticality": "high"}, "bob")
+        found = entity_labels.lookup(conn, [("host", "Dc01")])
+        assert [(l["label"], l["criticality"], l["updated_by"]) for l in found.values()] == [("Domain controller", "high", "bob")]
+        raw.rollback()
+        conn.execute_raw('SET LOCAL ROLE "' + roles["ingest"] + '"')
+        with pytest.raises(Exception):
+            entity_labels.save(conn, "host", "x", {"label": "y"}, "ingest")
+        raw.rollback()
+        raw.cursor_factory = plain_cursor
+    finally:
+        raw.close()
