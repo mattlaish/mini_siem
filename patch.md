@@ -7,6 +7,11 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-22 · Alert outcome on resolve
+
+- Resolving an alert now records why: true positive, false positive, benign,
+  duplicate or unknown. Required in single and bulk resolve, kept in history.
+
 ### 2026-12-22 · Optional field row allow-list
 
 - Added an off-by-default PostgreSQL setting that stores per-field rows only

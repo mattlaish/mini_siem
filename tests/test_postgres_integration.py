@@ -823,7 +823,7 @@ def test_detection_config_and_concurrent_duplicate_evidence(pg_cfg):
         try:
             locked = saac.lock_alert(review_conn, emitted[0])
             req = {"requested": "acknowledged", "shown_revision": 2, "confirm_review": False,
-                   "assignee_supplied": False, "note": ""}
+                   "assignee_supplied": False, "note": "", "outcome": ""}
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(emit, third)
                 _apply_alert_workflow(review_conn, locked, req, "fixture-user", datetime.now(timezone.utc).isoformat())
@@ -1271,3 +1271,31 @@ def test_field_row_allow_list_keeps_search_display_and_reindex_complete(pg_cfg, 
             field_rows.save(conn, True, ["x" * 61])
         finally:
             conn.close()
+
+
+def test_alert_outcome_columns_upgrade_and_resolve_on_postgres(pg_cfg, monkeypatch):
+    import dashboard
+    from session_helpers import sign_in
+
+    db.initialize(pg_cfg)
+    conn = db.connect(pg_cfg)
+    try:
+        # An install from before the outcome existed.
+        conn.execute("ALTER TABLE alerts DROP COLUMN workflow_outcome")
+        conn.execute("ALTER TABLE alert_workflow_events DROP COLUMN outcome")
+        conn.execute("INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids) "
+                     "VALUES('2026-12-01T00:00:00+00:00','ssh_bruteforce','critical','203.0.113.5','burst','')")
+        conn.commit()
+    finally:
+        conn.close()
+    db.initialize(pg_cfg)                      # owner setup re-applies the idempotent DDL
+    monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+    dashboard.init_auth(None)
+    client = dashboard.app.test_client()
+    sign_in(dashboard, client, "alice", "analyst")
+    H = {"X-CSRF-Token": "t"}
+    assert client.post("/api/alerts/1/workflow", json={"status": "resolved"}, headers=H).status_code == 400
+    done = client.post("/api/alerts/1/workflow", json={"status": "resolved", "outcome": "benign"}, headers=H)
+    assert done.status_code == 200 and done.get_json()["workflow_outcome"] == "benign"
+    events = client.get("/api/alerts/1/workflow").get_json()["events"]
+    assert [(e["to_status"], e["outcome"]) for e in events] == [("resolved", "benign")]

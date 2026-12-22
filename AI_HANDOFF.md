@@ -1,5 +1,18 @@
 # AI Handover Prompt - mini-SIEM
 
+## Alert outcome — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+First step of the 13.x drafts. `alerts.workflow_outcome` and
+`alert_workflow_events.outcome` (owner DDL in `ensure_alert_workflow_schema`,
+no new migration number). `alert_workflow.next_outcome` is the rule: required
+on entering resolved (400 otherwise; bulk takes one outcome), kept on close,
+correctable while resolved/closed, cleared on reopen with history kept. UI asks
+for it in the alert queue drawer and bulk bar and the dashboard's single/group
+status menus (`MS.outcomeField`; `MS.form` gained `required`). Fixed: the
+drawer's form CSS ignored `hidden` on labels. Tests: tests/test_alert_outcome.py,
+PostgreSQL upgrade + API test, updated workflow tests and UI fakes, browser
+check. Old resolved alerts keep an empty outcome (counted as unknown).
+
 ## 13.x draft specs — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 Drafted alert-centered specs replacing the case-based stubs (no in-product

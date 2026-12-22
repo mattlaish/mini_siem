@@ -9,10 +9,10 @@ about alerts, rules and analysts.
 Show whether alerts are handled in time and which rules are worth their noise,
 from data the workflow already records.
 
-## Prerequisite: alert outcome
+## Prerequisite: alert outcome — implemented 2026-12-22
 
-Today an alert is resolved with an optional note only. There is no way to tell
-a false positive from a real incident, so a false-positive rate cannot be computed.
+Implemented as specified below; see ALERT_LIFECYCLE.md. Before it, an alert was
+resolved with an optional note only, so a false-positive rate could not be computed.
 
 - **New field:** `alerts.workflow_outcome`, one of `true_positive`,
   `false_positive`, `benign`, `duplicate`, `unknown`. It is required when moving

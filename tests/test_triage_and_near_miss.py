@@ -54,7 +54,7 @@ def test_bulk_workflow_applies_per_alert_rules_and_reports_skips(app_db):
     ids = add_alerts(cfg, 4)
     c = client(dashboard)
     for step in ("resolved", "closed"):
-        assert c.post(f"/api/alerts/{ids[0]}/workflow", json={"status": step}, headers=H).status_code == 200
+        assert c.post(f"/api/alerts/{ids[0]}/workflow", json={"status": step, "outcome": "benign"}, headers=H).status_code == 200
     r = c.post("/api/alerts/workflow/bulk", json={"ids": ids, "status": "acknowledged", "note": "triaged together"}, headers=H)
     d = r.get_json()
     assert r.status_code == 200 and sorted(d["updated"]) == ids[1:]

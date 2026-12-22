@@ -438,15 +438,17 @@ async function loadAlerts(opts) {
     const id = sel.dataset.id;
     const prior = sel.dataset.current || 'new';
     const next = sel.value;
-    let note = '';
+    const payload = {status: next, note: ''};
     if (next === 'resolved' || next === 'closed') {
-      const form = await MS.form({title: `Mark alert #${id} ${next}`, submit: `Mark ${next}`,
-        fields: [{name: 'note', label: 'Resolution / closure note (optional)', type: 'textarea'}]});
+      const fields = [{name: 'note', label: 'Resolution / closure note (optional)', type: 'textarea'}];
+      if (next === 'resolved') fields.unshift(MS.outcomeField());
+      const form = await MS.form({title: `Mark alert #${id} ${next}`, submit: `Mark ${next}`, fields});
       if (!form) { sel.value = prior; return; }
-      note = form.note;
+      payload.note = form.note;
+      if (form.outcome) payload.outcome = form.outcome;
     }
     try {
-      const updated = await _updateAlertWorkflow(id, {status: next, note});
+      const updated = await _updateAlertWorkflow(id, payload);
       window._alertCache[id] = updated;
       sel.dataset.current = updated.workflow_status || next;
       MS.toast(`Alert #${id} is now ${updated.workflow_status || next}.`, 'success');
@@ -460,15 +462,17 @@ async function loadAlerts(opts) {
     e.stopPropagation();
     const next = sel.value; if (!next) return;
     const ids = sel.dataset.ids.split(',').map(Number);
-    let note = '';
+    const payload = {status: next, note: ''};
     if (next === 'resolved' || next === 'closed') {
-      const form = await MS.form({title: `Mark ${ids.length} alerts ${MS.label(next).toLowerCase()}`, submit: `Mark all ${MS.label(next).toLowerCase()}`,
-        fields: [{name: 'note', label: 'Resolution / closure note (applies to every alert in the group)', type: 'textarea'}]});
+      const fields = [{name: 'note', label: 'Resolution / closure note (applies to every alert in the group)', type: 'textarea'}];
+      if (next === 'resolved') fields.unshift(MS.outcomeField());
+      const form = await MS.form({title: `Mark ${ids.length} alerts ${MS.label(next).toLowerCase()}`, submit: `Mark all ${MS.label(next).toLowerCase()}`, fields});
       if (!form) { sel.value = ''; return; }
-      note = form.note;
+      payload.note = form.note;
+      if (form.outcome) payload.outcome = form.outcome;
     }
     try {
-      const d = await _bulkWorkflow(ids, {status: next, note});
+      const d = await _bulkWorkflow(ids, payload);
       MS.toast(_bulkSummary(d, MS.label(next).toLowerCase()), d.skipped.length ? 'info' : 'success');
     } catch (err) { MS.toast(err.message, 'error'); }
     loadStats(); loadAlerts();

@@ -173,7 +173,7 @@
       const needsReview = revision && evidence.reviewed_revision !== revision;
       const fields = evidence.fields || {};
       const keyFields = PINNED.filter(k => fields[k]).map(k => `<dt title="${esc(k)}">${esc(MS.label(k))}</dt><dd>${esc(String(fields[k]).slice(0, 600))}</dd>`).join('');
-      const history = (wf.events || []).map(e => `<div>${MS.timeHTML(e.at)} · <strong>${esc(e.actor)}</strong> ${esc(MS.label(e.from_status))} → ${esc(MS.label(e.to_status))}${e.assignee ? ' · assignee ' + esc(e.assignee) : ''}${e.note ? `<br><span class="muted">${esc(e.note)}</span>` : ''}</div>`).join('')
+      const history = (wf.events || []).map(e => `<div>${MS.timeHTML(e.at)} · <strong>${esc(e.actor)}</strong> ${esc(MS.label(e.from_status))} → ${esc(MS.label(e.to_status))}${e.assignee ? ' · assignee ' + esc(e.assignee) : ''}${e.outcome ? ' · outcome ' + esc(MS.label(e.outcome)) : ''}${e.note ? `<br><span class="muted">${esc(e.note)}</span>` : ''}</div>`).join('')
         || '<div class="muted">No status or assignment changes yet.</div>';
       const options = [st, ...(NEXT[st] || [])].map(s => `<option value="${s}"${s === st ? ' selected' : ''}>${s === st ? MS.label(s) + ' (current)' : MS.label(s)}</option>`).join('');
       const events = (ev.events || []).map(e => `#${e.id} · received ${MS.fmtTime(e.received_at)}\n${e.raw}`).join('\n\n');
@@ -190,12 +190,16 @@
         <div><span class="badge sev-${esc(a.severity)}">${esc(MS.alertSeverity(a.severity))}</span> <strong>${esc(MS.label(a.rule_name))}</strong></div>
         <p style="font-size:13px;line-height:1.5;">${esc(a.description)}</p>
         <dl><dt>Created</dt><dd>${MS.timeHTML(a.created_at, true)}</dd><dt>Source</dt><dd>${esc(a.source_ip || '—')}</dd>
-            <dt>Occurrences</dt><dd>${occurrences(a)}</dd>${keyFields}</dl>
+            <dt>Occurrences</dt><dd>${occurrences(a)}</dd>${a.workflow_outcome ? `<dt>Outcome</dt><dd>${esc(MS.label(a.workflow_outcome))}</dd>` : ''}${keyFields}</dl>
         ${revision ? `<p>Evidence revision ${revision} · ${needsReview ? 'New evidence requires review' : 'Reviewed'}</p>` : ''}
         ${evidence.matched_fields?.length ? `<p>IOC matched fields: ${esc(evidence.matched_fields.join(', '))}</p>` : ''}
         ${canTriage ? `<form class="aq-form" id="aqForm">
           ${needsReview ? '<label><input type="checkbox" name="reviewEvidence"> I reviewed the evidence shown</label>' : ''}
           <label>Status<select name="status">${options}</select></label>
+          <label id="aqOutcomeRow"${['resolved', 'closed'].includes(st) ? '' : ' hidden'}>Outcome<select name="outcome">${
+            [{value: '', label: 'Choose an outcome…'}, ...MS.OUTCOMES.map(o => ({value: o, label: MS.label(o)}))]
+              .map(o => `<option value="${o.value}"${o.value === (a.workflow_outcome || '') ? ' selected' : ''}>${esc(o.label)}</option>`).join('')
+          }</select></label>
           <label>Assignee<input name="assignee" value="${esc(a.workflow_assignee || '')}" placeholder="unassigned"></label>
           <label>Note<textarea name="note" rows="2" placeholder="What you found / why"></textarea></label>
           <div><button type="submit" class="btn-primary">Save</button><button type="submit" name="next" value="1">Save and next</button>
@@ -212,9 +216,17 @@
         if(a.getAttribute('href')?.startsWith('/?ids=')){const url=new URL(a.href,location.origin);url.searchParams.set('return',location.pathname+location.search);a.href=url.pathname+url.search;}
       }));
       if($('aqForm'))['input','change'].forEach(event=>$('aqForm').addEventListener(event,()=>{drawerDirty=true;}));
+      if($('aqForm')){
+        // Outcome is asked for when the alert is or becomes resolved/closed;
+        // it is required when entering resolved (alert_workflow.next_outcome).
+        const f=$('aqForm'),syncOutcome=()=>{const done=['resolved','closed'].includes(f.status.value);
+          $('aqOutcomeRow').hidden=!done;f.outcome.required=f.status.value==='resolved'&&!['resolved','closed'].includes(st);};
+        f.status.addEventListener('change',syncOutcome);syncOutcome();
+      }
       if ($('aqForm')) $('aqForm').onsubmit = async e => {
         e.preventDefault();
         const f = e.target, body = {status: f.status.value, assignee: f.assignee.value.trim(), note: f.note.value.trim()};
+        if (['resolved', 'closed'].includes(body.status) && f.outcome.value) body.outcome = f.outcome.value;
         if (revision) {
           body.evidence_revision = revision;
           body.review_evidence = !!f.reviewEvidence?.checked;
@@ -291,14 +303,16 @@
     });
     document.querySelectorAll('#aqBulk [data-bulk]').forEach(btn => btn.addEventListener('click', async () => {
       const next = btn.dataset.bulk, word = MS.label(next).toLowerCase();
-      let note = '';
+      const payload = {status: next, note: ''};
       if (next === 'resolved' || next === 'closed') {
-        const form = await MS.form({title: `Mark ${picked.size} alerts ${word}`, submit: `Mark ${word}`,
-          fields: [{name: 'note', label: 'Note (added to every selected alert)', type: 'textarea'}]});
+        const fields = [{name: 'note', label: 'Note (added to every selected alert)', type: 'textarea'}];
+        if (next === 'resolved') fields.unshift(MS.outcomeField());
+        const form = await MS.form({title: `Mark ${picked.size} alerts ${word}`, submit: `Mark ${word}`, fields});
         if (!form) return;
-        note = form.note.trim();
+        payload.note = form.note.trim();
+        if (form.outcome) payload.outcome = form.outcome;
       }
-      bulk({status: next, note}, word);
+      bulk(payload, word);
     }));
     $('aqBulkAssign').addEventListener('click', async () => {
       const form = await MS.form({title: `Assign ${picked.size} alerts`, submit: 'Assign',

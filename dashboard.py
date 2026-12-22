@@ -1944,7 +1944,11 @@ def _workflow_request(body):
     requested = str(body.get("status") or "").strip().lower()
     if requested and requested not in ALERT_WORKFLOW_STATES:
         return None, (jsonify({"error": "invalid alert workflow status", "allowed": ALERT_WORKFLOW_STATES}), 400)
-    return {"requested": requested, "assignee_supplied": "assignee" in body,
+    try:
+        outcome = alert_workflow_mod.normalize_outcome(body.get("outcome"))
+    except ValueError as exc:
+        return None, (jsonify({"error": str(exc), "allowed": alert_workflow_mod.OUTCOMES}), 400)
+    return {"requested": requested, "outcome": outcome, "assignee_supplied": "assignee" in body,
             "shown_revision": body.get("evidence_revision"), "confirm_review": body.get("review_evidence") is True,
             "assignee": str(body.get("assignee") or "").strip()[:120],
             "note": str(body.get("note") or "").strip()[:2000]}, None
@@ -1953,14 +1957,17 @@ def _workflow_request(body):
 def _apply_alert_workflow(conn, row, req, actor, updated_at):
     """Apply one workflow change inside the caller's transaction.
 
-    Raises ValueError for a transition the workflow does not allow. Returns
-    (from_status, to_status, assignee).
+    Raises ValueError for a transition the workflow does not allow, and
+    OutcomeRequired when an alert enters resolved without an outcome. Returns
+    (from_status, to_status, assignee, outcome_changed).
     """
     current = alert_workflow_mod.normalize(row["workflow_status"])
     target = req["requested"] or current
     description = saac.review(row, req["requested"], target, req["shown_revision"],
                               req["confirm_review"], actor, updated_at)
     current, target = alert_workflow_mod.validate_transition(current, target)
+    previous_outcome = row["workflow_outcome"] or ""
+    outcome = alert_workflow_mod.next_outcome(current, target, req["outcome"], previous_outcome)
     if description is not None:
         conn.execute("UPDATE alerts SET description=? WHERE id=?", (description, row["id"]))
     new_assignee = req["assignee"] if req["assignee_supplied"] else (row["workflow_assignee"] or "")
@@ -1968,21 +1975,23 @@ def _apply_alert_workflow(conn, row, req, actor, updated_at):
     conn.execute(
         """UPDATE alerts
            SET workflow_status=?, workflow_assignee=?, workflow_updated_at=?,
-               workflow_updated_by=?, workflow_resolution_note=?
+               workflow_updated_by=?, workflow_resolution_note=?, workflow_outcome=?
            WHERE id=?""",
-        (target, new_assignee, updated_at, actor, resolution_note, row["id"]),
+        (target, new_assignee, updated_at, actor, resolution_note, outcome, row["id"]),
     )
-    if target != current or req["assignee_supplied"] or req["note"] or description is not None:
+    outcome_changed = outcome != previous_outcome
+    if (target != current or req["assignee_supplied"] or req["note"] or description is not None
+            or outcome_changed):
         note = req["note"]
         if description is not None:
             note = f"Reviewed evidence revision {req['shown_revision']}." + (f" {note}" if note else "")
         conn.execute(
             """INSERT INTO alert_workflow_events
-               (alert_id,at,actor,from_status,to_status,assignee,note)
-               VALUES (?,?,?,?,?,?,?)""",
-            (row["id"], updated_at, actor, current, target, new_assignee, note),
+               (alert_id,at,actor,from_status,to_status,assignee,note,outcome)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (row["id"], updated_at, actor, current, target, new_assignee, note, outcome),
         )
-    return current, target, new_assignee
+    return current, target, new_assignee, outcome_changed
 
 
 @app.route("/api/alerts/<int:alert_id>/workflow", methods=["POST"])
@@ -1999,8 +2008,12 @@ def api_alert_workflow_update(alert_id):
         conn.close()
         return jsonify({"error": "alert not found"}), 404
     try:
-        current, target, new_assignee = _apply_alert_workflow(
+        current, target, new_assignee, _ = _apply_alert_workflow(
             conn, row, req, auth.current_user() or "unknown", datetime.now(timezone.utc).isoformat())
+    except alert_workflow_mod.OutcomeRequired as exc:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": str(exc), "allowed_outcomes": alert_workflow_mod.OUTCOMES}), 400
     except ValueError as exc:
         conn.rollback()
         allowed = sorted(ALERT_WORKFLOW_TRANSITIONS.get(alert_workflow_mod.normalize(row["workflow_status"]), set()))
@@ -2010,7 +2023,7 @@ def api_alert_workflow_update(alert_id):
     updated = dict(conn.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone())
     conn.close()
     audit("alert_workflow_updated", target=f"alert:{alert_id}",
-          detail=f"{current}->{target}; assignee={new_assignee or '-'}")
+          detail=f"{current}->{target}; assignee={new_assignee or '-'}; outcome={updated.get('workflow_outcome') or '-'}")
     return jsonify(updated)
 
 
@@ -2058,8 +2071,11 @@ def api_alert_workflow_bulk():
         ids = list(dict.fromkeys(int(i) for i in raw_ids))
     except (TypeError, ValueError):
         return jsonify({"error": "ids must be integers"}), 400
-    if not (req["requested"] or req["assignee_supplied"] or req["note"]):
-        return jsonify({"error": "nothing to change: supply status, assignee or note"}), 400
+    if not (req["requested"] or req["assignee_supplied"] or req["note"] or req["outcome"]):
+        return jsonify({"error": "nothing to change: supply status, assignee, note or outcome"}), 400
+    if req["requested"] == "resolved" and not req["outcome"]:
+        return jsonify({"error": "Choose an outcome to resolve these alerts",
+                        "allowed_outcomes": alert_workflow_mod.OUTCOMES}), 400
     actor = auth.current_user() or "unknown"
     updated_at = datetime.now(timezone.utc).isoformat()
     conn = get_conn()
@@ -2071,11 +2087,12 @@ def api_alert_workflow_bulk():
                 skipped.append({"id": alert_id, "reason": "alert not found"})
                 continue
             try:
-                current, target, _ = _apply_alert_workflow(conn, row, req, actor, updated_at)
+                current, target, _, outcome_changed = _apply_alert_workflow(conn, row, req, actor, updated_at)
             except ValueError as exc:
                 skipped.append({"id": alert_id, "reason": getattr(exc, "reason", str(exc))})
                 continue
-            (updated if (target != current or req["assignee_supplied"] or req["note"]) else unchanged).append(alert_id)
+            changed = target != current or req["assignee_supplied"] or req["note"] or outcome_changed
+            (updated if changed else unchanged).append(alert_id)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -2083,7 +2100,8 @@ def api_alert_workflow_bulk():
     finally:
         conn.close()
     audit("alert_workflow_bulk", target=f"alerts:{len(ids)}",
-          detail=f"status={req['requested'] or '-'}; updated={len(updated)}; unchanged={len(unchanged)}; skipped={len(skipped)}")
+          detail=f"status={req['requested'] or '-'}; outcome={req['outcome'] or '-'}; updated={len(updated)}; "
+                 f"unchanged={len(unchanged)}; skipped={len(skipped)}")
     return jsonify({"updated": updated, "unchanged": unchanged, "skipped": skipped})
 
 

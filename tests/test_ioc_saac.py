@@ -150,6 +150,8 @@ def test_saac_requires_review_after_new_evidence_and_does_not_merge_closed(confi
         assert client.get("/api/alert-review-notices").get_json()[0]["alert_id"] == alert
         assert client.post(url, headers=H, json={"status": "resolved", "evidence_revision": 2}).status_code == 409
         assert client.post(url, headers=H, json={"status": "resolved", "evidence_revision": 2,
+                                                 "review_evidence": True}).status_code == 400   # no outcome
+        assert client.post(url, headers=H, json={"status": "resolved", "evidence_revision": 2, "outcome": "true_positive",
                                                  "review_evidence": True}).status_code == 200
         assert client.post(url, headers=H, json={"status": "closed", "evidence_revision": 2}).status_code == 200
         assert detection.emit(conn, finding, 3, "192.0.2.10") != alert

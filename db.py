@@ -297,7 +297,8 @@ def _schema_statements(backend: str):
             workflow_assignee TEXT DEFAULT '',
             workflow_updated_at TEXT,
             workflow_updated_by TEXT,
-            workflow_resolution_note TEXT DEFAULT ''
+            workflow_resolution_note TEXT DEFAULT '',
+            workflow_outcome TEXT DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_alerts_workflow_status ON alerts(workflow_status)",
@@ -309,7 +310,8 @@ def _schema_statements(backend: str):
             from_status TEXT,
             to_status   TEXT,
             assignee    TEXT,
-            note        TEXT
+            note        TEXT,
+            outcome     TEXT DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS idx_alert_workflow_events_alert ON alert_workflow_events(alert_id, id)",
         f"""CREATE TABLE IF NOT EXISTS forwarders (
@@ -915,6 +917,7 @@ def ensure_alert_workflow_schema(conn: Connection):
         ("workflow_updated_at", "TEXT"),
         ("workflow_updated_by", "TEXT"),
         ("workflow_resolution_note", "TEXT DEFAULT ''"),
+        ("workflow_outcome", "TEXT DEFAULT ''"),
     )
     if conn.backend == "postgres":
         for name, ddl in columns:
@@ -941,10 +944,17 @@ def ensure_alert_workflow_schema(conn: Connection):
             from_status TEXT,
             to_status   TEXT,
             assignee    TEXT,
-            note        TEXT
+            note        TEXT,
+            outcome     TEXT DEFAULT ''
         )""",
     )
     _execute_schema_sql(conn, "CREATE INDEX IF NOT EXISTS idx_alert_workflow_events_alert ON alert_workflow_events(alert_id, id)")
+    # The table predates the outcome column on existing installs.
+    if conn.backend == "postgres":
+        if not postgres_schema_has_column(conn.raw, "alert_workflow_events", "outcome"):
+            _execute_schema_sql(conn, "ALTER TABLE alert_workflow_events ADD COLUMN outcome TEXT DEFAULT ''")
+    elif "outcome" not in {row[1] for row in conn.execute("PRAGMA table_info(alert_workflow_events)").fetchall()}:
+        _execute_schema_sql(conn, "ALTER TABLE alert_workflow_events ADD COLUMN outcome TEXT DEFAULT ''")
     conn.commit()
 
 

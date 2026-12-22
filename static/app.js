@@ -191,6 +191,7 @@
         } else { el = document.createElement('input'); el.type = 'text'; }
         el.name = f.name; el.value = f.value == null ? '' : f.value;
         if (f.placeholder) el.placeholder = f.placeholder;
+        if (f.required) el.required = true;
         if (i === 0) el.autofocus = true;
         label.appendChild(el); form.appendChild(label);
       });
@@ -228,6 +229,8 @@
     NOT_CONFIGURED: 'Not set up', DISABLED: 'Disabled', ENABLED: 'Enabled',
     new: 'New', acknowledged: 'Acknowledged', investigating: 'Investigating',
     resolved: 'Resolved', closed: 'Closed', pending: 'Waiting', done: 'Complete',
+    true_positive: 'True positive', false_positive: 'False positive', benign: 'Benign',
+    duplicate: 'Duplicate', unknown: 'Unknown',
     skipped: 'Skipped', error: 'Error', critical: 'Critical', warning: 'Warning',
     notice: 'Notice', informational: 'Informational', debug: 'Debug',
     builtin: 'Built-in rule', threshold: 'Repeated activity', severity: 'Event severity', nxlog_severity: 'Windows event severity',
@@ -252,6 +255,17 @@
     restart_required:'Restart required', applied:'Running saved settings', rules:'Detection', ioc:'IOC checks', forward:'Forwarding'
     ,detection_workers:'Detection workers',spool_max_bytes:'Receive buffer limit',source_assignments:'Source owners',
     spool_directory:'Receive buffer location',batch_size:'Events per save batch',udp_buffer_kb:'UDP receive buffer',threads:'Receive threads',processes:'Receive processes',mode:'Processing mode'
+  };
+  // Alert outcome (mirrors alert_workflow.OUTCOMES): required when resolving.
+  MS.OUTCOMES = ['true_positive', 'false_positive', 'benign', 'duplicate', 'unknown'];
+  MS.outcomeField = function (value) {
+    var hints = {true_positive: 'real threat or policy breach', false_positive: 'the detection was wrong',
+                 benign: 'correct detection, expected activity', duplicate: 'already handled in another alert',
+                 unknown: 'could not be determined'};
+    return {name: 'outcome', label: 'Outcome', type: 'select', required: true, value: value || '',
+            options: [{value: '', label: 'Choose an outcome…'}].concat(MS.OUTCOMES.map(function (o) {
+              return {value: o, label: MS.label(o) + ' — ' + hints[o]};
+            }))};
   };
   MS.label = function (value) {
     var key = value == null ? '' : String(value);

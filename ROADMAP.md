@@ -183,7 +183,7 @@ Production claims still require representative deployed-host measurements, dashb
 
 Status: `IMPLEMENTED_TESTING_DEFERRED`
 
-Implemented: durable `new -> acknowledged -> investigating -> resolved -> closed` workflow with controlled reopen, assignee, actor/timestamp/resolution-note fields, append-only workflow history, analyst API/UI controls and audit events. PostgreSQL schema repair is dialect-aware and owner-only.
+Implemented: durable `new -> acknowledged -> investigating -> resolved -> closed` workflow with controlled reopen, assignee, actor/timestamp/resolution-note fields, a required resolution outcome (2026-12-22, the 13.6 prerequisite), append-only workflow history, analyst API/UI controls and audit events. PostgreSQL schema repair is dialect-aware and owner-only.
 
 ### 13.2 External case-management / SOAR boundary
 
@@ -202,7 +202,7 @@ Draft specs (2026-12-22), alert-centered to match 13.2, status `DRAFT — awaiti
 | 13.6 SOC metrics | [SOC_METRICS_DASHBOARD.md](SOC_METRICS_DASHBOARD.md) | Alert outcome on resolve (prerequisite), then time-to-acknowledge/resolve, rule effectiveness, workload |
 | 13.2 boundary | [SOC_CASE_WORKFLOW.md](SOC_CASE_WORKFLOW.md) | External ticket handoff only |
 
-Suggested order: 13.6 outcome field, 13.3, 13.6 metrics page, 13.4.
+Suggested order: 13.6 outcome field (done 2026-12-22), 13.3, 13.6 metrics page, 13.4.
 
 ## P7 — AI SOC / OpenAI integration
 

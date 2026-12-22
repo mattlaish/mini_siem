@@ -85,16 +85,16 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const src=fs.readFileSync(process.argv[1]+'/static/alerts.js','utf8');
 const code=src.slice(src.indexOf('  async function open(id)'),src.indexOf('  function save('));
 const controls=[{disabled:false},{disabled:false}],handlers={};
-const form={status:{value:'acknowledged'},assignee:{value:'draft-owner'},note:{value:'draft-note'},addEventListener(k,fn){handlers[k]=fn;},querySelectorAll(){return controls;}};
-const elements={aqForm:form,aqClose:{},aqDrawer:{hidden:true,innerHTML:''},aqWrap:{classList:{add(){},remove(){}}}};
+const form={status:{value:'acknowledged',addEventListener(){}},outcome:{value:''},assignee:{value:'draft-owner'},note:{value:'draft-note'},addEventListener(k,fn){handlers[k]=fn;},querySelectorAll(){return controls;}};
+const elements={aqForm:form,aqClose:{},aqOutcomeRow:{hidden:false},aqDrawer:{hidden:true,innerHTML:''},aqWrap:{classList:{add(){},remove(){}}}};
 let allow=false,rejectSave=null;
 const s={openId:null,drawerDirty:false,saving:false,canTriage:true,rows:[{id:1},{id:2}],PINNED:[],NEXT:{new:['acknowledged']},
  $:id=>elements[id],syncUrl(){},esc:v=>String(v??''),status:a=>a.workflow_status||'new',occurrences:()=>1,
- MS:{confirmDiscard:dirty=>!dirty||allow,label:x=>x,alertSeverity:x=>x,timeHTML:()=>'',fmtTime:()=>'',toast(){}},load:async()=>{},
+ MS:{confirmDiscard:dirty=>!dirty||allow,label:x=>x,alertSeverity:x=>x,timeHTML:()=>'',fmtTime:()=>'',toast(){},OUTCOMES:['true_positive']},load:async()=>{},
  api:async url=>url.endsWith('/workflow')?{alert:{id:1,severity:'warning',rule_name:'test',workflow_status:'new'},events:[]}:{alert:{id:1},events:[]},
  save:()=>new Promise((resolve,reject)=>{rejectSave=reject;})};
 vm.runInNewContext(code,s);
-(async()=>{await s.open(1);handlers.input();assert.equal(s.drawerDirty,true);const html=elements.aqDrawer.innerHTML;
+(async()=>{await s.open(1);assert.equal(elements.aqOutcomeRow.hidden,true);handlers.input();assert.equal(s.drawerDirty,true);const html=elements.aqDrawer.innerHTML;
 await s.open(2);assert.equal(s.openId,1);s.close();assert.equal(elements.aqDrawer.hidden,false);assert.equal(elements.aqDrawer.innerHTML,html);
 const save=form.onsubmit({preventDefault(){},target:form});assert.equal(s.saving,true);assert.equal(controls[0].disabled,true);s.close();await s.open(2);assert.equal(s.openId,1);
 rejectSave(new Error('synthetic write failure'));await save;assert.equal(s.saving,false);assert.equal(controls[0].disabled,false);assert.equal(form.note.value,'draft-note');assert.equal(s.drawerDirty,true);

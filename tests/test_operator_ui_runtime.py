@@ -110,16 +110,17 @@ def test_save_and_next_advances_only_after_confirmed_save():
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const src=fs.readFileSync(process.argv[1]+'/static/alerts.js','utf8');
 const code=src.slice(src.indexOf('  async function open(id)'),src.indexOf('  function save('));
-const form={status:{value:'resolved'},assignee:{value:'analyst'},note:{value:'reviewed'},addEventListener(){},querySelectorAll(){return [{disabled:false}];}};
-const nodes={aqForm:form,aqClose:{},aqDrawer:{hidden:true,innerHTML:''},aqWrap:{classList:{add(){},remove(){}}}};
+const form={status:{value:'resolved',addEventListener(){}},outcome:{value:'true_positive'},assignee:{value:'analyst'},note:{value:'reviewed'},addEventListener(){},querySelectorAll(){return [{disabled:false}];}};
+const nodes={aqForm:form,aqClose:{},aqOutcomeRow:{hidden:true},aqDrawer:{hidden:true,innerHTML:''},aqWrap:{classList:{add(){},remove(){}}}};
 let resolveSave,saved=0;
 const s={openId:null,drawerDirty:true,saving:false,canTriage:true,rows:[{id:1},{id:2}],PINNED:[],NEXT:{new:['resolved']},
  $:id=>nodes[id],syncUrl(){},esc:v=>String(v??''),status:a=>a.workflow_status||'new',occurrences:()=>1,select(){},
- MS:{confirmDiscard:()=>true,label:x=>x,alertSeverity:x=>x,timeHTML:()=>'',fmtTime:()=>'',toast(){}},
+ MS:{confirmDiscard:()=>true,label:x=>x,alertSeverity:x=>x,timeHTML:()=>'',fmtTime:()=>'',toast(){},OUTCOMES:['true_positive']},
  api:async url=>({alert:{id:Number(url.split('/')[3]),severity:'warning',rule_name:'test',workflow_status:'new'},events:[]}),
- save:()=>{saved++;return new Promise(r=>{resolveSave=r;});},load:async()=>{s.rows=[{id:2}];}};
+ save:(id,body)=>{saved++;s.sent=body;return new Promise(r=>{resolveSave=r;});},load:async()=>{s.rows=[{id:2}];}};
 vm.runInNewContext(code,s);
 (async()=>{await s.open(1);s.drawerDirty=true;const task=form.onsubmit({preventDefault(){},target:form,submitter:{name:'next'}});
-assert.equal(s.openId,1);assert.equal(s.saving,true);resolveSave();await task;assert.equal(saved,1);assert.equal(s.openId,2);assert.equal(s.drawerDirty,false);
+assert.equal(s.openId,1);assert.equal(s.saving,true);assert.equal(s.sent.outcome,'true_positive');
+assert.equal(nodes.aqOutcomeRow.hidden,false);assert.equal(form.outcome.required,true);resolveSave();await task;assert.equal(saved,1);assert.equal(s.openId,2);assert.equal(s.drawerDirty,false);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 ''')
