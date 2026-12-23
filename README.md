@@ -527,8 +527,9 @@ in the log search view.
 
 ### Field reference popover (Windows and FortiGate values)
 
-In an expanded event, values that have a reference table have a dashed
-outline and a round **?** badge. Point at one, tab to it or click/tap it to
+In an expanded event, and in extracted columns of the results table, values
+that have a reference table have a dashed outline and a round **?** badge.
+(Clicking a column value opens the table, not the row.) Point at one, tab to it or click/tap it to
 open the table, with this event's value highlighted in green. The line above
 the results table says so. Moving into the table keeps it open for reading or
 copying (a 160 ms grace period). Esc, clicking elsewhere, scrolling the page
@@ -552,6 +553,12 @@ HTTP `status=200` or another firewall's `action` from being explained with
 the wrong table. Values are compared trimmed, case-insensitively, and with
 hex leading zeros ignored (`0xC000006A` matches). A value missing from the
 table shows the table with a "not in the table" note.
+
+For extracted columns, `/api/logs` adds a small `field_context` per row:
+the channel, provider, FortiGate device and event ID fields, read in the same
+per-page field lookup. It does this only when a shown column is one a table
+explains. That way a `status` column is explained per row, as Kerberos or
+NTSTATUS.
 
 The tables are in `field_reference.py` and are rendered once per page as a
 shared popover (`templates/includes/field_reference.html`).

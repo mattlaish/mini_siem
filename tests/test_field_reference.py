@@ -64,3 +64,32 @@ def test_log_search_renders_one_shared_popover(tmp_path, monkeypatch):
     assert 'data-fields="status,substatus,failurereason"' in html and 'data-events="4768,4769,4771,4772"' in html
     assert 'data-windows-fields="channel,' in html and "field_reference.js" in html and "field-ref-legend" in html
     assert '<tr data-value="0xc000006a">' in html
+
+
+def test_results_rows_carry_context_only_for_explained_columns(tmp_path, monkeypatch):
+    import json
+    import dashboard
+    from listener import Storage, parse_syslog
+    from normalize import FieldIndexer
+    cfg = db.config_from_path(str(tmp_path / "ctx.db"))
+    monkeypatch.setattr(dashboard, "DB_CONFIG", cfg)
+    dashboard.init_auth(None)
+    db.initialize(cfg)
+    store = Storage(db_config=cfg)
+    try:
+        extract = FieldIndexer(store, background=False).extract
+        for raw in (json.dumps({"EventID": 4625, "Channel": "Security", "LogonType": "3", "Status": "0xC000006D"}),
+                    '<189>devname="FG100" type="traffic" proto=6 action="deny"'):
+            event = parse_syslog(raw, "192.0.2.1")
+            store.insert_log(event, fields=extract(event))
+        store.conn.commit()
+    finally:
+        store.close()
+    client = dashboard.app.test_client()
+    sign_in(dashboard, client, "vic", "viewer")
+    rows = client.get("/api/logs?page=1&scope=all&fields=logontype,action").get_json()["items"]
+    ctx = {r["extracted"].get("logontype") or r["extracted"].get("action"): r["field_context"] for r in rows}
+    assert ctx["3"] == {"channel": "Security", "eventid": "4625"}
+    assert ctx["deny"] == {"devname": "FG100"}
+    plain = client.get("/api/logs?page=1&scope=all&fields=srcip").get_json()["items"]
+    assert all("field_context" not in r for r in plain)

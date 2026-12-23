@@ -27,9 +27,16 @@ Deviations from the spec, found in browser testing:
   without reopening it.
 
 Tests: tests/test_field_reference.py, plus 23 browser checks (including
-hostile-value escaping). Not included: external KB links (spec optional);
-triggers in the results-table extra columns (only in the expanded field
-list).
+hostile-value escaping). Not included: external KB links (spec optional).
+
+Follow-up: extra result columns get triggers too.
+- `/api/logs` adds `field_context` (field_reference.CONTEXT_FIELDS) per row
+  in the existing per-page field query, only when a shown column is in
+  `reference_fields()`.
+- `xcells` in index.html merges the row's `extracted` and `field_context`
+  values to pick each row's table.
+- 9 more browser checks; start-guard proof refreshed for dashboard.py;
+  802 tests passed with PostgreSQL.
 
 ## Source names, aliases and tags — 2026-12-23 (cloud session, branch claude/test-onxon1)
 

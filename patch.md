@@ -13,7 +13,8 @@ Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
   codes and encryption, impersonation/logon process, event IDs, IP protocol,
   FortiGate action/reason) now explain themselves: point at, tab to or click
   a value marked ? to see its reference table with the event's value
-  highlighted.
+  highlighted. This works in the expanded field list and in extracted
+  columns of the results table.
 
 ### 2026-12-23 · Source names, aliases and tags
 

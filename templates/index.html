@@ -1000,8 +1000,15 @@ async function loadLogs(opts) {
   const body = document.getElementById('logsBody');
   const ncols = 8 + xCols.length;
   if (!rows.length) { body.innerHTML = `<tr><td colspan="${ncols}" class="muted">No matching events.</td></tr>`; return; }
-  const xcells = l => xCols.map(c =>
-    `<td class="mono" style="font-size:12px;">${_esc((l.extracted||{})[c]) || '—'}</td>`).join('');
+  // Extra columns: a value a field reference table explains opens it (? badge),
+  // using the row's context fields (Windows/FortiGate, event ID) to pick the table.
+  const xcells = l => xCols.map(c => {
+    const v = (l.extracted || {})[c];
+    if (v == null || v === '') return '<td class="mono" style="font-size:12px;">—</td>';
+    const fields = Object.assign({}, l.extracted, l.field_context);
+    const cell = typeof MS !== 'undefined' && MS.fieldRef ? MS.fieldRef.trigger(c, v, fields) : _esc(v);
+    return `<td class="mono" style="font-size:12px;">${cell}</td>`;
+  }).join('');
   // Analyst label tag and entity-profile link for a source/host/destination cell.
   const entityExtras = (l, column, kind, value) => {
     if (!value || value === '-') return '';

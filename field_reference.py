@@ -192,6 +192,17 @@ TABLES = [
 ]
 
 
+EVENT_ID_FIELDS = ("eventid", "event_id", "event.id")
+# Fields a results row needs so a reference table can be chosen for one of
+# its extra columns (context and event ID).
+CONTEXT_FIELDS = WINDOWS_CONTEXT_FIELDS + FORTIGATE_CONTEXT_FIELDS + EVENT_ID_FIELDS
+
+
+def reference_fields():
+    """Every stored field name some table explains."""
+    return {f for t in TABLES for f in t["fields"]}
+
+
 def tables():
     """The tables for the template (Jinja global ``field_reference_tables``)."""
     return TABLES
