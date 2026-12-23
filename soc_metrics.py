@@ -4,8 +4,9 @@ Definitions (SOC_METRICS_DASHBOARD.md):
 - time to acknowledge: first workflow event leaving ``new`` minus created_at;
 - time to resolve: first move into ``resolved`` minus created_at;
 - outcomes: resolved/closed alerts by ``workflow_outcome`` (empty = not recorded);
-- noisy rule: at least NOISY_MIN_RESOLVED resolved alerts with a recorded
-  outcome, of which at least NOISY_SHARE are false positive or benign.
+- noisy rule: at least ``min_resolved`` resolved alerts with a recorded
+  outcome, of which at least ``share`` are false positive or benign
+  (administrator setting; defaults NOISY_MIN_RESOLVED and NOISY_SHARE).
 Windowed figures cover alerts created in the window; the open backlog is the
 current state of every open alert. Times are median and 90th percentile.
 """
@@ -17,6 +18,41 @@ DONE = ("resolved", "closed")
 NOISE = ("false_positive", "benign")
 NOISY_MIN_RESOLVED = 20
 NOISY_SHARE = 0.8
+NOISY_KEY = "soc_metrics_noisy_v1"
+
+
+def default_threshold():
+    return {"min_resolved": NOISY_MIN_RESOLVED, "share": NOISY_SHARE}
+
+
+def validate_threshold(body):
+    if not isinstance(body, dict):
+        raise ValueError("Send min_resolved and share")
+    minimum, share = body.get("min_resolved"), body.get("share")
+    if type(minimum) is not int or not 1 <= minimum <= 10000:
+        raise ValueError("Minimum resolved alerts must be a whole number from 1 to 10,000")
+    if type(share) not in (int, float) or not 0.05 <= share <= 1:
+        raise ValueError("Share must be between 5% and 100%")
+    return {"min_resolved": minimum, "share": round(float(share), 4)}
+
+
+def noisy_threshold(conn):
+    """Administrator setting (app_config), falling back to the defaults."""
+    import json
+    row = conn.execute("SELECT value FROM app_config WHERE key=?", (NOISY_KEY,)).fetchone()
+    try:
+        return validate_threshold(json.loads(row["value"])) if row else default_threshold()
+    except (TypeError, ValueError):
+        return default_threshold()
+
+
+def save_threshold(conn, body):
+    """Validate and store; caller audits and commits."""
+    import json
+    value = validate_threshold(body)
+    conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (NOISY_KEY, json.dumps(value)))
+    return value
 TOP_RULES = 50
 
 
@@ -78,10 +114,11 @@ def _backlog(conn, now):
     return {"open_total": total, "by_status": by_status, "by_age": ages, "oldest_created_at": oldest}, by_assignee
 
 
-def compute(conn, window="30d", now=None):
+def compute(conn, window="30d", now=None, threshold=None):
     if window not in WINDOWS:
         raise ValueError("window must be 7d, 30d or 90d")
     now = now or datetime.now(timezone.utc)
+    threshold = threshold or noisy_threshold(conn)
     days = WINDOWS[window]
     since = (now - timedelta(days=days)).isoformat()
     alerts = [dict(r) for r in conn.execute(
@@ -138,8 +175,8 @@ def compute(conn, window="30d", now=None):
         rule.update(noise_share=noise_share,
                     ticketed_share=rule["ticketed"] / rule["alerts"] if rule["alerts"] else None,
                     median_resolve_seconds=_durations(times)["median_seconds"],
-                    noisy=bool(rule["with_outcome"] >= NOISY_MIN_RESOLVED and noise_share is not None
-                               and noise_share >= NOISY_SHARE))
+                    noisy=bool(rule["with_outcome"] >= threshold["min_resolved"] and noise_share is not None
+                               and noise_share >= threshold["share"]))
         rule_rows.append(rule)
     rule_rows.sort(key=lambda r: (-r["alerts"], r["rule"]))
 
@@ -156,7 +193,7 @@ def compute(conn, window="30d", now=None):
         "outcomes": outcomes,
         "rules": rule_rows[:TOP_RULES], "rules_total": len(rule_rows),
         "noisy_rules": [r["rule"] for r in rule_rows if r["noisy"]],
-        "noisy_threshold": {"min_resolved": NOISY_MIN_RESOLVED, "share": NOISY_SHARE},
+        "noisy_threshold": threshold,
         "workload": workload,
         "renotifications": renotified,
     }

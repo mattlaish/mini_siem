@@ -113,8 +113,30 @@
       d.workload.map(w => `<tr><td>${esc(w.assignee === 'unassigned' ? 'Unassigned' : w.assignee)}</td><td class="n">${num(w.open)}</td><td class="n">${num(w.resolved)}</td></tr>`).join('')}</tbody></table>`
       : '<p class="muted">Nothing open or resolved in this window.</p>';
   }
+  const isAdmin = document.body.dataset.role === 'admin';
+  function noisyForm(t) {
+    const f = $('smNoisyForm');
+    if (!isAdmin || !f) return;
+    f.hidden = false;
+    if (document.activeElement && f.contains(document.activeElement)) return;
+    f.min_resolved.value = t.min_resolved; f.share.value = Math.round(t.share * 100);
+  }
+  if (isAdmin && $('smNoisyForm')) $('smNoisyForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = e.target, status = $('smNoisyStatus');
+    status.textContent = 'Saving…'; status.className = 'status-line';
+    try {
+      const r = await fetch('/api/soc/metrics/noisy-threshold', {method: 'PUT', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({min_resolved: Number(f.min_resolved.value), share: Number(f.share.value) / 100})});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `Save failed (HTTP ${r.status})`);
+      status.textContent = 'Saved.'; status.className = 'status-line ok';
+      load(current);
+    } catch (err) { status.textContent = err.message; status.className = 'status-line err'; }
+  });
   function rules(d) {
     const t = d.noisy_threshold;
+    noisyForm(t);
     $('smRulesSub').textContent = `Alerts created in the window, busiest rules first${d.rules_total > d.rules.length ? ` (top ${d.rules.length} of ${d.rules_total})` : ''}. `
       + `A rule is marked noisy when at least ${t.min_resolved} of its resolved alerts have an outcome and ${Math.round(t.share * 100)}% or more of them are false positive or benign.`;
     $('smRules').innerHTML = d.rules.length ? `<table class="sm-table"><thead><tr><th scope="col">Rule</th><th scope="col" class="n">Alerts</th><th scope="col" class="n">Resolved</th>

@@ -95,3 +95,27 @@ def test_api_and_page_are_for_analysts_and_admins(app):
     site = app.app.test_client()
     sign_in(app, site, "sam", "site_viewer")
     assert site.get("/api/soc/metrics").status_code == 403
+
+
+def test_noisy_threshold_is_an_admin_setting(app):
+    from soc_metrics_fixture import build
+    H = {"X-CSRF-Token": "t"}
+    conn = db.connect(app.DB_CONFIG)
+    try:
+        build(conn)
+        assert soc_metrics.compute(conn, "30d", now=NOW)["noisy_rules"] == ["noisy_rule"]
+        admin = app.app.test_client()
+        sign_in(app, admin, "ada", "admin")
+        for bad in ({"min_resolved": 0, "share": 0.5}, {"min_resolved": 5, "share": 1.5},
+                    {"min_resolved": "5", "share": 0.5}, {"min_resolved": True, "share": 0.5}):
+            assert admin.put("/api/soc/metrics/noisy-threshold", json=bad, headers=H).status_code == 400
+        saved = admin.put("/api/soc/metrics/noisy-threshold", json={"min_resolved": 19, "share": 1}, headers=H)
+        assert saved.status_code == 200 and saved.get_json() == {"min_resolved": 19, "share": 1.0}
+        d = soc_metrics.compute(conn, "30d", now=NOW)
+        assert d["noisy_rules"] == ["quiet_rule"] and d["noisy_threshold"]["min_resolved"] == 19
+        analyst = app.app.test_client()
+        sign_in(app, analyst, "alice", "analyst")
+        assert analyst.put("/api/soc/metrics/noisy-threshold", json={"min_resolved": 5, "share": 0.5},
+                           headers=H).status_code == 403
+    finally:
+        conn.close()

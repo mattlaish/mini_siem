@@ -20,8 +20,9 @@ about alerts, rules and analysts.
   Detection Rules.
 - Viewers and site viewers get 403 from the API; viewers see an explanation on
   the page.
-- Noisy threshold is fixed at 20 resolved and 80% (open question 2); workload
-  shows assignee names (question 3).
+- Noisy threshold defaults to 20 resolved and 80% and is an administrator
+  setting on the page (`PUT /api/soc/metrics/noisy-threshold`, app_config
+  `soc_metrics_noisy_v1`, audited); workload shows assignee names.
 - Tests: tests/test_soc_metrics.py (each definition on a shared fixture), a
   PostgreSQL test proving identical results to SQLite, browser check in both
   themes and at phone width. Not measured: speed at 100,000 alerts.

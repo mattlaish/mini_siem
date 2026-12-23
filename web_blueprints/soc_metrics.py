@@ -25,6 +25,25 @@ def page():
     return render_template("soc_metrics.html", allowed=auth.current_role() in ("admin", "analyst"))
 
 
+@bp.route("/api/soc/metrics/noisy-threshold", methods=["PUT"])
+def set_noisy_threshold():
+    """Administrators only (auth.py default write guard); audited."""
+    conn = _svc.get_conn()
+    try:
+        value = soc_metrics.save_threshold(conn, request.get_json(silent=True))
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+    with _lock:
+        _cache.clear()
+    _svc.audit("soc_noisy_threshold_changed", target=soc_metrics.NOISY_KEY,
+               detail=f"min_resolved={value['min_resolved']}; share={value['share']}")
+    return jsonify(value)
+
+
 @bp.get("/api/soc/metrics")
 def metrics():
     denied = _svc.require_analyst()

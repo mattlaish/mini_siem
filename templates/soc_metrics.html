@@ -77,6 +77,15 @@
   <div class="panel" style="margin-top:16px;">
     <h2>Rules</h2>
     <p class="sub" id="smRulesSub"></p>
+    <form id="smNoisyForm" class="sm-bar" hidden style="margin:0 0 10px;font-size:12.5px;">
+      <span>Mark a rule noisy when at least</span>
+      <input name="min_resolved" type="number" min="1" max="10000" step="1" required style="width:80px;" aria-label="Minimum resolved alerts with an outcome">
+      <span>resolved alerts have an outcome and at least</span>
+      <input name="share" type="number" min="5" max="100" step="1" required style="width:70px;" aria-label="Percent false positive or benign">
+      <span>% are false positive or benign.</span>
+      <button type="submit" class="secondary small">Save</button>
+      <span class="status-line" id="smNoisyStatus"></span>
+    </form>
     <div class="table-scroll" id="smRules"></div>
   </div>
   <p class="muted" style="margin-top:12px;">AI triage and ticket delivery figures are on <a href="/ai">AI Analyst</a> and
