@@ -1,5 +1,21 @@
 # AI Handover Prompt - mini-SIEM
 
+## Remaining roadmap extras — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+Rebuilt after the session moved to a new machine (uncommitted work was lost);
+each item committed on its own:
+- Noisy-rule threshold is an administrator setting on SOC Metrics
+  (`soc_metrics_noisy_v1`, audited).
+- AI triage gets compact entity profiles once per run
+  (`entity_context.ai_lines`: counts and signals only, redaction-safe).
+- Log Search cells show analyst labels and profile links (`/api/logs` →
+  `entity_labels`).
+- Ticket templates accept `{{handoff_summary}}` (stable parts only;
+  `alert_handoff.py`, which now also holds the alert context helper).
+Tests: 769 passed with PostgreSQL 16; static scan 0 HIGH. Start-guard proof
+refreshed for dashboard.py. Roadmap code items are now done; what remains is
+Probe Track B (needs the R49 ZIP) and live qualification on target hosts.
+
 ## Branch review fixes — 2026-12-22 (cloud session, branch claude/test-onxon1)
 
 Code review of the whole branch found four issues, all fixed with tests:

@@ -28,7 +28,14 @@ assumed an in-product case system that ROADMAP 13.2 rules out.
 - Notes: a note is a workflow event with equal from and to status. The
   resolution note is now set only when entering resolved or closed, and
   cleared on reopen.
-- Not built (open question 1): sending the summary to the ticket system.
+- Ticket hand-off: ticket templates accept `{{handoff_summary}}`
+  (`alert_handoff.ticket_summary`): what fired and why, key fields, entities
+  with analyst labels and event IDs, capped at 16,000 characters. Status, notes,
+  timeline and AI analysis are left out so the payload stays identical across
+  delivery retries. Correlation incidents and protected alerts still send
+  metadata only. The connectors create tickets and have no comment API, so
+  updating an existing ticket is not offered. The alert context helper moved
+  to `alert_handoff.context` (no Flask) so the ticket worker can use it.
 - Tests: tests/test_alert_workspace.py, a PostgreSQL integration test, and
   browser checks at desktop and phone width under the strict script policy.
 

@@ -65,6 +65,10 @@ def start(conn, alert_id, settings, build_payload, eligible, max_attempts):
         conn.rollback()
         return None
     row = dict(row)
+    if "{{handoff_summary}}" in (settings.get("template") or ""):
+        # Built only when the template asks for it; stable across retries.
+        import alert_handoff
+        row["handoff_summary"] = alert_handoff.ticket_summary(conn, row)
     current = _read(conn, alert_id)
     if current.get("due", 0) > time.time():
         conn.rollback()

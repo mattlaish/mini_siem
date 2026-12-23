@@ -68,55 +68,9 @@ def sources_page():
 
 
 def alert_context_data(conn, alert_id):
-    """Entities, a bounded time window and evidence IDs for one alert, or None."""
-    import detection
-    from sql_helpers import placeholders
-    row = conn.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone()
-    if row is None:
-        return None
-    alert = detection.describe_alert(dict(row))
-    ids = [int(value) for value in (row["log_ids"] or "").split(",") if value.isdigit()][:500]
-    rows = [dict(r) for r in conn.execute(
-        "SELECT id,received_at,hostname,source_ip,raw FROM logs WHERE id IN ("+placeholders(len(ids))+") ORDER BY received_at LIMIT 50", ids)] if ids else []
-    fields = (alert.get("detection_evidence") or {}).get("fields") or {}
-    entities = []
-    def add(kind, value):
-        if value and value != "-" and len(str(value)) <= 256 and {"kind": kind, "value": str(value)} not in entities:
-            entities.append({"kind": kind, "value": str(value)})
-    for candidate in [fields.get("source.ip"), row["source_ip"], *(r["source_ip"] for r in rows[:3])]:
-        try:
-            add("ip", str(ipaddress.ip_address(candidate)))
-        except (ValueError, TypeError):
-            pass
-    add("host", fields.get("host.name") or (rows[0]["hostname"] if rows else None))
-    add("account", fields.get("user.name"))
-    if rows and not fields.get("user.name"):
-        import field_rows
-        relation = field_rows.relation(conn, ("user.name", "user", "username"))
-        account = conn.execute("SELECT value FROM " + relation + " WHERE log_id=? AND field IN ('user.name','user','username') LIMIT 1", (rows[0]["id"],)).fetchone()
-        if account:
-            add("account", account["value"])
-    times = []
-    for value in [*(r["received_at"] for r in rows), row["created_at"]]:
-        try:
-            t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            times.append((t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t).astimezone(timezone.utc))
-        except (ValueError, TypeError):
-            pass
-    anchor = times[-1] if times else datetime.now(timezone.utc)
-    start, end = min(times or [anchor])-timedelta(minutes=15), max(times or [anchor])+timedelta(minutes=15)
-    if end-start > timedelta(days=31):
-        start, end = anchor-timedelta(minutes=15), anchor+timedelta(minutes=15)
-    import entity_labels
-    found = entity_labels.lookup(conn, [(e["kind"], e["value"]) for e in entities])
-    for entity in entities:
-        entity["label"] = entity_labels.label_for(found, entity["kind"], entity["value"])
-    sample = rows[0]["raw"] if rows else None
-    if sample and len(sample.encode("utf-8")) > 65536:
-        sample = None
-    return dict(alert_id=alert_id, rule_id=row["rule_name"], entities=entities,
-                window={"from": start.isoformat(), "to": end.isoformat()}, sample=sample,
-                evidence_ids=ids, note="The preview uses available hot evidence. For events moved out of Log Search, ask an administrator to locate the original IDs in the archive.")
+    """Entities, window and evidence IDs for one alert (see alert_handoff.context)."""
+    import alert_handoff
+    return alert_handoff.context(conn, alert_id)
 
 
 @bp.get("/api/alerts/<int:alert_id>/context")

@@ -7,6 +7,13 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · Roadmap extras
+
+- Administrators can set when a rule counts as noisy.
+- AI triage sees a short profile of the alert's IP, host and account.
+- Log Search shows analyst labels and links to entity profiles.
+- Ticket templates can include `{{handoff_summary}}`.
+
 ### 2026-12-22 · Analyst entity labels
 
 - Analysts can label an IP, host or account (for example "Domain controller",

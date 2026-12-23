@@ -273,7 +273,7 @@ DEFAULT_TICKET_TEMPLATE = json.dumps({
 def render_template(template: str, alert: dict) -> str:
     out = template
     for key in ("id", "created_at", "rule_name", "severity", "source_ip",
-                "description", "log_ids", "ai_analysis"):
+                "description", "log_ids", "ai_analysis", "handoff_summary"):
         val = str(alert.get(key) or "")
         # keep the JSON template valid: escape the value as a JSON string body
         escaped = json.dumps(val)[1:-1]

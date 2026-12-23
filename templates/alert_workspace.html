@@ -60,7 +60,9 @@
       <div class="panel">
         <h2>Hand-off summary</h2>
         <p class="sub">Text for your ticket system: what fired, key fields, entities, timeline, notes and
-          event IDs. It contains no raw events.</p>
+          event IDs. It contains no raw events. Automatically created tickets can include the parts that do not
+          change later (what fired, key fields, entities, event IDs) by adding
+          <span class="mono">{% raw %}{{handoff_summary}}{% endraw %}</span> to the ticket template in Settings.</p>
         <div class="aw-actions">
           <button type="button" id="awCopy">Copy summary</button>
           <button type="button" id="awShowSummary" class="secondary">Show</button>

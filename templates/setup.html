@@ -539,7 +539,7 @@ sudo systemctl restart auditd</pre>
         <select id="tkSev"><option>critical</option><option>error</option><option selected>warning</option><option>notice</option></select></div>
       <div class="fld"><label>Authentication headers (JSON) <span class="hint">(auth token etc. — write-only, not echoed back)</span></label>
         <input type="text" id="tkHeaders" class="mono" placeholder='{"Authorization": "Bearer YOUR-TOKEN"}'></div>
-      <div class="fld full"><label>Ticket content template <span class="hint">(JSON sent per alert; placeholders: {% raw %}{{id}} {{rule_name}} {{severity}} {{source_ip}} {{description}} {{created_at}} {{log_ids}} {{ai_analysis}}{% endraw %})</span></label>
+      <div class="fld full"><label>Ticket content template <span class="hint">(JSON sent per alert; placeholders: {% raw %}{{id}} {{rule_name}} {{severity}} {{source_ip}} {{description}} {{created_at}} {{log_ids}} {{ai_analysis}} {{handoff_summary}}{% endraw %}; the last is the alert's hand-off summary: what fired, key fields, entities with labels and event IDs)</span></label>
         <textarea id="tkTemplate" style="min-height:120px;"></textarea></div>
       <div class="fld full">
         <button id="tkSaveBtn">Save</button>
