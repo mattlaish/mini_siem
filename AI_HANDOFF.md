@@ -1,5 +1,18 @@
 # AI Handover Prompt - mini-SIEM
 
+## Two-host qualification runner — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+`tools/two_host_qualification.py` + TWO_HOST_QUALIFICATION.md: guided,
+observe-only runner for the B5 Probe handover (fence, reboot, import and
+replay exactly once, Central revocation and exactly-once delivery, release)
+and the Central restore on a second host (recovery_check verdict, services,
+spool drained, archive, RTO from the operator's outage start, RPO). Per-host
+evidence files are hash-chained; `summarize` requires distinct machine IDs per
+role and emits a release-gate `backup_restore` entry. System access is behind
+a `Host` class; tests fake it (tests/test_two_host_qualification.py).
+Competing reader/writer and kill-during-import remain manual observations.
+Nothing here replaces running it on two real hosts.
+
 ## D5 process tree — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 `process_tree.py` and `/api/process-tree/<log_id>` (entities blueprint):

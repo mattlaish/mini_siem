@@ -7,6 +7,12 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · Two-host qualification runner
+
+- New guided runner and runbook for the B5 Probe handover and the Central
+  restore on a second host; it records per-host evidence and a summary for
+  the release gate.
+
 ### 2026-12-23 · Process tree
 
 - Process alerts show the processes that started the alerting process and

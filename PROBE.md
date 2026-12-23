@@ -335,6 +335,8 @@ Linux acceptance remains open. Use two enrolled hosts to verify systemd
 masking across reboot, a competing reader or writer, interruption during
 receiver import and release, Central commit and explicit resume, and
 end-to-end delivery of the transferred records exactly once.
+[TWO_HOST_QUALIFICATION.md](TWO_HOST_QUALIFICATION.md) and
+`tools/two_host_qualification.py` guide this and record the evidence.
 
 ## B6 recovery checks
 
