@@ -254,3 +254,4 @@ tr:hover .el-profile,.el-profile:focus-visible{opacity:1;color:var(--accent)}
 
 .source-page .src-tag{margin-top:4px;background:var(--accent-soft,var(--canvas));color:var(--accent)}
 .source-page .link-button{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline}
+.ls-name{font-weight:600}.ls-addr{color:var(--ink-soft);font-size:11px;font-family:var(--mono)}

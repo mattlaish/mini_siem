@@ -177,6 +177,19 @@ one; tags may repeat. Clearing all three removes the record. Everyone who can
 open Log sources sees the details. Saving is administrator-only and recorded
 in the audit log (`source_properties_changed` / `source_properties_cleared`).
 
+Where the name appears:
+- **Log Search:** the Log source column shows the name above the address;
+  hover for aliases and tags. A log-source filter (the `peer` link from Log
+  sources) also accepts a name or alias, for example `/?peer=fw01`. The literal
+  value always matches too, so a connection with that name is never hidden.
+- **Alert investigation page:** "Reported by" lists the devices or
+  connections that sent the alert's evidence, with names, and Linked events
+  has a Log source column. The copied hand-off summary includes the
+  "Reported by" line.
+
+The alert list's Source stays the event's network source (often the remote
+address), which is not a log source.
+
 The details only describe a source. They never change how its logs are
 received, stored, owned or detected. They are stored per source in
 `app_config` (`source_properties_v1:<source>`), keyed like the Sources list:

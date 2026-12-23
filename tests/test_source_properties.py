@@ -78,3 +78,69 @@ def test_api_roles_audit_and_csrf(tmp_path, monkeypatch):
         c.close()
     assert "source_properties_changed" in actions
     assert admin.put("/api/sources/properties", headers=H, json={"source": "192.0.2.9"}).get_json()["properties"] is None
+
+
+@pytest.fixture
+def seeded(tmp_path, monkeypatch):
+    """Two senders, one named; an alert whose evidence comes from both."""
+    import json
+    from datetime import datetime, timezone
+    import dashboard
+    import detection
+    from listener import Storage, parse_syslog
+    cfg = db.config_from_path(str(tmp_path / "names.db"))
+    monkeypatch.setattr(dashboard, "DB_CONFIG", cfg)
+    dashboard.init_auth(None)
+    db.initialize(cfg)
+    store = Storage(db_config=cfg)
+    ids = []
+    try:
+        for sender, count in (("192.0.2.10", 2), ("192.0.2.20", 1)):
+            for i in range(count):
+                ids.append(store.insert_log(parse_syslog(f"<134>Dec 20 12:00:0{i} fw app: deny {i}", sender)))
+        store.conn.commit()
+    finally:
+        store.close()
+    conn = db.connect(cfg)
+    alert = conn.insert_returning_id(
+        "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids) VALUES(?,?,?,?,?,?)",
+        (datetime.now(timezone.utc).isoformat(), "firewall_deny_burst", "high", "203.0.113.5",
+         "burst" + detection.EVIDENCE_MARKER + json.dumps({"reason": "t", "fields": {}}), ",".join(map(str, ids))))
+    sp.save(conn, {"source": "192.0.2.10", "name": "Head office firewall", "aliases": ["fw01"], "tags": ["firewall"]}, "ada")
+    conn.commit()
+    conn.close()
+    client = dashboard.app.test_client()
+    sign_in(dashboard, client, "alice", "analyst")
+    return client, alert
+
+
+def test_log_search_shows_names_and_filters_by_name_or_alias(seeded):
+    client, _ = seeded
+    items = client.get("/api/logs?page=1&scope=all").get_json()["items"]
+    named = [i for i in items if i["peer_ip"] == "192.0.2.10"]
+    assert len(named) == 2 and named[0]["log_source"] == {"name": "Head office firewall", "aliases": ["fw01"], "tags": ["firewall"]}
+    assert all("log_source" not in i for i in items if i["peer_ip"] == "192.0.2.20")
+    for term in ("Head office firewall", "FW01", "192.0.2.10"):
+        rows = client.get("/api/logs?" + __import__("urllib.parse").parse.urlencode({"page": 1, "scope": "all", "peer": term})).get_json()["items"]
+        assert {r["peer_ip"] for r in rows} == {"192.0.2.10"} and len(rows) == 2, term
+    rows = client.get("/api/logs?page=1&scope=all&peer=nothing-by-this-name").get_json()["items"]
+    assert rows == []
+
+
+def test_alert_page_reports_senders_with_names(seeded):
+    client, alert = seeded
+    s = client.get(f"/api/alerts/{alert}/summary?format=json").get_json()
+    assert s["reported_by"] == [{"source": "192.0.2.10", "name": "Head office firewall", "tags": ["firewall"], "events": 2},
+                                {"source": "192.0.2.20", "name": "", "tags": [], "events": 1}]
+    md = client.get(f"/api/alerts/{alert}/summary?format=md").get_json()["text"]
+    assert "Reported by: Head office firewall (192.0.2.10), 192.0.2.20" in md
+    events = client.get(f"/api/alerts/{alert}/evidence-events").get_json()["events"]
+    assert {e["peer_ip"]: e["log_source_name"] for e in events} == {"192.0.2.10": "Head office firewall", "192.0.2.20": ""}
+
+
+def test_postgres_inet_text_names_the_same_sender():
+    found = {"192.0.2.10": {"name": "fw"}, "2001:db8::1": {"name": "v6"}, "sophos central": {"name": "cloud"}}
+    assert sp.display(found, "192.0.2.10/32")["name"] == "fw"
+    assert sp.display(found, "2001:DB8::1/128")["name"] == "v6"
+    assert sp.display(found, "Sophos Central")["name"] == "cloud"
+    assert sp.display(found, "192.0.2.0/24") is None

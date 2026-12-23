@@ -1524,3 +1524,46 @@ def test_process_tree_on_postgres_uses_search_fields(pg_cfg):
         assert fixture.names(p["root"]) == ["cmd.exe", [["whoami.exe", []]]]
     finally:
         store.close()
+
+
+def test_source_names_in_log_search_and_alerts_on_postgres(pg_cfg, monkeypatch):
+    import json as _json
+    from datetime import datetime, timezone
+    from urllib.parse import urlencode
+    import dashboard
+    import detection
+    import source_properties
+    from listener import Storage, parse_syslog
+    from session_helpers import sign_in
+
+    db.initialize(pg_cfg)
+    monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+    dashboard.init_auth(None)
+    store = Storage(db_config=pg_cfg)
+    try:
+        named = [store.insert_log(parse_syslog(f"<134>Dec 20 12:00:0{i} fw app: deny", "192.0.2.10")) for i in range(2)]
+        other = store.insert_log(parse_syslog("<134>Dec 20 12:00:05 sw app: link", "192.0.2.20"))
+        store.conn.commit()
+    finally:
+        store.close()
+    conn = db.connect(pg_cfg)
+    try:
+        source_properties.save(conn, {"source": "192.0.2.10", "name": "Head office firewall", "aliases": ["fw01"]}, "ada")
+        alert = conn.insert_returning_id(
+            "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids) VALUES(?,?,?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), "firewall_deny_burst", "high", "203.0.113.5",
+             "x" + detection.EVIDENCE_MARKER + _json.dumps({"reason": "t", "fields": {}}),
+             ",".join(map(str, named + [other]))))
+        conn.commit()
+    finally:
+        conn.close()
+    client = dashboard.app.test_client()
+    sign_in(dashboard, client)
+    for term in ("fw01", "Head office firewall", "192.0.2.10"):
+        items = client.get("/api/logs?" + urlencode({"page": 1, "scope": "all", "peer": term})).get_json()["items"]
+        assert {r["id"] for r in items} == set(named), term
+        assert all(r["log_source"]["name"] == "Head office firewall" for r in items)
+        assert {(r["peer_ip"], r["source_ip"]) for r in items} == {("192.0.2.10", "192.0.2.10")}   # no "/32"
+    s = client.get(f"/api/alerts/{alert}/summary?format=json").get_json()
+    assert [(r["source"], r["name"], r["events"]) for r in s["reported_by"]] == [
+        ("192.0.2.10", "Head office firewall", 2), ("192.0.2.20", "", 1)]

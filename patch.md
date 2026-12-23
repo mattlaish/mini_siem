@@ -11,6 +11,11 @@ Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
 - On Log sources, administrators can give each source a name, aliases and
   tags; the source filter finds sources by any of them.
+- Source names also appear in Log Search and on the alert investigation page
+  ("Reported by" and Linked events). Log Search can filter by a source's name
+  or alias.
+- Fixed on PostgreSQL: addresses showed as "192.0.2.10/32", and "View logs"
+  from Log sources found nothing for network senders.
 
 ### 2026-12-23 · Two-host qualification runner
 

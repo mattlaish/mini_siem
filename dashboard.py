@@ -991,6 +991,33 @@ def _log_entities(row):
     return out
 
 
+def _source_for_name(text):
+    """Source key named or aliased ``text`` on the Log sources page, or None."""
+    import source_properties
+    try:
+        conn = get_conn()
+    except Exception:
+        return None
+    try:
+        return source_properties.resolve(source_properties.all_properties(conn), text)
+    except Exception:
+        return None
+    finally:
+        conn.close()
+
+
+def _attach_log_source_names(conn, rows):
+    """Add ``log_source`` {name, aliases, tags} to rows whose sender has details (one read per page)."""
+    import source_properties
+    found = source_properties.all_properties(conn)
+    if not found:
+        return
+    for r in rows:
+        props = source_properties.display(found, r.get("peer_ip") or r.get("source_ip"))
+        if props:
+            r["log_source"] = props
+
+
 def _attach_log_entity_labels(conn, rows):
     """Add ``entity_labels`` {column: label} to Log Search rows (one lookup per page)."""
     import entity_labels
@@ -1095,13 +1122,27 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
         clauses.append(entity_clause)
         params.extend(entity_params)
     if peer:
+        wanted = []
         try:
             peer = str(ipaddress.ip_address(peer))
             peer_column = "l.peer_ip"
         except ValueError:
             peer_column = "(SELECT original.peer_ip FROM logs original WHERE original.id=l.id)" if pg else "l.peer_ip"
-        clauses.append("LOWER(COALESCE(NULLIF(" + peer_column + ",''),l.source_ip)) = ?")
-        params.append(peer.casefold())
+            # A source name or alias (Log sources page) also selects that source;
+            # the literal value still matches, so a connection name is never hidden.
+            resolved = _source_for_name(peer)
+            if resolved and resolved != peer.casefold():
+                wanted.append(resolved)
+        wanted.insert(0, peer.casefold())
+        if pg and peer_column == "l.peer_ip":
+            # The v2 view's peer_ip text carries a host prefix ("192.0.2.10/32");
+            # compare the native inet columns instead (indexed by idx_se_peer_ip_time).
+            clauses.append("(l.peer_ip_native = ?::inet OR (l.peer_ip_native IS NULL AND l.src_ip = ?::inet))")
+            params.extend([peer, peer])
+        else:
+            clauses.append("LOWER(COALESCE(NULLIF(" + peer_column + ",''),l.source_ip)) IN ("
+                           + ",".join("?" * len(wanted)) + ")")
+            params.extend(wanted)
     if ids:
         id_list = [int(i) for i in ids.split(",") if i.strip().isdigit()][:500]
         if id_list:
@@ -1713,6 +1754,7 @@ def api_logs():
                 r["summary"] = summary
         try:
             _attach_log_entity_labels(conn, rows)
+            _attach_log_source_names(conn, rows)
         finally:
             conn.close()
     if paged:

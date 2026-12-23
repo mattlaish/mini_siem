@@ -2,7 +2,7 @@
   "capability": "site-viewer-v1",
   "files": {
     "auth.py": "52aa3655fe882ef11025e122bb26078728d1420a1124c8f50b7ed6fd88e46090",
-    "dashboard.py": "bcf0e0241a4337bf8efe41c62a0935e76ebe227880abf673447c4f6b10e704d4",
+    "dashboard.py": "8a1c1d98655c8e460609d51fde4ebe35fd898fcd55f0e06d3f7f1e40d5c4701c",
     "db.py": "e56de889178dbb2a755c6c8b59aa3642b94fbc59b2f7936f6657badf02c76267",
     "intelligent_probe.py": "fc63cb55f98d1e7e58a711d83e856ccc2f418057b6feb1352482b3fa6dac9743",
     "intelligent_recovery.py": "d3566b49910f6556aa7007effb3e91aca7ce915176863ca5a9b0858f20ea74f5",

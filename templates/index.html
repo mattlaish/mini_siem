@@ -882,6 +882,15 @@ function logsHeldReason() {
 }
 let _logsMaxId = 0;
 function _esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// Log source name from the Log sources page; the address stays visible under it.
+function logSourceCell(l) {
+  const addr = _esc(l.peer_ip || l.source_ip) || '—';
+  const p = l.log_source;
+  if (!p || !(p.name || (p.tags || []).length)) return addr;
+  const title = [p.aliases && p.aliases.length ? 'Also known as ' + p.aliases.join(', ') : '',
+                 p.tags && p.tags.length ? 'Tags: ' + p.tags.join(', ') : ''].filter(Boolean).join(' · ');
+  return `<span class="ls-name" title="${_esc(title)}">${_esc(p.name || p.tags.join(', '))}</span><br><span class="ls-addr">${addr}</span>`;
+}
 function _syncUrl() {
   // Bookmarkable/shareable search: mirror the visible filters in the URL.
   const u = new URLSearchParams();
@@ -1002,7 +1011,7 @@ async function loadLogs(opts) {
   body.innerHTML = rows.map(l => `
     <tr class="log-row" data-id="${l.id}" title="Click to extract fields from this message">
       <td class="msg-cell">${MS.timeHTML(l.received_at)}</td>
-      <td class="msg-cell">${_esc(l.peer_ip || l.source_ip) || '—'}</td>
+      <td class="msg-cell">${logSourceCell(l)}</td>
       <td class="msg-cell">${l.endpoint_ip ? _esc(l.endpoint_ip) + ' <span style="color:var(--ink-soft);font-size:10px;">(endpoint)</span>' : (_esc(l.source_ip) || '—')}${entityExtras(l, 'source', 'ip', l.endpoint_ip || l.source_ip)}</td>
       <td>${l.severity ? `<span class="badge sev-${_esc(l.severity)}">${_esc(l.severity)}</span>` : '—'}</td>
       <td>${_esc(l.hostname) || '—'}${entityExtras(l, 'host', 'host', l.hostname)}</td>

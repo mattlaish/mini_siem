@@ -33,6 +33,8 @@
         <dt>Status</dt><dd>${esc(MS.label(s.status))}${s.outcome ? ' · ' + esc(MS.label(s.outcome)) : ''}</dd>
         <dt>Assignee</dt><dd>${esc(s.assignee || 'unassigned')}</dd>
         ${s.ticket ? `<dt>Ticket</dt><dd>${esc(s.ticket)}</dd>` : ''}
+        ${(s.reported_by || []).length ? `<dt>Reported by</dt><dd>${s.reported_by.map(r => r.name
+          ? `<strong>${esc(r.name)}</strong> <span class="muted mono">${esc(r.source)}</span>` : `<span class="mono">${esc(r.source)}</span>`).join(', ')}</dd>` : ''}
         <dt>Events</dt><dd>${s.evidence_ids.length}${s.evidence_ids.length ? ` · <a href="/?ids=${esc(s.evidence_ids.join(','))}">Open in Log Search</a>` : ''}</dd>
         ${fields}
       </dl>`;
@@ -132,9 +134,9 @@
     eventsPage = d.page;
     if (!d.total) { $('awEvents').innerHTML = '<p class="muted">This alert has no linked events.</p>'; return; }
     const rows = d.events.map(e => e.available
-      ? `<tr><td>#${e.id}</td><td>${MS.timeHTML(e.received_at)}</td><td>${esc(e.hostname || e.source_ip || '')}</td><td class="msg">${esc(e.message)}</td></tr>`
-      : `<tr><td>#${e.id}</td><td colspan="3" class="muted">Not available here (moved to the archive).</td></tr>`).join('');
-    $('awEvents').innerHTML = `<div class="table-scroll"><table class="aw-ev"><thead><tr><th scope="col">ID</th><th scope="col">Received</th><th scope="col">Host / source</th><th scope="col">Message</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ? `<tr><td>#${e.id}</td><td>${MS.timeHTML(e.received_at)}</td><td>${e.log_source_name ? `<strong>${esc(e.log_source_name)}</strong><br>` : ''}<span class="mono">${esc(e.peer_ip || e.source_ip || '')}</span></td><td>${esc(e.hostname || e.source_ip || '')}</td><td class="msg">${esc(e.message)}</td></tr>`
+      : `<tr><td>#${e.id}</td><td colspan="4" class="muted">Not available here (moved to the archive).</td></tr>`).join('');
+    $('awEvents').innerHTML = `<div class="table-scroll"><table class="aw-ev"><thead><tr><th scope="col">ID</th><th scope="col">Received</th><th scope="col">Log source</th><th scope="col">Host / source</th><th scope="col">Message</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="aw-actions" style="margin-top:8px;">
         <button type="button" class="secondary small" data-action="awPage" data-args="${MS.args(d.page - 1)}"${d.page <= 1 ? ' disabled' : ''}>Newer</button>
         <span class="muted">Page ${d.page} of ${d.pages} · ${d.total} events</span>

@@ -15,6 +15,26 @@ storage, ownership or detection. Not yet shown in Log Search or alerts (a
 possible follow-up). Tests: tests/test_source_properties.py; browser-checked
 as admin and viewer.
 
+Follow-up (same day): names shown elsewhere.
+- **Log Search:** `log_source` is attached to each row (one read per page,
+  `dashboard._attach_log_source_names`). The cell shows the name over the
+  address. The `peer` filter also matches a name or alias
+  (`_source_for_name`), keeping the literal value.
+- **Alert investigation page:** `reported_by` in the summary JSON (distinct
+  senders of up to 2000 evidence events, top 10, with names), included in the
+  markdown hand-off. The Linked events table gained a Log source column.
+
+Root-cause fix found on the way: the PostgreSQL view `security_event_logs`
+exposed `source_ip`/`peer_ip` as `inet::text` ("192.0.2.10/32"). That broke:
+- the `peer` IP filter (Sources → View logs found nothing on PostgreSQL);
+- analyst labels in Log Search;
+- display.
+
+The view now uses `host()`, re-applied by owner setup. The PostgreSQL IP peer
+filter compares the indexed native inet columns.
+`source_properties.sender_key` also accepts a full host prefix. Start-guard
+proof refreshed for dashboard.py. 796 tests passed with PostgreSQL.
+
 ## Two-host qualification runner — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 `tools/two_host_qualification.py` + TWO_HOST_QUALIFICATION.md: guided,

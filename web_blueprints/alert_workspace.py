@@ -73,9 +73,14 @@ def evidence_events(alert_id):
         chunk = ids[(page_no - 1) * PAGE_SIZE: page_no * PAGE_SIZE]
         found = {}
         if chunk:
-            sql = ("SELECT id,received_at,source_ip,destination,hostname,app_name,severity,message "
+            sql = ("SELECT id,received_at,source_ip,peer_ip,destination,hostname,app_name,severity,message "
                    "FROM logs WHERE id IN (" + placeholders(len(chunk)) + ")")
             found = {r["id"]: dict(r) for r in conn.execute(sql, chunk).fetchall()}
+            import source_properties
+            names = source_properties.all_properties(conn) if found else {}
+            for event in found.values():
+                props = source_properties.display(names, event.get("peer_ip") or event.get("source_ip"))
+                event["log_source_name"] = (props or {}).get("name", "")
         events = []
         for log_id in chunk:
             if log_id in found:
@@ -194,6 +199,30 @@ def pivots(alert_id):
                    capped=bool(result.get("candidate_count_capped")), events=events)
 
 
+REPORTED_BY_IDS = 2000      # evidence events inspected for their senders
+REPORTED_BY_LIMIT = 10
+
+
+def _reported_by(conn, ids):
+    """Devices or connections that sent this alert's evidence, with their Log sources names."""
+    import source_properties
+    counts = {}
+    ids = sorted(ids)[:REPORTED_BY_IDS]
+    for offset in range(0, len(ids), 500):
+        chunk = ids[offset:offset + 500]
+        sql = ("SELECT COALESCE(NULLIF(peer_ip,''),source_ip) AS sender, COUNT(*) AS n FROM logs WHERE id IN ("
+               + placeholders(len(chunk)) + ") GROUP BY COALESCE(NULLIF(peer_ip,''),source_ip)")
+        for r in conn.execute(sql, chunk).fetchall():
+            if r["sender"]:
+                counts[r["sender"]] = counts.get(r["sender"], 0) + r["n"]
+    found = source_properties.all_properties(conn) if counts else {}
+    out = []
+    for sender, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:REPORTED_BY_LIMIT]:
+        props = source_properties.display(found, sender) or {}
+        out.append({"source": sender, "name": props.get("name", ""), "tags": props.get("tags", []), "events": n})
+    return out
+
+
 def _summary(conn, alert):
     from web_blueprints.workflow import alert_context_data
     context = alert_context_data(conn, alert["id"]) or {"entities": [], "window": {}}
@@ -219,6 +248,7 @@ def _summary(conn, alert):
         "timeline": [{"at": e["at"], "title": e["title"], "detail": e["detail"]} for e in entries if e["kind"] != "event"],
         "notes": notes, "ai_analysis": alert.get("ai_analysis") or "",
         "evidence_ids": _evidence_ids(alert),
+        "reported_by": _reported_by(conn, _evidence_ids(alert)),
     }
 
 
@@ -232,6 +262,9 @@ def _markdown(s):
         lines += [s["summary"], ""]
     if s["reason"]:
         lines += [f"Why it fired: {s['reason']}", ""]
+    if s.get("reported_by"):
+        lines += ["Reported by: " + ", ".join((f"{r['name']} ({r['source']})" if r["name"] else r["source"])
+                                              for r in s["reported_by"]), ""]
     if s["fields"]:
         lines += ["## Key fields", *(f"- {k}: {v}" for k, v in sorted(s["fields"].items())), ""]
     if s["entities"]:

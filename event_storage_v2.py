@@ -125,13 +125,15 @@ def postgres_schema_statements() -> list[str]:
         # Account profiles (13.4 entity context).
         "CREATE INDEX IF NOT EXISTS idx_se_user_lower_time ON security_events(lower(user_name), event_time DESC)",
         "CREATE INDEX IF NOT EXISTS idx_se_destination_prefix_time ON security_events(lower(destination) text_pattern_ops, event_time DESC)",
+        # host(): plain address text ("192.0.2.10"), as SQLite stores it; inet::text
+        # would add a host prefix ("192.0.2.10/32") that breaks equality and display.
         """CREATE OR REPLACE VIEW security_event_logs AS
             SELECT legacy_log_id AS id,
                    event_time,
                    ingested_at,
                    event_time::text AS received_at,
-                   src_ip, src_ip::text AS source_ip,
-                   dst_ip, peer_ip AS peer_ip_native, peer_ip::text AS peer_ip,
+                   src_ip, host(src_ip) AS source_ip,
+                   dst_ip, peer_ip AS peer_ip_native, host(peer_ip) AS peer_ip,
                    format, priority, facility,
                    severity_text AS severity,
                    device_timestamp, hostname, destination, app_name,

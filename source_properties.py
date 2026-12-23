@@ -11,6 +11,7 @@ two sources cannot share a name or alias (case-insensitive), so a name or
 alias can later be resolved to one source.
 """
 from datetime import datetime, timezone
+import ipaddress
 import json
 import re
 
@@ -121,3 +122,37 @@ def save(conn, body, username):
     conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                  (PREFIX + key, json.dumps(stored, sort_keys=True)))
     return key, stored
+
+
+def sender_key(value):
+    """source_key for a stored sender. PostgreSQL inet text carries a host
+    prefix ("192.0.2.10/32", "2001:db8::1/128"), which names the same address."""
+    text = str(value or "").strip()
+    try:
+        iface = ipaddress.ip_interface(text)
+    except ValueError:
+        return source_key(text)
+    if iface.network.prefixlen == iface.max_prefixlen:
+        return str(iface.ip)
+    return source_key(text)
+
+
+def display(found, value):
+    """{"name", "aliases", "tags"} for a stored log's sender (peer_ip, else source_ip), or None."""
+    if not found or not value:
+        return None
+    props = found.get(sender_key(value))
+    if not props:
+        return None
+    return {"name": props.get("name", ""), "aliases": props.get("aliases", []), "tags": props.get("tags", [])}
+
+
+def resolve(found, text):
+    """The source key whose name or alias is ``text`` (case-insensitive), or None."""
+    wanted = " ".join(str(text or "").split()).casefold()
+    if not wanted:
+        return None
+    for key, props in found.items():
+        if wanted == props.get("name", "").casefold() or wanted in {a.casefold() for a in props.get("aliases", [])}:
+            return key
+    return None
