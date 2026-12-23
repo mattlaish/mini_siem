@@ -7,6 +7,11 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · Process tree
+
+- Process alerts show the processes that started the alerting process and
+  what it started, on the same host.
+
 ### 2026-12-23 · Recovery check for a restored Central
 
 - New `tools/recovery_check.py` checks a restored database, ingest spool and

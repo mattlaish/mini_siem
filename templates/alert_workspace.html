@@ -25,6 +25,11 @@
 .aw-form select,.aw-form input,.aw-form textarea{font:inherit;font-weight:400;padding:7px 9px;border:1px solid var(--line);border-radius:6px}
 .aw-ai{white-space:pre-wrap;word-break:break-word;font-size:12.5px;max-height:420px;overflow:auto;background:var(--canvas);border-radius:6px;padding:10px}
 .aw-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.aw-tree,.aw-tree ul{list-style:none;margin:0;padding-left:18px;font-size:12.5px}
+.aw-tree{padding-left:0}
+.aw-tree li{margin:4px 0;padding-left:10px;border-left:1px solid var(--line)}
+.aw-tree .self{font-weight:600}
+.aw-tree .cmd{display:block;color:var(--ink-soft);font-family:var(--mono);font-size:11.5px;word-break:break-word}
 </style>
 {% endblock %}
 {% block content %}
@@ -37,6 +42,12 @@
         <h2>Timeline</h2>
         <p class="sub">Events, status changes, evidence merges, AI triage and ticket delivery, oldest first.</p>
         <ol class="aw-tl" id="awTimeline"><li class="muted">Loading…</li></ol>
+      </div>
+      <div class="panel" id="awTreePanel" hidden>
+        <h2>Process tree</h2>
+        <p class="sub">The process that fired this alert, the processes that started it, and what it started, on the
+          same host within a day.</p>
+        <div id="awTree"></div>
       </div>
       <div class="panel">
         <h2>Linked events</h2>

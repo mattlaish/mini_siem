@@ -111,7 +111,16 @@ counting fragments only. Bounds: 2–64 parts, 64 KiB stored per part, 1 MiB
 joined (`script.truncated=true` beyond), incomplete blocks dropped after one
 hour; the original fragments always stay in logs/archive. Only the listener
 (ingest) role may insert or delete these rows; both privilege checkers verify
-it. A broad process graph remains a later extension.
+it.
+
+Process tree (D5, 2026-12-23): `/api/process-tree/<log_id>` and the alert
+investigation page show the parent chain and children of a process-creation
+event on the same host, within 24 hours of each link. Sysmon 1 links by
+process GUID; Security 4688 links by process ID, which Windows reuses, so those
+links are marked and a PID belongs to a process only until the next process
+with that PID. Limits: 10 parents, 3 levels of children, 50 children each, 200
+processes. Lookups are exact (field rows on SQLite, the JSONB search index on
+PostgreSQL); nothing is stored.
 
 Built-in message patterns stay code-owned. NXLog triggers retain each source
 event severity. Existing threshold counters remain in memory and reset on restart

@@ -1,5 +1,15 @@
 # AI Handover Prompt - mini-SIEM
 
+## D5 process tree — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+`process_tree.py` and `/api/process-tree/<log_id>` (entities blueprint):
+parent chain and children of a process-creation event on the same host, by
+Sysmon GUID or 4688 PID (marked; PID reuse ends a process's ownership), with
+bounds. "Process tree" panel on the alert investigation page for process
+alerts. Tests: tests/test_process_tree.py (GUID tree, PID reuse and host
+isolation, bounds, API roles) and a PostgreSQL test; browser-checked.
+782 passed with PostgreSQL.
+
 ## Combined recovery check — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 `tools/recovery_check.py`: read-only check of a restored Central (database,

@@ -1500,3 +1500,27 @@ def test_recovery_check_rebinds_spool_to_restored_postgres_database(pg_cfg, tmp_
         admin.cursor().execute(f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{recovery}' AND pid<>pg_backend_pid()")
         admin.cursor().execute(f'DROP DATABASE IF EXISTS "{recovery}"')
         admin.close()
+
+
+def test_process_tree_on_postgres_uses_search_fields(pg_cfg):
+    import process_tree
+    from listener import Storage
+    import test_process_tree as fixture
+
+    db.initialize(pg_cfg)
+    store = Storage(db_config=pg_cfg)
+    try:
+        fixture.sysmon(store, 0, "explorer.exe", "{G1}", "{G0}")
+        root = fixture.sysmon(store, 1, "cmd.exe", "{G2}", "{G1}")
+        fixture.sysmon(store, 2, "powershell.exe", "{G3}", "{G2}")
+        fixture.security(store, 0, "services.exe", 0x100, 0x4)
+        pid_root = fixture.security(store, 1, "cmd.exe", 0x200, 0x100)
+        fixture.security(store, 2, "whoami.exe", 0x300, 0x200)
+        t = process_tree.tree(store.conn, root)
+        assert [a["name"] for a in t["ancestors"]] == ["explorer.exe"]
+        assert fixture.names(t["root"]) == ["cmd.exe", [["powershell.exe", []]]]
+        p = process_tree.tree(store.conn, pid_root)
+        assert [a["name"] for a in p["ancestors"]] == ["services.exe"] and p["pid_links"]
+        assert fixture.names(p["root"]) == ["cmd.exe", [["whoami.exe", []]]]
+    finally:
+        store.close()

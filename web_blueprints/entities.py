@@ -3,6 +3,7 @@ from flask import Blueprint, jsonify, render_template, request
 
 import entity_context
 import entity_labels
+import process_tree
 
 bp = Blueprint("entities", __name__)
 _svc = None
@@ -65,3 +66,16 @@ def delete_label(kind, value):
     if before:
         _svc.audit("entity_label_removed", target=f"{before['kind']}:{before['value']}", detail=f"was {before['label']}")
     return jsonify(ok=True, removed=bool(before))
+
+
+@bp.get("/api/process-tree/<int:log_id>")
+def process_tree_view(log_id):
+    """Parent chain and children of one Windows process-creation event (D5)."""
+    conn = _svc.get_conn()
+    try:
+        result = process_tree.tree(conn, log_id)
+    finally:
+        conn.close()
+    if result is None:
+        return jsonify(error="Not a stored process-creation event"), 404
+    return jsonify(result)

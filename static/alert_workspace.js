@@ -39,6 +39,31 @@
     renderUpdate();
     renderEntities();
     renderAi();
+    loadTree();
+  }
+
+  function treeNode(n, self) {
+    const pid = n.match === 'pid' ? ' <span title="Linked by process ID, which Windows reuses" aria-label="linked by process ID">⚠</span>' : '';
+    return `<span class="${self ? 'self' : ''}">${esc(n.name || '(unknown)')}</span>${pid}
+      <span class="muted"> · PID ${esc(n.pid || '?')}${n.user ? ' · ' + esc(n.user) : ''} · ${MS.timeHTML(n.time)} ·
+      <a href="/?ids=${esc(n.log_id)}">event #${esc(n.log_id)}</a></span>
+      ${n.command_line ? `<span class="cmd">${esc(n.command_line)}</span>` : ''}`;
+  }
+  function treeChildren(n) {
+    return n.children.length ? `<ul>${n.children.map(c => `<li>${treeNode(c)}${treeChildren(c)}</li>`).join('')}</ul>` : '';
+  }
+  async function loadTree() {
+    const first = (summary.evidence_ids || [])[0];
+    if (!first || !(summary.fields || {})['process.name']) return;
+    try {
+      const t = await MS.getJSON(`/api/process-tree/${first}`);
+      $('awTreePanel').hidden = false;
+      let html = `<li>${treeNode(t.root, true)}${treeChildren(t.root)}</li>`;
+      t.ancestors.forEach(a => { html = `<li>${treeNode(a)}<ul>${html}</ul></li>`; });
+      $('awTree').innerHTML = `<ul class="aw-tree">${html}</ul>`
+        + (t.pid_links ? '<p class="sub">⚠ Some links use process IDs (Security 4688), which Windows reuses: treat them as likely, not certain.</p>' : '')
+        + (t.truncated ? '<p class="sub">The tree is longer than shown (limits: 10 parents, 3 levels and 50 children each).</p>' : '');
+    } catch (err) { /* not a process event: keep the panel hidden */ }
   }
 
   function renderUpdate() {

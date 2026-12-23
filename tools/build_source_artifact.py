@@ -157,6 +157,7 @@ REQUIRED_FILES = {
     "entity_labels.py": 1000,
     "alert_handoff.py": 1000,
     "tools/recovery_check.py": 1000,
+    "process_tree.py": 1000,
     "web_blueprints/entities.py": 1000,
     "templates/entity.html": 1000,
     "static/entity.js": 1000,
