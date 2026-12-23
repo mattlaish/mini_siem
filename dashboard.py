@@ -977,6 +977,35 @@ def _attach_entity_labels(conn, rows):
         row["entity_labels"] = labels
 
 
+def _log_entities(row):
+    """{column: (kind, value)} for the Log Search cells that can carry a label."""
+    out = {}
+    for column, value in (("source", row.get("endpoint_ip") or row.get("source_ip")),
+                          ("destination", row.get("destination"))):
+        try:
+            out[column] = ("ip", str(ipaddress.ip_address(str(value or "").strip())))
+        except ValueError:
+            pass
+    if row.get("hostname") and row["hostname"] != "-":
+        out["host"] = ("host", row["hostname"])
+    return out
+
+
+def _attach_log_entity_labels(conn, rows):
+    """Add ``entity_labels`` {column: label} to Log Search rows (one lookup per page)."""
+    import entity_labels
+    wanted = {id(r): _log_entities(r) for r in rows}
+    found = entity_labels.lookup(conn, [pair for cells in wanted.values() for pair in cells.values()])
+    if not found:
+        return
+    for r in rows:
+        labels = {column: entity_labels.label_for(found, *pair) for column, pair in wanted[id(r)].items()}
+        labels = {k: {"label": v["label"], "criticality": v["criticality"], "owner": v["owner"]}
+                  for k, v in labels.items() if v}
+        if labels:
+            r["entity_labels"] = labels
+
+
 def _field_relation(names=None):
     """``log_fields`` or the JSONB field view (see field_rows); both constants."""
     if _db_config().get("backend") != "postgres":
@@ -1675,7 +1704,6 @@ def api_logs():
         query = field_sql + time_sql                # placeholders and fixed fragments only
         for f in conn.execute(query, list(wanted) + ids + time_params).fetchall():
             per_log.setdefault(f["log_id"], {})[f["field"]] = f["value"]
-        conn.close()
         for r in rows:
             fields = per_log.get(r["id"], {})
             if fields.get("endpoint_ip"):
@@ -1683,6 +1711,10 @@ def api_logs():
             summary = _event_summary(fields)
             if summary:
                 r["summary"] = summary
+        try:
+            _attach_log_entity_labels(conn, rows)
+        finally:
+            conn.close()
     if paged:
         result = dict(items=rows, has_more=has_more, next_offset=offset + len(rows), snapshot=snapshot,
                       sort_limit=100000 if (args.get("sort") or "").startswith("x_") else None)

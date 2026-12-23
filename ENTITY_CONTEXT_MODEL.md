@@ -46,7 +46,9 @@ labels. Supersedes the outline in
   5,000 events each): event count, open alerts, how many hosts/accounts/IPs
   were seen with it (counted, never listed) and the signals. Lines use "; "
   and an entity prefix, so strict redaction hides the value but keeps them.
-- Not built: profile links and label tags in Log Search cells.
+- Log Search: source, host and destination cells show the analyst label tag
+  and a small profile link (`/api/logs` rows carry `entity_labels`, one lookup
+  per page; owner but never note). The link does not expand the row.
 - Default window 7 days (1, 7 or 31 on the page). Viewers may use it; site
   viewers are denied by `auth.py`.
 

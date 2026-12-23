@@ -991,14 +991,22 @@ async function loadLogs(opts) {
   if (!rows.length) { body.innerHTML = `<tr><td colspan="${ncols}" class="muted">No matching events.</td></tr>`; return; }
   const xcells = l => xCols.map(c =>
     `<td class="mono" style="font-size:12px;">${_esc((l.extracted||{})[c]) || '—'}</td>`).join('');
+  // Analyst label tag and entity-profile link for a source/host/destination cell.
+  const entityExtras = (l, column, kind, value) => {
+    if (!value || value === '-') return '';
+    if (kind === 'ip' && !/^[0-9a-fA-F:.]+$/.test(value)) return '';
+    const q = new URLSearchParams({kind, value});
+    return MS.entityTag((l.entity_labels || {})[column])
+      + `<a class="el-profile" href="/entity?${_esc(q.toString())}" title="Entity profile" aria-label="Profile of ${_esc(value)}">◉</a>`;
+  };
   body.innerHTML = rows.map(l => `
     <tr class="log-row" data-id="${l.id}" title="Click to extract fields from this message">
       <td class="msg-cell">${MS.timeHTML(l.received_at)}</td>
       <td class="msg-cell">${_esc(l.peer_ip || l.source_ip) || '—'}</td>
-      <td class="msg-cell">${l.endpoint_ip ? _esc(l.endpoint_ip) + ' <span style="color:var(--ink-soft);font-size:10px;">(endpoint)</span>' : (_esc(l.source_ip) || '—')}</td>
+      <td class="msg-cell">${l.endpoint_ip ? _esc(l.endpoint_ip) + ' <span style="color:var(--ink-soft);font-size:10px;">(endpoint)</span>' : (_esc(l.source_ip) || '—')}${entityExtras(l, 'source', 'ip', l.endpoint_ip || l.source_ip)}</td>
       <td>${l.severity ? `<span class="badge sev-${_esc(l.severity)}">${_esc(l.severity)}</span>` : '—'}</td>
-      <td>${_esc(l.hostname) || '—'}</td>
-      <td class="msg-cell">${_esc(l.destination) || '—'}</td>
+      <td>${_esc(l.hostname) || '—'}${entityExtras(l, 'host', 'host', l.hostname)}</td>
+      <td class="msg-cell">${_esc(l.destination) || '—'}${entityExtras(l, 'destination', 'ip', l.destination)}</td>
       <td>${_esc(l.app_name) || '—'}</td>
       <td class="msg-cell">${l.summary ? `<span class="event-summary">${_esc(l.summary)}</span><span class="event-raw">${_esc(l.message)}</span>` : _esc(l.message)}</td>
       ${xcells(l)}
@@ -1006,6 +1014,8 @@ async function loadLogs(opts) {
     <tr id="norm-row-${l.id}" style="display:none;"><td colspan="${ncols}" style="background:var(--canvas);">
       <div id="norm-body-${l.id}" style="font-size:12px;padding:8px 4px;border-left:3px solid var(--accent);">extracting…</div>
     </td></tr>`).join('');
+  // Profile links open the profile; they do not expand the row.
+  body.querySelectorAll('a.el-profile').forEach(a => a.addEventListener('click', e => e.stopPropagation()));
   document.querySelectorAll('.log-row').forEach(tr => tr.addEventListener('click', async () => {
     const id = tr.dataset.id;
     const row = document.getElementById('norm-row-' + id);

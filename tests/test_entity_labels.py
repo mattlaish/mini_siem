@@ -124,3 +124,14 @@ def test_ai_triage_gets_label_and_importance_but_not_owner_or_note(app):
     strict = "\n".join(m["content"] for m in ai_soc.redact_outbound_messages(ai_soc.build_triage_messages(ctx), "strict"))
     label_line = next(line for line in strict.splitlines() if "label: Domain controller" in line)
     assert "DC01" not in label_line and "<hostname-redacted>" in label_line
+
+
+def test_log_search_rows_carry_labels_for_source_host_and_destination(app):
+    _, client, _, _ = app
+    put(client, "host", "dc01", label="Domain controller", criticality="critical", owner="IT ops", note="private")
+    put(client, "ip", "198.51.100.7", label="Partner VPN", criticality="low")
+    items = client.get("/api/logs?page=1&scope=all").get_json()["items"]
+    labels = items[0]["entity_labels"]
+    assert labels["host"] == {"label": "Domain controller", "criticality": "critical", "owner": "IT ops"}
+    assert labels["source"]["label"] == "Partner VPN" and "destination" not in labels
+    assert "note" not in labels["host"]
