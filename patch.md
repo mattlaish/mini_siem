@@ -7,6 +7,12 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · IOCs and playbooks for Intelligent Probes
+
+- Rule packages sent to a Probe can include IOCs (exported from Central's
+  IOC list) and correlation playbooks. Matching Probe findings are kept as
+  not verified.
+
 ### 2026-12-23 · B3 summary-only Probe findings
 
 - Central accepts Probe findings from built-in rules that carry no per-event

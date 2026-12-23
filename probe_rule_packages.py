@@ -1,7 +1,11 @@
 """Publish scoped, data-only R49 rule packages to a paired Intelligent Probe."""
 import urllib.parse
+import uuid
+from datetime import datetime, timezone
 
+import correlations
 import detection
+import threatintel
 import intelligent_probe as metadata
 import ioc_quality
 from probe_registry import Reject, check, state
@@ -12,6 +16,87 @@ FETCH_KIND = "intelligent_rule_fetch_v1"
 PACKAGE_KIND = "intelligent_rule_package_v1"
 MAX_BYTES = 32768
 MAX_VERSIONS = 64
+MAX_IOCS = 1024
+MAX_PLAYBOOKS = 16
+IOC_KEYS = ("id", "kind", "value", "severity", "confidence", "expires_at", "suppressed_until")
+PLAYBOOK_IDS = frozenset(p["id"] for p in correlations.PLAYBOOKS)
+# Stable Probe IOC identity for a Central IOC (the Probe contract needs a UUID).
+IOC_NAMESPACE = uuid.UUID("6f1d3b8e-2c4a-5b7d-9e0f-1a2b3c4d5e6f")
+
+
+def validate_iocs(iocs):
+    """The R49 Probe's IOC contract (b3_engine.validate_profile)."""
+    if not isinstance(iocs, list) or len(iocs) > MAX_IOCS:
+        raise ValueError("IOC inventory bound")
+    seen = set()
+    for item in iocs:
+        wire.fields(item, IOC_KEYS)
+        wire.uid(item["id"])
+        if (item["id"] in seen or item["kind"] not in threatintel.IOC_TYPES
+                or not isinstance(item["value"], str)
+                or threatintel.normalize_ioc(item["kind"], item["value"]) != item["value"]
+                or item["severity"] not in ioc_quality.CANONICAL):
+            raise ValueError("IOC identity or value")
+        seen.add(item["id"])
+        if item["confidence"] is not None:
+            b2.integer(item["confidence"], 0, 100)
+        for key in ("expires_at", "suppressed_until"):
+            if item[key] is not None:
+                wire.timestamp(item[key])
+    return iocs
+
+
+def validate_playbooks(playbooks):
+    if (not isinstance(playbooks, list) or len(playbooks) > MAX_PLAYBOOKS
+            or sorted(set(playbooks)) != playbooks or not set(playbooks) <= PLAYBOOK_IDS):
+        raise ValueError("Playbook scope")
+    return playbooks
+
+
+def _canonical_time(value):
+    if not value:
+        return None
+    stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if stamp.utcoffset() is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def ioc_entries(conn, ioc_ids):
+    """Central IOCs in the Probe package format, for a profile's ``iocs``.
+
+    Returns {"iocs": [...], "skipped": [{"id", "reason"}]}. Disabled IOCs,
+    unknown IDs, values that do not normalize and IOCs suppressed with no end
+    date (the Probe contract has no "indefinite") are skipped.
+    """
+    import severity as severity_mod
+    wanted = list(dict.fromkeys(int(i) for i in ioc_ids))[:MAX_IOCS]
+    out, skipped = [], []
+    for ioc_id in wanted:
+        row = conn.execute("SELECT * FROM iocs WHERE id=?", (ioc_id,)).fetchone()
+        if not row or not row["enabled"]:
+            skipped.append({"id": ioc_id, "reason": "missing or disabled"})
+            continue
+        try:
+            value = threatintel.normalize_ioc(row["ioc_type"], row["value"])
+        except (ValueError, TypeError):
+            value = None
+        severity = severity_mod.normalize(row["severity"]) or "warning"
+        if not value or row["ioc_type"] not in threatintel.IOC_TYPES or severity not in ioc_quality.CANONICAL:
+            skipped.append({"id": ioc_id, "reason": "value or type not supported"})
+            continue
+        quality = ioc_quality.get(conn, ioc_quality.quality_key(ioc_id))
+        suppression = ioc_quality.get(conn, ioc_quality.suppression_key(ioc_id))
+        if suppression and suppression.get("expires_at") is None:
+            skipped.append({"id": ioc_id, "reason": "suppressed with no end date"})
+            continue
+        confidence = quality.get("confidence")
+        out.append({"id": str(uuid.uuid5(IOC_NAMESPACE, f"{ioc_id}:{row['ioc_type']}:{value}")),
+                    "kind": row["ioc_type"], "value": value, "severity": severity,
+                    "confidence": confidence if type(confidence) is int and 0 <= confidence <= 100 else None,
+                    "expires_at": _canonical_time(quality.get("expires_at")),
+                    "suppressed_until": _canonical_time(suppression.get("expires_at")) if suppression else None})
+    return {"iocs": validate_iocs(out), "skipped": skipped}
 
 
 def exact_origin(origin):
@@ -47,8 +132,8 @@ def validate_profile(profile, scope):
         raise ValueError("Explicit Probe sources required")
     if sorted({wire.ip(source) for source in sources}) != sources or not set(sources) <= scope["policy"].keys():
         raise ValueError("Source outside Probe metadata policy")
-    if profile["iocs"] != [] or profile["playbooks"] != []:
-        raise ValueError("This adapter accepts rule-only profiles")
+    validate_iocs(profile["iocs"])
+    validate_playbooks(profile["playbooks"])
     ioc_quality.policy(profile["ioc_policy"])
     ruleset = profile["detection"]
     detection.validate_config(ruleset, strict=True)

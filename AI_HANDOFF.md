@@ -1,5 +1,20 @@
 # AI Handover Prompt - mini-SIEM
 
+## B3 IOC and playbook distribution — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+Rule packages may now carry `iocs` and `playbooks` validated exactly as the
+R49 Probe's `b3_engine.validate_profile` (2026-12-12 working tree):
+`probe_rule_packages.validate_iocs/validate_playbooks`. New admin export
+`GET …/rule-packages/ioc-entries?ids=` turns Central IOCs into Probe entries
+(stable uuid5 per IOC, canonical times; indefinite suppressions skipped).
+`probe_findings` accepts `ioc` and `correlation` findings that match the
+issued package (`_in_package`), per-kind decision and coverage rules from the
+Probe contract, stored as `verified: false`; `detection` findings and the
+correlation publication payload stay refused. Package cap stays 32 KB.
+Tests in tests/test_probe_deployment_findings.py; 771 passed with
+PostgreSQL. Start-guard proof refreshed for probe_findings.py,
+probe_rule_packages.py and web_blueprints/probes.py.
+
 ## B3 summary-only findings — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 Owner supplied `R49-2026-12-12-Next-Chat-Complete-Handover-NO-GO.zip`
