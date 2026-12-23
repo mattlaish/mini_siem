@@ -1,5 +1,20 @@
 # AI Handover Prompt - mini-SIEM
 
+## Source names, aliases and tags — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+User request: edit source properties (name, alias names, tags) under /sources.
+`source_properties.py`: one `app_config` row per source
+(`source_properties_v1:<ingest_journal.source_key>`). Validation: name ≤80,
+≤10 aliases, ≤10 lower-case tags. A name or alias may identify one source only.
+Empty values delete the row.
+Routes in web_blueprints/workflow.py: `GET /api/sources/properties` (all
+non-site roles) and `PUT` (admin via the default auth write guard; audited).
+Sources page: name/aliases/tags in the Source column, "Edit details" dialog
+(MS.form), and a filter on all of them. Display only: no effect on receive,
+storage, ownership or detection. Not yet shown in Log Search or alerts (a
+possible follow-up). Tests: tests/test_source_properties.py; browser-checked
+as admin and viewer.
+
 ## Two-host qualification runner — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 `tools/two_host_qualification.py` + TWO_HOST_QUALIFICATION.md: guided,

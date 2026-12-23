@@ -251,3 +251,6 @@ tbody tr:hover { background: var(--accent-soft); }
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .el-profile{margin-left:5px;color:var(--ink-soft);text-decoration:none;font-size:11px;opacity:.45}
 tr:hover .el-profile,.el-profile:focus-visible{opacity:1;color:var(--accent)}
+
+.source-page .src-tag{margin-top:4px;background:var(--accent-soft,var(--canvas));color:var(--accent)}
+.source-page .link-button{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline}

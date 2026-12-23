@@ -7,6 +7,11 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · Source names, aliases and tags
+
+- On Log sources, administrators can give each source a name, aliases and
+  tags; the source filter finds sources by any of them.
+
 ### 2026-12-23 · Two-host qualification runner
 
 - New guided runner and runbook for the B5 Probe handover and the Central

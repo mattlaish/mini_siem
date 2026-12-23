@@ -7,8 +7,8 @@
     <button id="sourcesRefresh">Refresh now</button> <a href="/setup#sec-pollers">Connect a source</a> · <a href="/health">System Health</a>
     <p id="sourcesUpdated" role="status"></p><div id="sourceStages"></div><div id="sourceRates"></div><div id="sourceSettings"></div>
   </div>
-  <div class="panel"><h2>Sources</h2><label>Find a source <input id="sourceFilter" placeholder="Address or connection name"></label>
-    <p>Receive ownership uses the sender address or cloud connection name. Devices behind the same relay share its owner.</p>
+  <div class="panel"><h2>Sources</h2><label>Find a source <input id="sourceFilter" placeholder="Address, name, alias or tag"></label>
+    <p>Receive ownership uses the sender address or cloud connection name. Devices behind the same relay share its owner.{% if is_admin %} Use <em>Edit details</em> to give a source a name, aliases and tags; they only describe the source and never change how its logs are handled.{% endif %}</p>
     <div id="sourceRows" class="table-scroll"></div>
     {% if is_admin %}<button id="saveSourceOwners">Save source assignments</button><span id="sourceOwnerStatus" role="status"></span>{% endif %}
   </div>

@@ -159,6 +159,7 @@ REQUIRED_FILES = {
     "tools/recovery_check.py": 1000,
     "process_tree.py": 1000,
     "tools/two_host_qualification.py": 1000,
+    "source_properties.py": 1000,
     "TWO_HOST_QUALIFICATION.md": 1000,
     "web_blueprints/entities.py": 1000,
     "templates/entity.html": 1000,

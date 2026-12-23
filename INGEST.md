@@ -163,6 +163,25 @@ The source log link selects its original sender/connection name and received
 time for the recent 24-hour window. Changing an assignment saves configuration;
 restart collection and confirm the displayed running owner before relying on it.
 
+### Source names, aliases and tags
+
+Administrators can use **Edit details** on a source row to give the source:
+- a **name** (up to 80 characters), shown in bold above its address;
+- up to 10 **aliases** (other names it is known by, such as a hostname or
+  FQDN);
+- up to 10 **tags** (lower-case; letters, digits, spaces and `. _ : / -`).
+
+The source filter matches the address, name, aliases and tags. A name or alias
+belongs to one source only (case-insensitive), so two sources cannot share
+one; tags may repeat. Clearing all three removes the record. Everyone who can
+open Log sources sees the details. Saving is administrator-only and recorded
+in the audit log (`source_properties_changed` / `source_properties_cleared`).
+
+The details only describe a source. They never change how its logs are
+received, stored, owned or detected. They are stored per source in
+`app_config` (`source_properties_v1:<source>`), keyed like the Sources list:
+the sender IP address, or the connection name in lower case.
+
 Settings and Health compare complete saved and running processing settings using
 the live listener generation. An absent/stale listener or a different/unreadable
 journal shows unconfirmed observations. The journal is opened read-only for these

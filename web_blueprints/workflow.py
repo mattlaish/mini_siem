@@ -67,6 +67,38 @@ def sources_page():
     return render_template("sources.html")
 
 
+@bp.get("/api/sources/properties")
+def source_properties_list():
+    """Names, aliases and tags of log sources (everyone who can see Sources)."""
+    import source_properties
+    conn = _svc.get_conn()
+    try:
+        return jsonify(properties=source_properties.all_properties(conn))
+    finally:
+        conn.close()
+
+
+@bp.put("/api/sources/properties")
+def source_properties_save():
+    """Administrators only (auth.py default write guard); audited. Empty values clear the source."""
+    import source_properties
+    conn = _svc.get_conn()
+    try:
+        key, stored = source_properties.save(conn, request.get_json(silent=True), auth.current_user() or "unknown")
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+    if stored is None:
+        _svc.audit("source_properties_cleared", target=key, detail="name, aliases and tags removed")
+    else:
+        _svc.audit("source_properties_changed", target=key,
+                   detail=f"name={stored['name']!r}; aliases={len(stored['aliases'])}; tags={','.join(stored['tags'])}")
+    return jsonify(source=key, properties=stored)
+
+
 def alert_context_data(conn, alert_id):
     """Entities, window and evidence IDs for one alert (see alert_handoff.context)."""
     import alert_handoff
