@@ -1,5 +1,19 @@
 # AI Handover Prompt - mini-SIEM
 
+## Combined recovery check — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+`tools/recovery_check.py`: read-only check of a restored Central (database,
+ingest spool, archive) with a JSON verdict READY / READY_AFTER_REBIND /
+BLOCKED: schema version, replay split (new vs already stored by receipt),
+receipt conflicts, records older than receipt retention, listener running,
+archive segment checksums, per-Probe last committed event (resend point), RPO
+and per-check timings. Found while building it: a spool copied next to a new
+or renamed database is refused by the listener (journal_identity); the tool's
+`--rebind-journal` rebinds it under the listener locks when nothing blocks and
+records `journal_rebinds`. Documented in INSTALLATION.md. Tests:
+tests/test_recovery_check.py and a PostgreSQL restore-into-new-database test;
+777 passed with PostgreSQL. Separate-host execution is still the E2 gate.
+
 ## B3 IOC and playbook distribution — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 Rule packages may now carry `iocs` and `playbooks` validated exactly as the

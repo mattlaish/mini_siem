@@ -1449,3 +1449,54 @@ def test_entity_labels_written_by_dashboard_role_only(pg_cfg):
         raw.cursor_factory = plain_cursor
     finally:
         raw.close()
+
+
+def test_recovery_check_rebinds_spool_to_restored_postgres_database(pg_cfg, tmp_path):
+    """Restore into a new recovery database: the spool needs an explicit rebind, then replays once."""
+    import copy
+    from event_work import store_batch
+    from ingest_journal import Journal
+    from listener import Storage
+    from normalize import FieldIndexer
+    from tools import recovery_check
+
+    original = {**pg_cfg, "ingest": {"spool_directory": str(tmp_path / "spool")}}
+    db.initialize(original)
+    journal = Journal(original)
+    for i in range(2):
+        journal.submit(f"<134>Dec 22 10:00:0{i} web01 sshd: failed login {i}", "192.0.2.10")
+    store = Storage(db_config=original)
+    try:
+        store_batch(store, journal.next_batch(0, 1, limit=1), FieldIndexer(store, background=False).extract)
+    finally:
+        store.close()
+    adm = _admin()
+    recovery = "minisiem_recovery_" + uuid.uuid4().hex[:8]
+    admin = psycopg2.connect(dbname="postgres", **adm)
+    admin.autocommit = True
+    try:
+        source = pg_cfg["postgres"]["dbname"]
+        # A template copy needs the source database idle (pooled sessions closed).
+        admin.cursor().execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                               "WHERE datname=%s AND pid<>pg_backend_pid()", (source,))
+        admin.cursor().execute(f'CREATE DATABASE "{recovery}" TEMPLATE "{source}"')
+        restored = copy.deepcopy(original)
+        restored["postgres"]["dbname"] = recovery
+        report = recovery_check.run(restored)
+        assert report["verdict"] == "READY_AFTER_REBIND"
+        assert (report["journal"]["replay_already_stored"], report["journal"]["replay_new"]) == (1, 1)
+        assert recovery_check.run(restored, rebind=True)["verdict"] == "READY"
+        journal = Journal(restored)
+        store = Storage(db_config=restored)
+        try:
+            rows = journal.next_batch(0, 1, limit=10)
+            store_batch(store, rows, FieldIndexer(store, background=False).extract)
+            journal.acknowledge(rows)
+            assert store.conn.execute("SELECT COUNT(*) AS n FROM logs").fetchone()["n"] == 2
+        finally:
+            store.close()
+        assert recovery_check.run(restored)["journal"]["queued"] == 0
+    finally:
+        admin.cursor().execute(f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{recovery}' AND pid<>pg_backend_pid()")
+        admin.cursor().execute(f'DROP DATABASE IF EXISTS "{recovery}"')
+        admin.close()

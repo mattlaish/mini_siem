@@ -7,6 +7,12 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · Recovery check for a restored Central
+
+- New `tools/recovery_check.py` checks a restored database, ingest spool and
+  archive together before restart, and safely rebinds the spool when the
+  database moved, instead of the spool having to be discarded.
+
 ### 2026-12-23 · IOCs and playbooks for Intelligent Probes
 
 - Rule packages sent to a Probe can include IOCs (exported from Central's
