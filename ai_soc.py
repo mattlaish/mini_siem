@@ -1178,6 +1178,22 @@ def gather_alert_context(conn, alert_id: int, stage: str = "short"):
 ENTITY_LABEL_LIMIT = 10
 
 
+def _entity_profile_lines(conn, ctx):
+    """Short entity profiles (13.4) for the alert's IP, host and account."""
+    import detection
+    import entity_context
+    alert = ctx["alert"]
+    fields = (detection.describe_alert(dict(alert)).get("detection_evidence") or {}).get("fields") or {}
+    pairs = [("ip", ctx.get("entity_ip") or alert["source_ip"]), ("host", fields.get("host.name")),
+             ("account", fields.get("user.name"))]
+    pairs += [("host", r["hostname"]) for r in ctx.get("related", [])[:1] if r["hostname"]]
+    try:
+        return entity_context.ai_lines(conn, [(k, v) for k, v in pairs if v], alert["created_at"])
+    except Exception:  # noqa: BLE001 - profiles are optional context, never block triage
+        conn.rollback()
+        return []
+
+
 def _alert_entity_labels(conn, alert, related, investigation_entities):
     """Analyst labels (label and importance only) for the alert's entities."""
     import detection
@@ -1292,6 +1308,10 @@ def build_triage_messages(ctx: dict, system_prompt: str = None, user_template: s
         f"Description: {a['description']}",
         "",
     ]
+    if ctx.get("entity_profile_lines"):
+        lines += ["=== ENTITY CONTEXT (7 DAYS BEFORE THE ALERT) ===",
+                  "Counts and signals from stored events; values seen together are counted, not listed.",
+                  *ctx["entity_profile_lines"], ""]
     if ctx.get("entity_labels"):
         import entity_labels
         lines += ["=== ANALYST ENTITY LABELS ===",
@@ -1399,10 +1419,14 @@ def run_progressive_triage(conn, alert_id: int, llm, *, max_tokens=900,
     """Run Short -> Medium -> Long under application-controlled escalation."""
     stage_results = []
     final_ctx = None
+    profile_lines = None
     for stage in inv_profiles.STAGE_ORDER:
         ctx = gather_alert_context(conn, alert_id, stage=stage)
         if not ctx:
             raise RuntimeError("context could not be gathered")
+        if profile_lines is None:                       # once per triage run
+            profile_lines = _entity_profile_lines(conn, ctx)
+        ctx["entity_profile_lines"] = profile_lines
         if stage_results:
             prev = stage_results[-1]
             ctx["escalation_reason"] = f"{prev['stage'].upper()} decision was {prev['decision']}"

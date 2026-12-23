@@ -227,16 +227,17 @@ def _seen_before(conn, kind, value, first_seen):
     return bool(rows)
 
 
-def profile(conn, kind, value, time_from=None, time_to=None, now=None):
+def profile(conn, kind, value, time_from=None, time_to=None, now=None, event_cap=None):
     kind, value = normalize(kind, value)
     now = now or datetime.now(timezone.utc)
     start, end = window(time_from, time_to, now)
+    cap = event_cap or EVENT_CAP
     incomplete = []
     sql, _ = _events_sql(conn, kind)
-    params = _value_params(conn, kind, value) + [start.isoformat(), end.isoformat(), EVENT_CAP + 1]
+    params = _value_params(conn, kind, value) + [start.isoformat(), end.isoformat(), cap + 1]
     rows = _guarded(conn, "events", incomplete, lambda: [dict(r) for r in conn.execute(sql, params).fetchall()], [])
-    capped = len(rows) > EVENT_CAP
-    events = rows[:EVENT_CAP]
+    capped = len(rows) > cap
+    events = rows[:cap]
     for e in events:
         e["t"] = (_utc(e["t"]) or start).isoformat()
     if events and not _postgres(conn):
@@ -288,3 +289,45 @@ def profile(conn, kind, value, time_from=None, time_to=None, now=None):
         "alerts": alerts, "threat_intel": intel, "signals": signals,
         "clock": "event time" if _postgres(conn) else "receipt time",
     }
+
+
+AI_ENTITIES = 3
+AI_EVENT_CAP = 5000
+AI_DAYS = 7
+GROUP_WORDS = {"hosts": "hosts", "accounts": "accounts", "source_ips": "source IPs", "destinations": "destinations"}
+
+
+def ai_lines(conn, pairs, before):
+    """Compact profile lines for AI triage: counts and signals only.
+
+    Each line starts with the entity in a form outbound redaction recognizes
+    ("host:", "account:", an IP) and uses "; " so strict redaction keeps it.
+    Values seen together are counted, never listed, so no further hosts,
+    accounts or addresses leave with the prompt.
+    """
+    alert_time = _utc(before) or datetime.now(timezone.utc)
+    # The window includes the alert itself and its trigger.
+    end, start = alert_time + timedelta(minutes=1), alert_time - timedelta(days=AI_DAYS)
+    lines, seen = [], set()
+    for kind, value in pairs:
+        try:
+            kind, value = normalize(kind, value)
+        except ValueError:
+            continue
+        if (kind, value.casefold()) in seen or len(seen) >= AI_ENTITIES:
+            continue
+        seen.add((kind, value.casefold()))
+        p = profile(conn, kind, value, start.isoformat(), end.isoformat(), now=end, event_cap=AI_EVENT_CAP)
+        together = ", ".join(f"{len(v)}{'+' if len(v) >= TOP else ''} {GROUP_WORDS[k]}"
+                             for k, v in sorted(p["together"].items()))
+        parts = [f"{kind}: {value}",
+                 f"events in {AI_DAYS} days before the alert: {p['events']}{'+' if p['capped'] else ''}",
+                 f"open alerts: {p['alerts']['open']}"
+                 + (f" (highest {p['alerts']['highest_open_severity']})" if p["alerts"]["highest_open_severity"] else "")]
+        if together:
+            parts.append("seen with " + together)
+        parts += [s["text"] for s in p["signals"] if s["kind"] != "alerts"]
+        if p["incomplete"]:
+            parts.append("profile incomplete")
+        lines.append("; ".join(parts))
+    return lines

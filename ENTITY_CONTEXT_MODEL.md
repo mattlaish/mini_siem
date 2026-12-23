@@ -41,8 +41,12 @@ labels. Supersedes the outline in
 - `assets`/`identities` stay as they are: nothing writes them since Event
   Storage v2, and they are not dropped (no evidence is removed). Labels are the
   only analyst-maintained entity model.
-- Not built: profile links and label tags in Log Search cells; adding the
-  whole profile to AI triage context.
+- AI triage: each run builds short profiles once (`entity_context.ai_lines`)
+  for up to three of the alert's entities over the 7 days before it (at most
+  5,000 events each): event count, open alerts, how many hosts/accounts/IPs
+  were seen with it (counted, never listed) and the signals. Lines use "; "
+  and an entity prefix, so strict redaction hides the value but keeps them.
+- Not built: profile links and label tags in Log Search cells.
 - Default window 7 days (1, 7 or 31 on the page). Viewers may use it; site
   viewers are denied by `auth.py`.
 

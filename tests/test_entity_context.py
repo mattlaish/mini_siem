@@ -84,3 +84,30 @@ def test_api_and_page_roles(cfg, monkeypatch):
     site = dashboard.app.test_client()
     sign_in(dashboard, site, "sam", "site_viewer")
     assert site.get("/api/entities/account/alice").status_code == 403
+
+
+def test_ai_triage_gets_compact_profiles_once_per_run(cfg, monkeypatch):
+    import ai_soc
+    conn = db.connect(cfg)
+    alert = conn.execute("SELECT id FROM alerts WHERE rule_name='ssh_bruteforce'").fetchone()["id"]
+    conn.execute("UPDATE alerts SET created_at=? WHERE id=?", (NOW.isoformat(), alert))
+    conn.commit()
+    calls, prompts = [], []
+    original = entity_context.ai_lines
+    monkeypatch.setattr(entity_context, "ai_lines", lambda *a, **k: calls.append(1) or original(*a, **k))
+
+    class LLM:
+        def chat(self, messages, max_tokens=900):
+            prompts.append("\n".join(m["content"] for m in messages))
+            return "DECISION: BENIGN"
+    try:
+        result = ai_soc.run_progressive_triage(conn, alert, LLM())
+    finally:
+        conn.close()
+    assert len(calls) == 1 and len(prompts) == len(result["stages"]) >= 1
+    section = prompts[-1].split("=== ENTITY CONTEXT (7 DAYS BEFORE THE ALERT) ===")[1].split("===")[0]
+    assert "ip: 198.51.100.4; events in 7 days before the alert:" in section
+    assert "seen with" in section and "open alerts: 1 (highest critical)" in section
+    assert "ws03" not in section                            # other hosts are counted, not listed
+    strict = ai_soc.redact_outbound_text(section, "strict")
+    assert "198.51.100.4" not in strict and "seen with" in strict
