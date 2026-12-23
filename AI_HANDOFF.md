@@ -1,5 +1,36 @@
 # AI Handover Prompt - mini-SIEM
 
+## Log Search field reference popover — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+The user asked to merge two designs: a field reference popover feature brief
+(8 tables) and a Windows logon type popover spec. Implemented generically:
+- **Data:** `field_reference.py` holds the 8 tables, canonical values and a
+  context per table (windows / fortigate / numeric). Optional `events` lets
+  `status` mean Kerberos in 4768–4772 and NTSTATUS elsewhere.
+- **Markup:** `templates/includes/field_reference.html` is one shared
+  `popover="manual"` panel, server-rendered, included in index.html. The
+  Jinja global and context come from web_blueprints/workflow.py.
+- **Behaviour:** `static/field_reference.js` uses event delegation and opens
+  on hover (not touch), focus or click. It closes 160 ms after leaving, on
+  Esc, outside pointerdown, resize or page scroll. Placement goes below,
+  flips above, and when neither side fits takes the roomier side with a
+  capped height. It also highlights the current row, sets aria-expanded and
+  aria-current, and exposes `MS.fieldRef.trigger()` for Log Search's
+  fieldRow.
+- **Styles:** in static/app.css (dashed outline, ? badge, solid and filled
+  when active, green current row), using theme tokens for dark mode.
+
+Deviations from the spec, found in browser testing:
+- scrolls within 250 ms of opening reposition instead of closing, because
+  focusing an off-screen trigger scrolls it into view;
+- Esc returns focus to the trigger only when focus was in the panel,
+  without reopening it.
+
+Tests: tests/test_field_reference.py, plus 23 browser checks (including
+hostile-value escaping). Not included: external KB links (spec optional);
+triggers in the results-table extra columns (only in the expanded field
+list).
+
 ## Source names, aliases and tags — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 User request: edit source properties (name, alias names, tags) under /sources.

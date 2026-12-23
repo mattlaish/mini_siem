@@ -135,6 +135,8 @@
       <span id="drillText"></span>
       <button id="drillClear" style="padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Show all logs</button>
     </div>
+    <p class="field-ref-legend">Values marked <span class="field-ref-badge" aria-hidden="true">?</span> in an event's fields
+      explain themselves: point at, tab to or click them to see the reference table.</p>
     <div class="table-scroll">
       <table>
         <thead><tr id="logsHead"><th>Time</th><th>Log source</th><th>Source address</th><th>Severity</th><th>Host</th><th>Destination</th><th>App</th><th>Message</th></tr></thead>
@@ -1066,7 +1068,7 @@ async function loadLogs(opts) {
               + `<td style="padding:2px 14px 2px 0;"><span class="fieldpick" data-field="${kEsc}" data-value="${vEsc}" title="${active ? 'Already a column' : 'Add as column'}" `
               + `style="font-family:var(--mono);color:${active ? 'var(--ink-soft)' : 'var(--accent)'};cursor:pointer;text-decoration:${active ? 'none' : 'underline dotted'};">`
               + `${kEsc}${active ? ' ✓' : ''}</span></td>`
-              + `<td style="font-family:var(--mono);padding:2px 4px;">${vEsc}</td>`
+              + `<td style="font-family:var(--mono);padding:2px 4px;">${typeof MS !== 'undefined' && MS.fieldRef && typeof map !== 'undefined' ? MS.fieldRef.trigger(k, v, map) : vEsc}</td>`
               + `<td style="padding:2px 4px;"><a href="#" class="fieldtop muted" data-field="${kEsc}" title="Most common values of ${kEsc}" style="font-size:11px;">top values</a></td></tr>`;
       }
       body.querySelectorAll('.fieldpick').forEach(el => el.addEventListener('click', (e) => {
@@ -1281,5 +1283,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && au
 MS.registerActions({closeAiModal});
 </script>
 <script src="{{ url_for('static', filename='log_workflow.js') }}"></script>
+{% include "includes/field_reference.html" %}
+<script src="{{ url_for('static', filename='field_reference.js') }}"></script>
 
 {% endblock %}

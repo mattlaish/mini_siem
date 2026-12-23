@@ -255,3 +255,25 @@ tr:hover .el-profile,.el-profile:focus-visible{opacity:1;color:var(--accent)}
 .source-page .src-tag{margin-top:4px;background:var(--accent-soft,var(--canvas));color:var(--accent)}
 .source-page .link-button{background:none;border:0;padding:0;color:var(--accent);font:inherit;cursor:pointer;text-decoration:underline}
 .ls-name{font-weight:600}.ls-addr{color:var(--ink-soft);font-size:11px;font-family:var(--mono)}
+
+/* Field reference popover (field_reference.py / field_reference.js) */
+.field-ref{display:inline-flex;align-items:center;gap:6px;padding:1px 6px;border:1px dashed var(--accent);border-radius:4px;
+  background:transparent;color:inherit;font:inherit;cursor:help;text-align:left}
+.field-ref .field-ref-value{text-decoration:underline dotted var(--accent);text-underline-offset:3px}
+.field-ref-badge{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;
+  border:1px solid var(--accent);color:var(--accent);font:700 10px/1 var(--sans,system-ui);flex:none}
+.field-ref:hover,.field-ref:focus-visible,.field-ref[aria-expanded="true"]{border-style:solid;border-color:var(--accent)}
+.field-ref:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.field-ref:hover .field-ref-badge,.field-ref:focus-visible .field-ref-badge,.field-ref[aria-expanded="true"] .field-ref-badge{
+  background:var(--accent);color:var(--accent-ink,#fff);box-shadow:0 0 0 3px var(--accent-soft)}
+.field-ref-legend{margin:0 0 8px;font-size:12px;color:var(--ink-soft);display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.field-ref-popover{position:fixed;inset:auto;margin:0;z-index:1000;width:max-content;max-width:min(560px,calc(100vw - 16px));
+  max-height:calc(100vh - 16px);overflow:auto;padding:10px;background:var(--panel);color:var(--ink);border:1px solid var(--line);
+  border-radius:6px;box-shadow:0 5px 20px rgba(24,16,72,.15);font-size:12.5px}
+.field-ref-popover[hidden],.field-ref-popover [hidden]{display:none !important}
+.field-ref-popover h3{margin:0 0 6px;font-size:13px}
+.field-ref-popover table{border-collapse:collapse;width:100%}
+.field-ref-popover th,.field-ref-popover td{padding:3px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.field-ref-popover td:first-child{font-family:var(--mono);white-space:nowrap}
+.field-ref-popover tr.field-ref-current td{background:var(--ok-soft);color:var(--ok);font-weight:600}
+.field-ref-miss{margin:6px 0 0;color:var(--ink-soft);font-size:12px}

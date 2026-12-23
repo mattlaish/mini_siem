@@ -525,6 +525,39 @@ throughput (~4,500 ev/s with indexing in testing); you'll see
 `siem.db-wal`/`siem.db-shm` files beside the DB — that's normal. Double-clicking an **alert** opens its related logs
 in the log search view.
 
+### Field reference popover (Windows and FortiGate values)
+
+In an expanded event, values that have a reference table have a dashed
+outline and a round **?** badge. Point at one, tab to it or click/tap it to
+open the table, with this event's value highlighted in green. The line above
+the results table says so. Moving into the table keeps it open for reading or
+copying (a 160 ms grace period). Esc, clicking elsewhere, scrolling the page
+or resizing closes it. The panel opens below the value, or above near the
+bottom edge, and stays inside the window.
+
+| Table | Fields (as stored) | Applies when |
+|---|---|---|
+| Windows logon type | `logontype` | Windows event |
+| Windows NTSTATUS | `status`, `substatus` (4625) | Windows event |
+| Kerberos failure code | `failurecode`; `status` in 4768/4769/4771/4772 | Windows event |
+| Kerberos ticket encryption | `ticketencryptiontype` (4769; RC4 `0x17` WATCH, DES HIGH) | Windows event |
+| Impersonation / logon process / package | `impersonationlevel`, `logonprocessname`, `authenticationpackagename` | Windows event |
+| Windows event ID | `eventid`, `event.id` (Security, Sysmon, PowerShell) | Windows event |
+| IANA protocol | `proto`, `protocol` | numeric value |
+| FortiGate action and reason | `action`, `reason` | FortiGate event |
+
+"Windows event" means the event has a channel or provider field, and
+"FortiGate event" means it has `devname`, `devid` or `logid`. This keeps an
+HTTP `status=200` or another firewall's `action` from being explained with
+the wrong table. Values are compared trimmed, case-insensitively, and with
+hex leading zeros ignored (`0xC000006A` matches). A value missing from the
+table shows the table with a "not in the table" note.
+
+The tables are in `field_reference.py` and are rendered once per page as a
+shared popover (`templates/includes/field_reference.html`).
+`static/field_reference.js` only shows, hides and positions it. It is
+display only: no stored event, search or detection changes.
+
 ### How normalization works — the three layers
 
 There are three distinct stages, each configured (or not) in a different place. Knowing which is which saves confusion:

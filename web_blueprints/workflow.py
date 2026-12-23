@@ -29,6 +29,20 @@ def configure(services):
     _svc = services
 
 
+@bp.app_template_global("field_reference_tables")
+def _field_reference_tables():
+    """Log Search field reference tables (templates/includes/field_reference.html)."""
+    import field_reference
+    return field_reference.tables()
+
+
+@bp.app_context_processor
+def _field_reference_context():
+    import field_reference
+    return {"field_reference_context": {"windows": field_reference.WINDOWS_CONTEXT_FIELDS,
+                                        "fortigate": field_reference.FORTIGATE_CONTEXT_FIELDS}}
+
+
 def collection(conn, config, listener, saved):
     key = (str(collection_status.directory(config)), json.dumps(saved, sort_keys=True),
            collection_status.target_identity(config), listener.get("generation"), listener.get("listener"))

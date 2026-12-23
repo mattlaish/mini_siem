@@ -1,0 +1,20 @@
+{# One shared field reference popover per page (field_reference.py, static/field_reference.js). #}
+<div id="field-reference" class="field-ref-popover" popover="manual" hidden role="dialog" aria-label="Field reference"
+     data-windows-fields="{{ field_reference_context.windows|join(',') }}"
+     data-fortigate-fields="{{ field_reference_context.fortigate|join(',') }}">
+  {% for t in field_reference_tables() %}
+  <section class="field-ref-table" data-ref="{{ t.id }}" data-fields="{{ t.fields|join(',') }}"
+           data-context="{{ t.context }}" data-events="{{ (t.events or [])|join(',') }}" hidden>
+    <h3>{{ t.title }}</h3>
+    <table>
+      <thead><tr>{% for c in t.columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in t.rows %}
+        <tr data-value="{{ row[0] }}">{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endfor %}
+  <p class="field-ref-miss" hidden>This value is not in the table.</p>
+</div>
