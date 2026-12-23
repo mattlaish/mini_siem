@@ -7,6 +7,12 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · B3 summary-only Probe findings
+
+- Central accepts Probe findings from built-in rules that carry no per-event
+  evidence, checks them against the issued rule package, and marks them not
+  verified. Other finding kinds stay refused.
+
 ### 2026-12-23 · Roadmap extras
 
 - Administrators can set when a rule counts as noisy.

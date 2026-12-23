@@ -390,7 +390,7 @@ the Probe contract baseline.
 | Probe track | Source ready | Remaining |
 | --- | --- | --- |
 | A Collector | R49 Linux collector/control/queue modules, managed installer, service and package builder; standard v1 Central and original network routines tested on loopback. | Target Linux service, external sources, disk/backlog, deploy and rollback qualification. |
-| B Intelligent | Standalone R49 Probe kit, B2 metadata, B3 evidence-bound findings, B4 metadata search and one-event raw retrieval, B5 two-controller Central handover with a Linux host controller and pending B1 transfer, B6 encrypted repair and held full Central database restore. | Two-host Linux execution and recovery tests, live raw worker verification, broader B3 scheduler continuity and finding kinds, and combined spool/archive/Probe restore. |
+| B Intelligent | Standalone R49 Probe kit, B2 metadata, B3 evidence-bound findings plus summary-only built-in findings shown as not verified, B4 metadata search and one-event raw retrieval, B5 two-controller Central handover with a Linux host controller and pending B1 transfer, B6 encrypted repair and held full Central database restore. | Two-host Linux execution and recovery tests, live raw worker verification, broader B3 scheduler continuity, IOC/playbook distribution and their finding kinds, a re-check of the B3 summary contract against the pinned R49 source, and combined spool/archive/Probe restore. |
 
 | Enterprise slice | Verified on the destination | Open acceptance |
 | --- | --- | --- |

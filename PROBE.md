@@ -171,7 +171,7 @@ the latest Central revision and advance its detection revision. The Probe
 checks the package hash and controls local activation. A fetch grants no
 execution authority and does not publish or acknowledge any finding.
 
-## Receive evidence-bound B3 findings
+## Receive B3 findings
 
 The B3 machine endpoint `POST /api/v1/intelligent-probes/alerts/summary`
 accepts qualified built-in threshold reports. The package and every evidence
@@ -180,10 +180,25 @@ accepted through B2. A missing B2 reference holds the batch. Exact replay
 returns the original receipt. Administrator inspection is available at
 `GET /api/sensor-probes/probes/<probe_id>/findings`.
 
-These findings stay in the Probe namespace. Central uses the existing alert
-table for its own detections. Other B3 summary types still require Central
-work. Probe-side activation and analytics are shipped in the Linux kit and
-remain unqualified against this Central deployment.
+Summary-only built-in findings (2026-12-23) are also accepted: a built-in
+rule without per-event references, such as a non-threshold rule
+(`summary_only_rules` in the runtime binding) or a threshold rule whose count
+meets its threshold. They must match the package Central issued (rule,
+severity, sources, revisions), but their events cannot be checked, so the
+findings list marks them `"verified": false`. Evidence-bound findings show
+`"verified": true`.
+
+Refused: `ioc`, `correlation` and `detection` findings (Central's packages
+carry built-in rules only, so a legitimate Probe cannot send them), decisions
+other than PROMOTED, and the correlation publication payload. The summary
+contract was taken from the 2026-12-12 R49 Probe working tree
+(`R49-E01-E02-Closure-Offline-Replica-Working-Tree-Complete-Source-NO-GO.zip`,
+SHA-256 `adb47e73…`) because the pinned 2026-12-13 source (`c3c08b95…`) was not
+available; re-check against it when it is found.
+
+These findings stay in the Probe namespace and never become Central alerts.
+Probe-side activation and analytics are shipped in the Linux kit and remain
+unqualified against this Central deployment.
 
 ## B4 metadata search
 

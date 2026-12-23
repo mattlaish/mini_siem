@@ -1,5 +1,18 @@
 # AI Handover Prompt - mini-SIEM
 
+## B3 summary-only findings — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+Owner supplied `R49-2026-12-12-Next-Chat-Complete-Handover-NO-GO.zip`
+(SHA-256 `26074466…`), a handover bundle whose source tree
+(`adb47e73…`, 763 files) is one day older than the pinned `c3c08b95…` and not
+the same file; 13 of 15 shared sensor_probe modules match the repo, 2 differ.
+Owner chose to use it as a contract reference. `probe_findings.py` now also
+accepts summary-only built-in findings (no evidence references), checked
+against the issued package and stored as `verified: false`; ioc, correlation,
+detection kinds and correlation publication stay refused because Central
+packages carry built-in rules only. The Probe kit builder still requires the
+pinned ZIP. Start-guard proof refreshed for probe_findings.py.
+
 ## Remaining roadmap extras — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 Rebuilt after the session moved to a new machine (uncommitted work was lost);

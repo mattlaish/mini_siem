@@ -1,4 +1,21 @@
-"""Scope-checked B3 threshold findings, retained separately from Central alerts."""
+"""Scope-checked B3 findings, retained separately from Central alerts.
+
+Two kinds of entry arrive in an intelligent alert summary batch (R49 B3 v1):
+- evidence-bound: a built-in threshold rule with ``evidence_references``;
+  every referenced event must already be committed B2 metadata. Shown as
+  verified.
+- summary-only: a built-in rule finding without per-event references (for
+  example a non-threshold rule such as high_severity_event). It must match
+  the rule package Central issued to this Probe (rule, severity, sources,
+  revisions) but Central cannot check the events, so it is stored and shown
+  as not verified. Neither kind creates a Central alert.
+
+Central's rule packages carry built-in rules only (no IOCs, playbooks or
+other rule kinds), so ioc, correlation and detection findings are refused,
+as is the correlation publication payload. Contract reference: R49 Probe
+working tree of 2026-12-12 (``sensor_probe/b3_sync_contract.summary``); the
+pinned 2026-12-13 source was not available when this was added.
+"""
 import json
 import uuid
 
@@ -12,9 +29,14 @@ BATCH = "intelligent_alert_summary_v1"
 ACK = "intelligent_alert_summary_ack_v1"
 IDENTITY = ("installation_id", "site_id", "probe_id", "generation", "policy_revision")
 REF_KEYS = (*IDENTITY, "event_id", "content_sha256", "raw_sha256", "origin", "received_at", "coverage")
-SUMMARY_KEYS = ("finding_id", "package_revision", "package_sha256", "profile_sha256", "rule_revision",
-                "kind", "rule", "severity", "decision", "evidence_count", "evidence_sha256",
-                "origins", "coverage", "first_received_at", "last_received_at", "evidence_references")
+BASE_KEYS = ("finding_id", "package_revision", "package_sha256", "profile_sha256", "rule_revision",
+             "kind", "rule", "severity", "decision", "evidence_count", "evidence_sha256",
+             "origins", "coverage", "first_received_at", "last_received_at")
+SUMMARY_KEYS = (*BASE_KEYS, "evidence_references")
+KINDS = ("builtin", "detection", "ioc", "correlation")
+SEVERITIES = ("emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug")
+NXLOG_SEVERITIES = ("emergency", "alert", "critical", "error", "warning")
+MAX_EVIDENCE = 4096
 MAX_FINDINGS = 1000
 MAX_BATCHES = 500
 
@@ -32,7 +54,10 @@ def validate(batch):
         raise ValueError("Invalid B3 batch size")
     ids = set()
     for entry in entries:
-        wire.fields(entry, SUMMARY_KEYS)
+        if isinstance(entry, dict) and "correlation_publication" in entry:
+            raise ValueError("B3 correlation publication is not accepted by this Central")
+        qualified = isinstance(entry, dict) and "evidence_references" in entry
+        wire.fields(entry, SUMMARY_KEYS if qualified else BASE_KEYS)
         for k in ("finding_id", "package_sha256", "profile_sha256", "evidence_sha256"):
             b2.hexhash(entry[k])
         if entry["finding_id"] in ids:
@@ -40,10 +65,29 @@ def validate(batch):
         ids.add(entry["finding_id"])
         b2.integer(entry["package_revision"], 1, packages.MAX_VERSIONS)
         b2.integer(entry["rule_revision"], 0, 2**31 - 1)
-        if entry["kind"] != "builtin" or entry["decision"] != "PROMOTED":
-            raise ValueError("Evidence-bound built-in findings required")
+        rule = entry["rule"]
+        if (entry["kind"] not in KINDS or entry["severity"] not in SEVERITIES or not isinstance(rule, str)
+                or not 1 <= len(rule) <= 128 or not all(c.isascii() and (c.isalnum() or c in "_-") for c in rule)):
+            raise ValueError("Invalid B3 finding enum")
+        if entry["kind"] != "builtin":
+            raise ValueError("Central distributes built-in rules only; ioc, correlation and detection findings are refused")
+        if entry["decision"] != "PROMOTED":
+            raise ValueError("Only promoted built-in findings are accepted")
+        count = b2.integer(entry["evidence_count"], 1, MAX_EVIDENCE)
+        wire.timestamp(entry["first_received_at"])
+        wire.timestamp(entry["last_received_at"])
+        if entry["first_received_at"] > entry["last_received_at"] or entry["coverage"] not in ("OBSERVED", "PARTIAL"):
+            raise ValueError("B3 summary range or coverage")
+        origins = entry["origins"]
+        if (not isinstance(origins, list) or not 1 <= len(origins) <= min(256, count)
+                or sorted(set(origins)) != origins):
+            raise ValueError("B3 summary origin set")
+        for origin in origins:
+            wire.ip(origin)
+        if not qualified:
+            continue
         refs = entry["evidence_references"]
-        if not isinstance(refs, list) or len(refs) != b2.integer(entry["evidence_count"], 1, 4096):
+        if not isinstance(refs, list) or len(refs) != count:
             raise ValueError("B3 evidence count")
         for ref in refs:
             wire.fields(ref, REF_KEYS)
@@ -102,12 +146,18 @@ def accept(registry, secret, batch):
                                                        "revision": entry["package_revision"]})
             profile = package["profile"]
             active_rule = next((rule for rule in profile["detection"]["rules"] if rule["id"] == entry["rule"]), None)
+            qualified = "evidence_references" in entry
+            severity_ok = bool(active_rule) and (
+                entry["severity"] == active_rule["severity"]
+                or (entry["rule"] == "nxlog_severity_event" and entry["severity"] in NXLOG_SEVERITIES))
             if (wire.sha(package) != entry["package_sha256"] or wire.sha(profile) != entry["profile_sha256"]
                     or profile["detection"]["revision"] != entry["rule_revision"] or not active_rule
-                    or not active_rule["enabled"] or active_rule["kind"] != "builtin" or "threshold" not in active_rule
-                    or entry["severity"] != active_rule["severity"] or entry["evidence_count"] < active_rule["threshold"]):
+                    or not active_rule["enabled"] or active_rule["kind"] != "builtin" or not severity_ok
+                    or not set(entry["origins"]) <= set(profile["sources"])
+                    or (qualified and "threshold" not in active_rule)
+                    or ("threshold" in active_rule and entry["evidence_count"] < active_rule["threshold"])):
                 raise Reject("FINDING_RULE_PACKAGE_MISMATCH", 409)
-            for ref in entry["evidence_references"]:
+            for ref in entry.get("evidence_references", ()):
                 if (ref["probe_id"] != probe_id or ref["site_id"] != probe["site_id"]
                         or any(ref[k] != grant[k] for k in ("installation_id", "generation", "policy_revision"))
                         or ref["origin"] not in profile["sources"]):
@@ -152,7 +202,11 @@ def inspect(registry, probe_id, after=None):
         "SELECT key,value FROM app_config WHERE SUBSTR(key,1,?)=? AND key>? ORDER BY key LIMIT ?",
         (len(base), base, cursor, 51),
     ).fetchall()
+    def view(item):
+        # verified: every event was checked against committed B2 metadata.
+        return {**{k: v for k, v in item.items() if k != "evidence_references"},
+                "verified": "evidence_references" in item}
+
     return {"probe_id": probe_id,
-            "entries": [{k: v for k, v in json.loads(row["value"]).items() if k != "evidence_references"}
-                        for row in rows[:50]],
+            "entries": [view(json.loads(row["value"])) for row in rows[:50]],
             "next_after": rows[49]["key"][len(base):] if len(rows) > 50 else None}
