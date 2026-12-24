@@ -30,13 +30,15 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.querySelectorAll('[data-alert][data-action]').forEach(button => button.addEventListener('click', async () => {
   const action = button.dataset.action;
   let reference = '';
   if (action === 'confirm') {
-    reference = prompt('Enter the verified ticket reference from the receiving system.') || '';
-    if (!reference.trim()) return;
+    const form = await MS.form({title: 'Confirm ticket delivery', submit: 'Confirm',
+      fields: [{name: 'reference', label: 'Verified ticket reference from the receiving system'}]});
+    reference = form ? String(form.reference || '').trim() : '';
+    if (!reference) return;
   } else if (!confirm(action === 'approve' ? 'Approve delivery to the configured ticket destination?' :
                                            'Retry the delivery that the ticket destination rejected?')) {
     return;

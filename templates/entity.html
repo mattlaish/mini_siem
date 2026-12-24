@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Entity — mini-SIEM{% endblock %}
+{% block page_title %}Entity profile{% endblock %}
+{% block head %}
+<style>
+.en-bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.en-bar form{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.en-bar select,.en-bar input{font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:6px}
+.en-bar input{min-width:240px}
+.en-seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.en-seg button{border:0;border-radius:0;background:var(--panel);color:var(--ink-soft);padding:6px 12px;font:inherit;font-size:12.5px}
+.en-seg button[aria-pressed="true"]{background:var(--accent);color:#fff}
+.en-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
+.en-tile{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.en-tile .l{font-size:12px;color:var(--ink-soft)}
+.en-tile .v{font-size:20px;font-weight:600;margin:4px 0 2px;word-break:break-word}
+.en-signals{list-style:none;margin:0 0 16px;padding:0;display:grid;gap:8px}
+.en-signals li{display:flex;gap:8px;align-items:flex-start;background:var(--panel);border:1px solid var(--warn);border-left-width:4px;border-radius:8px;padding:10px 12px;font-size:13px}
+.en-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:1000px){.en-grid{grid-template-columns:minmax(0,1fr)}}
+.en-grid .panel{margin:0}
+.en-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.en-table th,.en-table td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;word-break:break-word}
+.en-table td.n,.en-table th.n{text-align:right;font-variant-numeric:tabular-nums}
+.en-chart{position:relative;height:150px;margin:8px 0 4px}
+.en-plot{position:absolute;inset:0 0 20px 0;display:flex;align-items:flex-end;gap:2px;border-bottom:1px solid var(--line)}
+.en-col{flex:1 1 0;display:flex;justify-content:center;align-items:flex-end;height:100%;min-width:0;outline:none}
+.en-col span{display:block;width:100%;max-width:24px;background:var(--accent);border-radius:4px 4px 0 0}
+.en-col:focus-visible{box-shadow:0 0 0 2px var(--accent)}
+.en-x{position:absolute;left:0;right:0;bottom:0;height:18px;font-size:11px;color:var(--ink-soft);display:flex;justify-content:space-between}
+.en-tip{position:absolute;top:0;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:12px;box-shadow:0 4px 12px #0002;white-space:nowrap}
+</style>
+{% endblock %}
+{% block content %}
+<div id="enRoot">
+  <div class="en-bar">
+    <form id="enForm" role="search" aria-label="Look up an entity">
+      <select name="kind" aria-label="Entity type"><option value="ip">IP address</option><option value="host">Host</option><option value="account">Account</option></select>
+      <input name="value" placeholder="203.0.113.5, web01 or alice" aria-label="Entity value" required>
+      <button type="submit" class="btn-primary">Look up</button>
+    </form>
+    <div class="en-seg" role="group" aria-label="Time window">
+      <button type="button" data-days="1" aria-pressed="false">1 day</button>
+      <button type="button" data-days="7" aria-pressed="true">7 days</button>
+      <button type="button" data-days="31" aria-pressed="false">31 days</button>
+    </div>
+  </div>
+  <div id="enBody"><p class="muted">Enter an IP address, host or account to see what the stored events say about it.</p></div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='entity.js') }}" defer></script>{% endblock %}

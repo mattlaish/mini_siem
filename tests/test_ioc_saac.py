@@ -40,6 +40,11 @@ def test_ioc_exact_match_policy_and_evidence(config, web):
         assert result["matches"][0]["evidence"]["decision"] == "BELOW_CONFIDENCE"
         assert result["matches"][0]["evidence"]["log_id"] == log_id
         assert result["matches"][0]["evidence"]["alert_id"] is None
+        # Evidence lives with the match row; nothing is written per hit to app_config.
+        assert store.conn.execute("SELECT COUNT(*) n FROM app_config WHERE key LIKE 'ioc_match_evidence_v1:%'"
+                                  ).fetchone()["n"] == 0
+        assert store.conn.execute("SELECT COUNT(*) n FROM ioc_matches WHERE evidence IS NOT NULL"
+                                  ).fetchone()["n"] == 2
     finally:
         store.close()
 
@@ -66,6 +71,34 @@ def test_ioc_suppression_keeps_exact_match_and_restore_affects_future_events(con
         assert suppressed["decision"] == "SUPPRESSED" and suppressed["alert_id"] is None
     finally:
         store.close()
+
+
+def test_owner_setup_moves_legacy_match_evidence_out_of_app_config(config, web):
+    import json
+    _, client = web
+    response = client.post("/api/iocs", headers=H, json={"value": "198.51.100.77", "ioc_type": "ip"})
+    ioc_id = response.get_json()["id"]
+    conn = db.connect(config)
+    try:
+        # A match recorded by an earlier release: evidence only in app_config.
+        match_id = conn.insert_returning_id(
+            "INSERT INTO ioc_matches(matched_at,ioc_id,ioc_type,ioc_value,threat,log_id) VALUES (?,?,?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), ioc_id, "ip", "198.51.100.77", "fixture", 42))
+        legacy = {"ioc_id": ioc_id, "log_id": 42, "match_id": match_id, "decision": "RECORDED", "alert_id": None}
+        conn.execute("INSERT INTO app_config(key,value) VALUES(?,?)",
+                     (f"ioc_match_evidence_v1:42:{ioc_id}", json.dumps(legacy)))
+        conn.commit()
+        before = client.get("/api/iocs/explore", query_string={"type": "ip", "value": "198.51.100.77"}).get_json()
+        assert before["matches"][0]["evidence"]["decision"] == "RECORDED"      # read through the fallback
+        db.ensure_ioc_match_evidence_schema(conn)
+        assert json.loads(conn.execute("SELECT evidence FROM ioc_matches WHERE id=?", (match_id,)
+                                       ).fetchone()["evidence"])["decision"] == "RECORDED"
+        assert conn.execute("SELECT COUNT(*) n FROM app_config WHERE key LIKE 'ioc_match_evidence_v1:%'"
+                            ).fetchone()["n"] == 0
+        after = client.get("/api/iocs/explore", query_string={"type": "ip", "value": "198.51.100.77"}).get_json()
+        assert after["matches"][0]["evidence"]["match_id"] == match_id
+    finally:
+        conn.close()
 
 
 def sample_finding():
@@ -117,6 +150,8 @@ def test_saac_requires_review_after_new_evidence_and_does_not_merge_closed(confi
         assert client.get("/api/alert-review-notices").get_json()[0]["alert_id"] == alert
         assert client.post(url, headers=H, json={"status": "resolved", "evidence_revision": 2}).status_code == 409
         assert client.post(url, headers=H, json={"status": "resolved", "evidence_revision": 2,
+                                                 "review_evidence": True}).status_code == 400   # no outcome
+        assert client.post(url, headers=H, json={"status": "resolved", "evidence_revision": 2, "outcome": "true_positive",
                                                  "review_evidence": True}).status_code == 200
         assert client.post(url, headers=H, json={"status": "closed", "evidence_revision": 2}).status_code == 200
         assert detection.emit(conn, finding, 3, "192.0.2.10") != alert

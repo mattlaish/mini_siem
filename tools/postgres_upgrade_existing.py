@@ -149,6 +149,7 @@ def _upgrade_existing_owner_schema(cfg: dict):
         print("[upgrade-sql] normalized-log-fields: checking value_norm/index", flush=True)
         try:
             db.ensure_log_fields_normalized_schema(conn)
+            db.ensure_ioc_match_evidence_schema(conn)
         except Exception as exc:
             try:
                 conn.rollback()
@@ -158,9 +159,10 @@ def _upgrade_existing_owner_schema(cfg: dict):
 
         # The event-storage upgrade uses the safe timestamp parser when copying
         # historical device timestamps. Install it before transforming rows.
-        if 43 not in applied:
-            for index, statement in enumerate(stats_schema(), start=1):
-                _execute_upgrade_sql(conn, stage=f"log-source-summary-{index}", statement=statement)
+        # Always applied (idempotent): later releases replace the trigger
+        # function, add the prune function and re-key the summary once.
+        for index, statement in enumerate(stats_schema(), start=1):
+            _execute_upgrade_sql(conn, stage=f"log-source-summary-{index}", statement=statement)
         statements = list(postgres_schema_statements())
         for index, statement in enumerate(statements, start=1):
             _execute_upgrade_sql(
@@ -194,6 +196,15 @@ def _upgrade_existing_owner_schema(cfg: dict):
             )
             _record_migration(conn, version)
             applied.add(version)
+        # Durable-ingest storage is idempotent and re-applied on every owner
+        # upgrade: later releases add the site table, the receipt time index
+        # and the receipt pruner without a new ledger number (the deployment
+        # stays on schema 45).
+        if 45 in applied:
+            from event_work import schema_statements, postgres_schema_statements as work_pg
+            for index, statement in enumerate([*schema_statements(), *work_pg()], start=1):
+                _execute_upgrade_sql(conn, stage=f"durable-ingest-refresh-{index}", statement=statement)
+            conn.commit()
         return sorted(applied)
     finally:
         conn.close()

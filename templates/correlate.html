@@ -23,7 +23,7 @@
 
   button { padding: 8px 14px; border: none; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff; }
   button:hover { background: var(--accent-dark); }
-  button.secondary { background: #fff; color: var(--accent); border: 1px solid var(--accent); }
+  button.secondary { background:var(--panel); color: var(--accent); border: 1px solid var(--accent); }
   button.secondary:hover { background: var(--accent-soft); }
   button:disabled { opacity: 0.6; cursor: default; }
 
@@ -56,7 +56,7 @@
   .scope-readout { margin-top: 8px; padding: 9px 10px; background: var(--accent-soft); border-radius: 6px; font-size: 12px; line-height: 1.45; }
   .pivot-rule { border-left: 3px solid var(--accent); background: #f7f9fc; padding: 10px 12px; font-size: 12.5px; line-height: 1.5; color: var(--ink-soft); }
   .entity-chain { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 10px 0 14px; }
-  .entity-node { font-family: var(--mono); border: 1px solid var(--line); background: #fff; border-radius: 16px; padding: 5px 9px; font-size: 11.5px; }
+  .entity-node { font-family: var(--mono); border: 1px solid var(--line); background:var(--panel); border-radius: 16px; padding: 5px 9px; font-size: 11.5px; }
   .entity-arrow { color: var(--ink-soft); font-weight: 700; }
   .scope-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px,1fr)); gap: 8px; margin: 10px 0 14px; }
   .scope-stat { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fafbfc; }
@@ -144,7 +144,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 
 async function loadPlaybooks() {
@@ -168,7 +168,7 @@ async function loadPlaybooks() {
           <option value="1440" ${pb.params.window_minutes >= 1440 ? 'selected' : ''}>24h</option>
           <option value="10080">7d</option>
         </select>
-        <button class="secondary" onclick="runPlaybook('${pb.id}')">Run</button>
+        <button class="secondary" data-action="runPlaybook" data-args="${MS.args(pb.id)}">Run</button>
       </div>
     </div>`).join('');
 }
@@ -319,8 +319,11 @@ function renderResults(data, playbook) {
     html += `<p class="muted"><strong>${esc(playbook.name)}</strong> — ${esc(playbook.description)}</p>`;
   }
 
+  html += coverageNote(data.coverage);
   if (!data.groups || data.groups.length === 0) {
-    html += '<div class="empty">No matches in this window. That\'s a fine outcome — it means this pattern wasn\'t observed.</div>';
+    html += (data.coverage && data.coverage.complete === false)
+      ? '<div class="empty">No matches in the part of the window that was read. Older events in the window were not checked.</div>'
+      : '<div class="empty">No matches in this window. That\'s a fine outcome — it means this pattern wasn\'t observed.</div>';
     setResults(html, `type: ${data.type} · 0 hits`);
     return;
   }
@@ -351,6 +354,15 @@ function renderResults(data, playbook) {
   setResults(html, `type: ${data.type} · ${data.group_count} matching group(s)`);
 }
 
+// A check reads at most a fixed number of the newest events in its window.
+function coverageNote(cov) {
+  if (!cov || cov.complete !== false) return '';
+  const read = Number(cov.scanned || 0).toLocaleString();
+  const base = cov.baseline_complete === false ? ' The comparison period before it was also only partly read.' : '';
+  return `<div class="response-steps" style="border-color:var(--warn);background:var(--warn-soft);"><strong>Partial result:</strong> `
+    + `the window holds more events than one run reads, so only the newest ${read} events were checked, `
+    + `from ${esc(short(cov.scanned_from))} UTC. Choose a shorter window to check all of it.${base}</div>`;
+}
 function short(iso) { return iso ? String(iso).replace('T', ' ').slice(0, 19) : '—'; }
 function mono(v) { return `<span class="mono-cell">${esc(v)}</span>`; }
 function row(cells) { return `<tr>${cells.map(c => `<td>${c}</td>`).join('')}</tr>`; }
@@ -360,7 +372,9 @@ function tableWrap(headers, rows) {
 function evidence(g) {
   const samples = (g.sample || []).map(s => `<div class="sample">#${s.id} ${esc(short(s.received_at))} — ${esc(s.message)}</div>`).join('');
   const link = `/?ids=${(g.log_ids || []).slice(0, 200).join(',')}`;
-  return `<details><summary>${(g.log_ids || []).length} event(s) — view samples</summary>${samples}
+  const total = g.count || (g.log_ids || []).length;
+  const kept = g.log_ids_truncated ? ` (first ${(g.log_ids || []).length} linked)` : '';
+  return `<details><summary>${total} event(s)${kept} — view samples</summary>${samples}
     <div style="margin-top:6px"><a href="${link}" target="_blank" style="font-size:11.5px">Open all in log view →</a></div></details>`;
 }
 
@@ -381,9 +395,9 @@ async function loadReports(){
       <td>${r.window_days}d</td>
       <td>${r.findings>0? '<strong style="color:var(--warn)">'+esc(r.summary)+'</strong>' : esc(r.summary)}</td>
       <td style="white-space:nowrap;text-align:right;">
-        <button class="secondary small" onclick="viewReport(${r.id})">View</button>
+        <button class="secondary small" data-action="viewReport" data-args="${MS.args(r.id)}">View</button>
         <a class="secondary small" style="text-decoration:none;display:inline-block;padding:4px 10px;border:1px solid var(--accent);color:var(--accent);border-radius:6px;font-size:11.5px;font-weight:600;" href="/api/reports/${r.id}" download="siem-report-${r.id}.json">JSON</a>
-        <button class="danger small" onclick="delReport(${r.id})">Delete</button></td>
+        <button class="danger small" data-action="delReport" data-args="${MS.args(r.id)}">Delete</button></td>
     </tr>`).join('');
 }
 async function viewReport(id){
@@ -392,13 +406,15 @@ async function viewReport(id){
   const hits = (d.results||[]).filter(r=>r.group_count>0);
   const clean = (d.results||[]).filter(r=>!r.group_count && !r.error);
   v.style.display='block';
+  const partial = (d.results||[]).map(r=>r.coverage).find(c=>c && c.complete===false);
   v.innerHTML = '<h3 style="font-size:14px;margin:0 0 8px;">Report #'+d.id+' — '+esc(d.summary)+'</h3>'
+    + coverageNote(partial)
     + (hits.length ? hits.map(r =>
         '<div style="border:1px solid var(--warn);border-radius:8px;padding:12px;margin-bottom:10px;background:var(--warn-soft);">'
         + '<strong>'+esc(r.name)+'</strong> <span class="muted">('+esc(r.category)+' · '+r.group_count+' group(s))</span>'
         + '<div style="font-size:12px;margin-top:6px;">'+ (r.groups||[]).slice(0,5).map(g=>'<div class="mono">'+esc(g.key||'')+' — '+ (g.count||g.first_count||'') +' event(s)</div>').join('') +'</div>'
         + (r.response_steps && r.response_steps.length ? '<details style="margin-top:6px;"><summary style="font-size:12px;cursor:pointer;">Response steps</summary><ol style="font-size:12px;margin:6px 0 0;">'+r.response_steps.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ol></details>' : '')
-        + '</div>').join('') : '<p class="muted">No findings in this window.</p>')
+        + '</div>').join('') : '<p class="muted">'+(partial ? 'No findings in the part of the window that was read.' : 'No findings in this window.')+'</p>')
     + '<p class="muted" style="font-size:11.5px;">'+clean.length+' playbook(s) came back clean.</p>';
   v.scrollIntoView({behavior:'smooth'});
 }
@@ -427,5 +443,6 @@ if (document.getElementById('saveSchedBtn')) document.getElementById('saveSchedB
   catch (e) { document.getElementById('repStatus').textContent = 'Could not load the report schedule: ' + e.message; }
 })();
 loadReports();
+MS.registerActions({runPlaybook, viewReport, delReport});
 </script>
 {% endblock %}

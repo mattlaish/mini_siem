@@ -54,16 +54,18 @@ def test_bulk_workflow_applies_per_alert_rules_and_reports_skips(app_db):
     ids = add_alerts(cfg, 4)
     c = client(dashboard)
     for step in ("resolved", "closed"):
-        assert c.post(f"/api/alerts/{ids[0]}/workflow", json={"status": step}, headers=H).status_code == 200
+        assert c.post(f"/api/alerts/{ids[0]}/workflow", json={"status": step, "outcome": "benign"}, headers=H).status_code == 200
     r = c.post("/api/alerts/workflow/bulk", json={"ids": ids, "status": "acknowledged", "note": "triaged together"}, headers=H)
     d = r.get_json()
     assert r.status_code == 200 and sorted(d["updated"]) == ids[1:]
     assert d["skipped"] == [{"id": ids[0], "reason": "is closed; cannot move to acknowledged"}]
     rows = {a["id"]: a for a in c.get("/api/alerts").get_json()}
-    assert all(rows[i]["workflow_status"] == "acknowledged" and rows[i]["workflow_resolution_note"] == "triaged together" for i in ids[1:])
+    # A note on a non-resolving move goes to history only, not the resolution note.
+    assert all(rows[i]["workflow_status"] == "acknowledged" and rows[i]["workflow_resolution_note"] == "" for i in ids[1:])
     assert rows[ids[0]]["workflow_status"] == "closed"                          # never forced
     hist = c.get(f"/api/alerts/{ids[1]}/workflow").get_json()["events"]
     assert hist[-1]["from_status"] == "new" and hist[-1]["to_status"] == "acknowledged" and hist[-1]["actor"] == "alice"
+    assert hist[-1]["note"] == "triaged together"
     again = c.post("/api/alerts/workflow/bulk", json={"ids": ids[1:], "status": "acknowledged"}, headers=H).get_json()
     assert again["unchanged"] == ids[1:] and again["updated"] == []
     assigned = c.post("/api/alerts/workflow/bulk", json={"ids": ids, "assignee": "bob"}, headers=H).get_json()
@@ -206,5 +208,5 @@ def test_ui_contracts_for_labels_groups_guard_and_notifications():
     # page title matches the sidebar label
     assert "{% block page_title %}Threat Intelligence{% endblock %}" in (ROOT / "templates" / "threatintel.html").read_text(encoding="utf-8")
     # background-tab check: hidden only, opt-in notifications, background header
-    assert "if (!document.hidden || baselineId === null) return;" in app_js and "X-Background-Poll" in app_js
+    assert "if (MS.sessionEnded || !document.hidden || baselineId === null) return;" in app_js and "X-Background-Poll" in app_js
     assert 'id="notifyToggle"' in base and "Notification.requestPermission()" in app_js

@@ -183,7 +183,7 @@ Production claims still require representative deployed-host measurements, dashb
 
 Status: `IMPLEMENTED_TESTING_DEFERRED`
 
-Implemented: durable `new -> acknowledged -> investigating -> resolved -> closed` workflow with controlled reopen, assignee, actor/timestamp/resolution-note fields, append-only workflow history, analyst API/UI controls and audit events. PostgreSQL schema repair is dialect-aware and owner-only.
+Implemented: durable `new -> acknowledged -> investigating -> resolved -> closed` workflow with controlled reopen, assignee, actor/timestamp/resolution-note fields, a required resolution outcome (2026-12-22, the 13.6 prerequisite), append-only workflow history, analyst API/UI controls and audit events. PostgreSQL schema repair is dialect-aware and owner-only.
 
 ### 13.2 External case-management / SOAR boundary
 
@@ -191,7 +191,18 @@ mini-SIEM **will not become a full case-management or SOAR product**. Existing T
 
 ### 13.3-13.6 Revisit backlog
 
-The current AI Analyst, `/correlate` Investigate workspace, bounded IP entity expansion, correlation playbooks and operational metrics are real implemented capabilities. Dedicated rule management and process execution monitoring are now implemented under P14 below. A separate consolidated investigation workspace, broader non-IP entity graph and additional SOC metrics remain revisit items rather than current blockers.
+The current AI Analyst, `/correlate` Investigate workspace, bounded IP entity expansion, correlation playbooks and operational metrics are real implemented capabilities. 13.5 (dedicated rule management and process execution monitoring) is implemented under P14 below.
+
+Draft specs (2026-12-22), alert-centered to match 13.2, status `DRAFT — awaiting owner approval`:
+
+| Item | Spec | First step |
+| --- | --- | --- |
+| 13.3 Alert investigation workspace (implemented 2026-12-22) | [INVESTIGATION_WORKSPACE.md](INVESTIGATION_WORKSPACE.md) | One page per alert: evidence, merged timeline, inline pivots, notes, hand-off summary |
+| 13.4 Entity context (profiles and analyst labels implemented 2026-12-22) | [ENTITY_CONTEXT_MODEL.md](ENTITY_CONTEXT_MODEL.md) | On-demand ip/host/account profiles with plain signals; user-name index |
+| 13.6 SOC metrics (implemented 2026-12-22) | [SOC_METRICS_DASHBOARD.md](SOC_METRICS_DASHBOARD.md) | Alert outcome on resolve (prerequisite), then time-to-acknowledge/resolve, rule effectiveness, workload |
+| 13.2 boundary | [SOC_CASE_WORKFLOW.md](SOC_CASE_WORKFLOW.md) | External ticket handoff only |
+
+Suggested order: 13.6 outcome field (done 2026-12-22), 13.3 (done 2026-12-22), 13.6 metrics page (done 2026-12-22), 13.4 profiles and labels (done 2026-12-22).
 
 ## P7 — AI SOC / OpenAI integration
 
@@ -340,7 +351,7 @@ are reused. Detailed operating contract: `DETECTION_RULE_MANAGEMENT.md`.
 | D2 Rule management | Five built-ins toggle/tuning; bounded field-match CRUD; data-only simulator; atomic revisioned config/audit | Deployed analyst/admin browser acceptance |
 | D3 Calendars and exceptions | Host/group IANA calendars, overnight/holiday/one-off and exception-only windows; exact identity/path + expiring ticketed exceptions | Site-approved host/group/window configuration |
 | D4 Process alerts/evidence | Always-Critical web-parent shell; High out-of-hours shell; bounded transactional duplicate linking; existing lifecycle/AI/tickets | Live PostgreSQL independent-session locking; real notification delivery |
-| D5 Extended telemetry | Sysmon GUID/parent fields; 4104 script/fragment fields and script match rules | Script-fragment reassembly and broad process graph remain optional future scope |
+| D5 Extended telemetry | Sysmon GUID/parent fields; 4104 script/fragment fields and script match rules; bounded reassembly of split script blocks in the rules stage; process tree (parents and children on the same host by Sysmon GUID or 4688 PID with reuse limits) on the alert investigation page and `/api/process-tree/<log_id>` | Real multi-part 4104 samples and real Sysmon/4688 process chains from deployed hosts |
 | D6 Receipt health | Per-host/source expectations, persisted silence latch and one warning per outage, stale state shown unknown | Source heartbeat/activity tuning, stop-NXLog end-to-end drill |
 | D7 AI usage/cost surface | Token/call/error/retry/model/recent-call UI; explicit per-model USD rate estimates and unpriced counts | Site rates; provider invoice reconciliation remains outside this slice |
 | D8 Ingest/route integration | Standalone HTTP and async ingest invoke rules after storage; API-key-only ingest preserves Windows JSON; dead correlate/normalize routes removed | Deployed split-service ingest regression |
@@ -379,14 +390,14 @@ the Probe contract baseline.
 | Probe track | Source ready | Remaining |
 | --- | --- | --- |
 | A Collector | R49 Linux collector/control/queue modules, managed installer, service and package builder; standard v1 Central and original network routines tested on loopback. | Target Linux service, external sources, disk/backlog, deploy and rollback qualification. |
-| B Intelligent | Standalone R49 Probe kit, B2 metadata, B3 evidence-bound findings, B4 metadata search and one-event raw retrieval, B5 two-controller Central handover with a Linux host controller and pending B1 transfer, B6 encrypted repair and held full Central database restore. | Two-host Linux execution and recovery tests, live raw worker verification, broader B3 scheduler continuity and finding kinds, and combined spool/archive/Probe restore. |
+| B Intelligent | Standalone R49 Probe kit, B2 metadata, B3 evidence-bound findings plus summary-only built-in, IOC and playbook findings shown as not verified, IOC/playbook distribution in rule packages, B4 metadata search and one-event raw retrieval, B5 two-controller Central handover with a Linux host controller and pending B1 transfer, B6 encrypted repair and held full Central database restore. | Two-host Linux execution and recovery tests, live raw worker verification, broader B3 scheduler continuity, a re-check of the B3 package and summary contracts against the pinned R49 source, and running the combined spool/archive/Probe restore (tools/recovery_check.py) on a separate host; both are guided and recorded by tools/two_host_qualification.py (TWO_HOST_QUALIFICATION.md). |
 
 | Enterprise slice | Verified on the destination | Open acceptance |
 | --- | --- | --- |
 | E1 capacity | Two assigned source slots, 512 synthetic events, replay before ACK and four worker stages drained. Native PostgreSQL split-role receipt drill covered 256 events. | Multiple physical sources, representative mixed load, p95 search, loss and backlog drain on the deployed machine. |
-| E2 recovery | Same-host pg_dump and pg_restore retained site grants, Probe registration, the exact success receipt and original event lineage. Sealed archive MOVE retained scoped evidence access. | Restore database, spool and archive on a separate host, then measure replay, RPO and RTO. |
+| E2 recovery | Same-host pg_dump and pg_restore retained site grants, Probe registration, the exact success receipt and original event lineage. Sealed archive MOVE retained scoped evidence access. `tools/recovery_check.py` checks a restored database, spool and archive together, rebinds the spool to a new recovery database and reports replay, Probe resend points, RPO and timings (tested on SQLite and PostgreSQL). | Restore database, spool and archive on a separate host, then measure replay, RPO and RTO. |
 | E3 source and detection quality | Original R49 enrollment and upload networking passed actual loopback TLS with negative CA validation. ATT&CK, Cloudflare, Detection/Correlation, IOC and mock alert delivery passed destination regressions. | Verify the complete Probe collector with deployed TLS/proxy, real providers and log formats, input loss signals and outbound alert delivery. |
-| E4 governance and delivery | Site viewers share a receipt-based scope across search, alerts, evidence, CSV and archive occurrences. SQLite and PostgreSQL cover reused addresses and mixed-site evidence. The host-level Dashboard launch policy rejects unapproved rollback files and blocks the combined service. | Qualify Linux extraction, permissions, systemd override persistence, upgrade, rollback and account deployment on the target host. |
+| E4 governance and delivery | Site viewers share one `log_sites` scope (indexed, permanent Probe provenance) across search, alerts, evidence, CSV and archive occurrences. SQLite and PostgreSQL cover reused addresses and mixed-site evidence. The host-level Dashboard launch policy rejects unapproved rollback files and blocks the combined service. | Qualify Linux extraction, permissions, systemd override persistence, upgrade, rollback and account deployment on the target host. |
 
 ## IOC investigations and Security-Aware Alert Correlation — 2026-12-04
 

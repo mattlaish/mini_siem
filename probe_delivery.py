@@ -99,10 +99,14 @@ def commit_batch(storage, record, row, extract, diagnostic):
         if diagnostic:
             diagnostic(log_id, event, len(fields))
         enqueue(conn, log_id, event, fields)
+        committed_at = datetime.now(timezone.utc).isoformat()
         conn.execute(
             "INSERT INTO ingest_receipts(receipt_id,payload_sha256,source_key,log_id,committed_at) VALUES(?,?,?,?,?)",
-            (key, digest, route, log_id, datetime.now(timezone.utc).isoformat()),
+            (key, digest, route, log_id, committed_at),
         )
+        # Site ownership lives with the evidence, not in the (pruned) receipt.
+        conn.execute("INSERT INTO log_sites(log_id,site_id,received_at,committed_at,receipt_id,payload_sha256) "
+                     "VALUES(?,?,?,?,?,?)", (log_id, site, record["received_at"], committed_at, key, digest))
     count = len(batch["events"])
     _save(conn, probe, batch_id, {
         "status": "DUPLICATE_ACCEPTED" if pending else "DUPLICATE_EVENTS",

@@ -101,7 +101,7 @@
         <td class="msg-cell t">${MS.timeHTML(a.created_at, true)}</td>
         <td><span class="badge sev-${esc(a.severity)}">${esc(MS.alertSeverity(a.severity))}</span></td>
         <td>${esc(MS.label(a.rule_name))}</td>
-        <td class="msg-cell">${esc(host(a))}</td>
+        <td class="msg-cell">${esc(host(a))}${(a.entity_labels || []).map(MS.entityTag).join('')}</td>
         <td class="desc c-desc"><div class="line">${esc(a.description)}</div></td>
         <td><span class="st st-${esc(status(a))}">${esc(MS.label(status(a)))}</span></td>
         <td>${esc(a.workflow_assignee) || '<span class="muted">—</span>'}</td>
@@ -173,29 +173,33 @@
       const needsReview = revision && evidence.reviewed_revision !== revision;
       const fields = evidence.fields || {};
       const keyFields = PINNED.filter(k => fields[k]).map(k => `<dt title="${esc(k)}">${esc(MS.label(k))}</dt><dd>${esc(String(fields[k]).slice(0, 600))}</dd>`).join('');
-      const history = (wf.events || []).map(e => `<div>${MS.timeHTML(e.at)} · <strong>${esc(e.actor)}</strong> ${esc(MS.label(e.from_status))} → ${esc(MS.label(e.to_status))}${e.assignee ? ' · assignee ' + esc(e.assignee) : ''}${e.note ? `<br><span class="muted">${esc(e.note)}</span>` : ''}</div>`).join('')
+      const history = (wf.events || []).map(e => `<div>${MS.timeHTML(e.at)} · <strong>${esc(e.actor)}</strong> ${esc(MS.label(e.from_status))} → ${esc(MS.label(e.to_status))}${e.assignee ? ' · assignee ' + esc(e.assignee) : ''}${e.outcome ? ' · outcome ' + esc(MS.label(e.outcome)) : ''}${e.note ? `<br><span class="muted">${esc(e.note)}</span>` : ''}</div>`).join('')
         || '<div class="muted">No status or assignment changes yet.</div>';
       const options = [st, ...(NEXT[st] || [])].map(s => `<option value="${s}"${s === st ? ' selected' : ''}>${s === st ? MS.label(s) + ' (current)' : MS.label(s)}</option>`).join('');
       const events = (ev.events || []).map(e => `#${e.id} · received ${MS.fmtTime(e.received_at)}\n${e.raw}`).join('\n\n');
       let contextLinks='';
       if(context?.window){
         const back=location.pathname+location.search;
-        contextLinks='<div class="aq-context-links">'+(context.entities||[]).map(entity=>`<a class="aq-context" href="/correlate?${esc(new URLSearchParams({entity:entity.value,entity_type:entity.kind,...context.window,alert:id,return:back}).toString())}">Investigate ${esc(entity.kind)}: ${esc(entity.value)}</a>`).join('')
+        contextLinks='<div class="aq-context-links">'+(context.entities||[]).map(entity=>`<a class="aq-context" href="/correlate?${esc(new URLSearchParams({entity:entity.value,entity_type:entity.kind,...context.window,alert:id,return:back}).toString())}">Investigate ${esc(entity.kind)}: ${esc(entity.value)}</a>${MS.entityTag(entity.label)}`).join('')
           +`<a class="aq-context" href="/detection-rules?${esc(new URLSearchParams({sample_alert:id,rule:context.rule_id,return:back}).toString())}">Test the rule with this event</a></div>`;
       }
       const position=rows.findIndex(row=>row.id===id);
       drawer.innerHTML = `
         <h2><span>Alert #${a.id}</span><button type="button" id="aqClose" aria-label="Close detail">Close</button></h2>
-        <p class="muted">${position>=0?`Alert ${position+1} of ${rows.length} loaded`:'This alert is outside the current filters'}</p>${contextLinks}
+        <p class="muted">${position>=0?`Alert ${position+1} of ${rows.length} loaded`:'This alert is outside the current filters'} · <a href="/alerts/${a.id}">Open investigation page →</a></p>${contextLinks}
         <div><span class="badge sev-${esc(a.severity)}">${esc(MS.alertSeverity(a.severity))}</span> <strong>${esc(MS.label(a.rule_name))}</strong></div>
         <p style="font-size:13px;line-height:1.5;">${esc(a.description)}</p>
         <dl><dt>Created</dt><dd>${MS.timeHTML(a.created_at, true)}</dd><dt>Source</dt><dd>${esc(a.source_ip || '—')}</dd>
-            <dt>Occurrences</dt><dd>${occurrences(a)}</dd>${keyFields}</dl>
+            <dt>Occurrences</dt><dd>${occurrences(a)}</dd>${a.workflow_outcome ? `<dt>Outcome</dt><dd>${esc(MS.label(a.workflow_outcome))}</dd>` : ''}${keyFields}</dl>
         ${revision ? `<p>Evidence revision ${revision} · ${needsReview ? 'New evidence requires review' : 'Reviewed'}</p>` : ''}
         ${evidence.matched_fields?.length ? `<p>IOC matched fields: ${esc(evidence.matched_fields.join(', '))}</p>` : ''}
         ${canTriage ? `<form class="aq-form" id="aqForm">
           ${needsReview ? '<label><input type="checkbox" name="reviewEvidence"> I reviewed the evidence shown</label>' : ''}
           <label>Status<select name="status">${options}</select></label>
+          <label id="aqOutcomeRow"${['resolved', 'closed'].includes(st) ? '' : ' hidden'}>Outcome<select name="outcome">${
+            [{value: '', label: 'Choose an outcome…'}, ...MS.OUTCOMES.map(o => ({value: o, label: MS.label(o)}))]
+              .map(o => `<option value="${o.value}"${o.value === (a.workflow_outcome || '') ? ' selected' : ''}>${esc(o.label)}</option>`).join('')
+          }</select></label>
           <label>Assignee<input name="assignee" value="${esc(a.workflow_assignee || '')}" placeholder="unassigned"></label>
           <label>Note<textarea name="note" rows="2" placeholder="What you found / why"></textarea></label>
           <div><button type="submit" class="btn-primary">Save</button><button type="submit" name="next" value="1">Save and next</button>
@@ -212,9 +216,17 @@
         if(a.getAttribute('href')?.startsWith('/?ids=')){const url=new URL(a.href,location.origin);url.searchParams.set('return',location.pathname+location.search);a.href=url.pathname+url.search;}
       }));
       if($('aqForm'))['input','change'].forEach(event=>$('aqForm').addEventListener(event,()=>{drawerDirty=true;}));
+      if($('aqForm')){
+        // Outcome is asked for when the alert is or becomes resolved/closed;
+        // it is required when entering resolved (alert_workflow.next_outcome).
+        const f=$('aqForm'),syncOutcome=()=>{const done=['resolved','closed'].includes(f.status.value);
+          $('aqOutcomeRow').hidden=!done;f.outcome.required=f.status.value==='resolved'&&!['resolved','closed'].includes(st);};
+        f.status.addEventListener('change',syncOutcome);syncOutcome();
+      }
       if ($('aqForm')) $('aqForm').onsubmit = async e => {
         e.preventDefault();
         const f = e.target, body = {status: f.status.value, assignee: f.assignee.value.trim(), note: f.note.value.trim()};
+        if (['resolved', 'closed'].includes(body.status) && f.outcome.value) body.outcome = f.outcome.value;
         if (revision) {
           body.evidence_revision = revision;
           body.review_evidence = !!f.reviewEvidence?.checked;
@@ -291,14 +303,16 @@
     });
     document.querySelectorAll('#aqBulk [data-bulk]').forEach(btn => btn.addEventListener('click', async () => {
       const next = btn.dataset.bulk, word = MS.label(next).toLowerCase();
-      let note = '';
+      const payload = {status: next, note: ''};
       if (next === 'resolved' || next === 'closed') {
-        const form = await MS.form({title: `Mark ${picked.size} alerts ${word}`, submit: `Mark ${word}`,
-          fields: [{name: 'note', label: 'Note (added to every selected alert)', type: 'textarea'}]});
+        const fields = [{name: 'note', label: 'Note (added to every selected alert)', type: 'textarea'}];
+        if (next === 'resolved') fields.unshift(MS.outcomeField());
+        const form = await MS.form({title: `Mark ${picked.size} alerts ${word}`, submit: `Mark ${word}`, fields});
         if (!form) return;
-        note = form.note.trim();
+        payload.note = form.note.trim();
+        if (form.outcome) payload.outcome = form.outcome;
       }
-      bulk({status: next, note}, word);
+      bulk(payload, word);
     }));
     $('aqBulkAssign').addEventListener('click', async () => {
       const form = await MS.form({title: `Assign ${picked.size} alerts`, submit: 'Assign',

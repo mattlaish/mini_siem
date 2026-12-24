@@ -8,7 +8,7 @@ import db
 from listener import Storage
 from maintenance import run_retention_cycle
 from telemetry import QueryTelemetry, derive_operational_health
-from threatintel import MultiPatternMatcher, _domain_suffixes
+from threatintel import MultiPatternMatcher
 
 ROOT = Path(__file__).resolve().parents[1]
 INDEX = ROOT / "templates" / "index.html"
@@ -90,13 +90,6 @@ def test_url_multi_pattern_matcher_preserves_substring_hits_without_n_scans():
     assert list(matcher.find("nothing relevant")) == []
 
 
-def test_domain_suffix_lookup_matches_subdomains_but_not_bare_tld():
-    assert list(_domain_suffixes("a.b.evil.example")) == [
-        "a.b.evil.example", "b.evil.example", "evil.example"
-    ]
-    assert list(_domain_suffixes("example")) == []
-
-
 def test_query_telemetry_is_bounded_and_reports_percentiles_without_query_text():
     q = QueryTelemetry(max_samples=32, slow_ms=20)
     for i in range(100):
@@ -147,31 +140,15 @@ def test_nested_phase5_config_merges_with_defaults():
                 "backend": "sqlite",
                 "sqlite": {"path": os.path.join(td, "x.db")},
                 "archive": {"enabled": True},
-                "query_telemetry": {"slow_ms": 500},
                 "postgres": {"host": "db.example"},
             }, fh)
         cfg = db.load_config(path)
         assert cfg["archive"]["enabled"] is True
         assert cfg["archive"]["hot_days"] == 30
-        assert cfg["query_telemetry"]["slow_ms"] == 500
-        assert cfg["query_telemetry"]["max_samples"] == 512
         assert cfg["postgres"]["host"] == "db.example"
-        assert cfg["postgres"]["statement_timeout_ms"] == 15000
-        assert cfg["postgres"]["pool_max"] == 10
-
-
-def test_dashboard_exposes_phase5_health_query_and_archive_status():
-    html = INDEX.read_text(encoding="utf-8")
-    assert 'id="systemHealthBadge"' in html
-    assert 'id="queryTelemetry"' in html
-    assert 'id="archiveStatus"' in html
-    assert "params.set('purpose', 'timeline')" in html
-    assert "params.set('purpose', 'live')" in html
-    assert "operational_health" in html
-    health = HEALTH.read_text(encoding="utf-8")
-    assert "Operational state" in health
-    assert "Archive / maintenance" in health
-    assert "Query latency" in health
+        # Nested PostgreSQL settings keep the given values and gain the defaults.
+        assert cfg["postgres"]["port"] == 5432
+        assert cfg["postgres"]["connect_timeout"] == 5
 
 
 def test_postgres_validation_harness_checks_phase5_session_profile():

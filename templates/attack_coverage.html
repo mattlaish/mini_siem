@@ -85,7 +85,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const attackReview = document.getElementById('attackReview');
 if (attackReview) attackReview.addEventListener('submit', async event => {
   event.preventDefault();

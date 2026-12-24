@@ -7,9 +7,18 @@ import threading
 import time
 
 from ingest_journal import BUCKETS, bucket, source_key
+import script_assembly
 
 STAGES = ("rules", "ioc", "forward")
 PROCESSING_STAGES = (*STAGES, "correlation")
+# Per-stage statements, built once from the fixed STAGES names.
+STAGE_SQL = {stage: {
+    "done": (f"UPDATE event_work SET {stage}_done=?,{stage}_error='',"
+             f"{stage}_attempts=0,{stage}_retry=0 WHERE log_id=?"),
+    "state": f"SELECT {stage}_done AS done FROM event_work WHERE log_id=?",
+    "retry": (f"UPDATE event_work SET {stage}_attempts=?,{stage}_retry=?,{stage}_error=? "
+              f"WHERE log_id=? AND {stage}_done=?"),
+} for stage in STAGES}
 
 
 def schema_statements():
@@ -29,7 +38,78 @@ def schema_statements():
         "CREATE INDEX IF NOT EXISTS idx_event_work_route ON event_work(route_key,log_id) WHERE rules_done=0",
         *(f"CREATE INDEX IF NOT EXISTS idx_event_work_{stage} ON event_work(route_bucket,log_id) WHERE {stage}_done=0"
           for stage in STAGES),
+        # Receipts only prevent a replayed delivery from being stored twice,
+        # so they are kept for RECEIPT_RETENTION_DAYS and pruned by time.
+        "CREATE INDEX IF NOT EXISTS idx_ingest_receipts_committed ON ingest_receipts(committed_at)",
+        # Permanent provenance of each Probe event: its site, receipt key and
+        # content hash. Written once per Probe event, kept with the evidence
+        # (archive MOVE does not remove it), read by the site viewer workspace
+        # through these indexes and used as the proof of origin.
+        """CREATE TABLE IF NOT EXISTS log_sites (
+            log_id BIGINT PRIMARY KEY, site_id TEXT NOT NULL,
+            received_at TEXT NOT NULL, committed_at TEXT NOT NULL,
+            receipt_id TEXT NOT NULL, payload_sha256 TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS idx_log_sites_site ON log_sites(site_id, log_id, received_at)",
+        # Earlier releases recorded the site only in the receipt key. Fill the
+        # table once from those receipts (it is empty only before first use).
+        """INSERT INTO log_sites(log_id, site_id, received_at, committed_at, receipt_id, payload_sha256)
+           SELECT r.log_id, substr(r.source_key, 6, 36),
+                  COALESCE((SELECT l.received_at FROM logs l WHERE l.id = r.log_id), r.committed_at),
+                  r.committed_at, r.receipt_id, r.payload_sha256
+             FROM ingest_receipts r
+            WHERE r.receipt_id LIKE 'probe:%:event:%' AND r.source_key LIKE 'site:%:ip:%'
+              AND NOT EXISTS (SELECT 1 FROM log_sites)
+           ON CONFLICT (log_id) DO NOTHING""",
+        # Pending fragments of split PowerShell 4104 script blocks (rules stage).
+        *script_assembly.schema_statements(),
     ]
+
+
+# Receipts stop a replayed delivery from being stored twice. Replays arrive
+# within minutes (journal re-entry after a crash) or after a lost Probe or
+# Cloudflare acknowledgement; 30 days leaves wide margin. A Listener that stays
+# down longer than this with an unacknowledged committed batch could store it
+# again. Probe provenance (receipt key and content hash) is kept permanently
+# in log_sites, so pruning does not remove proof of origin.
+RECEIPT_RETENTION_DAYS = 30
+
+
+def postgres_schema_statements():
+    """PostgreSQL-only: the bounded receipt pruner (maintenance role only).
+
+    The queue row layout is deliberately unchanged. Measured on PostgreSQL 16
+    over the full insert/three-update/delete lifecycle, moving the JSON out of
+    line or into a separate table did not reduce WAL per event consistently;
+    full-page writes and index entries dominate the queue's cost.
+    """
+    return [
+        """CREATE OR REPLACE FUNCTION public.minisiem_prune_ingest_receipts(p_days INTEGER DEFAULT 30)
+           RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER
+           SET search_path = pg_catalog, public
+           SET timezone = 'UTC' AS $fn$
+           DECLARE
+               removed INTEGER;
+           BEGIN
+               IF p_days < 7 OR p_days > 3650 THEN
+                   RAISE EXCEPTION 'p_days must be between 7 and 3650';
+               END IF;
+               DELETE FROM public.ingest_receipts
+                WHERE committed_at < to_char(now() - make_interval(days => p_days), 'YYYY-MM-DD"T"HH24:MI:SS');
+               GET DIAGNOSTICS removed = ROW_COUNT;
+               RETURN removed;
+           END;
+           $fn$""",
+        "REVOKE ALL ON FUNCTION public.minisiem_prune_ingest_receipts(INTEGER) FROM PUBLIC",
+    ]
+
+
+def prune_receipts(conn, days=RECEIPT_RETENTION_DAYS):
+    """SQLite receipt retention (PostgreSQL uses the maintenance function)."""
+    from datetime import timedelta
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    cur = conn.execute("DELETE FROM ingest_receipts WHERE committed_at < ?", (cutoff,))
+    conn.commit()
+    return max(0, int(getattr(cur, "rowcount", 0) or 0))
 
 
 def enqueue(conn, log_id, event, fields):
@@ -253,9 +333,7 @@ class EventWorker:
                     self.forwarders.forward(event, require_success=True)
                 if conn.failed:
                     raise RuntimeError("Event processing rolled back")
-                self.real.execute(f"UPDATE event_work SET {column}_done=?,{column}_error='',"
-                                  f"{column}_attempts=0,{column}_retry=0 WHERE log_id=?",
-                                  (completed_value, row["log_id"]))
+                self.real.execute(STAGE_SQL[column]["done"], (completed_value, row["log_id"]))
                 self.real.execute("DELETE FROM event_work WHERE log_id=? AND rules_done=1 AND ioc_done=1 AND forward_done=1",
                                   (row["log_id"],))
                 self.real.commit()
@@ -267,8 +345,7 @@ class EventWorker:
                     # A driver can report a lost response after COMMIT. Read
                     # the durable stage marker before restoring live counters
                     # or scheduling another execution of its side effects.
-                    completed = self.real.execute(f"SELECT {column}_done AS done FROM event_work WHERE log_id=?",
-                                                  (row["log_id"],)).fetchone()
+                    completed = self.real.execute(STAGE_SQL[column]["state"], (row["log_id"],)).fetchone()
                     self.real.rollback()
                     if completed is None or completed["done"] != pending:
                         self._completed(stage, row)
@@ -279,8 +356,7 @@ class EventWorker:
                             rule._hits = previous
                 if row is not None:
                     attempt = int(row[f"{column}_attempts"]) + 1
-                    self.real.execute(f"UPDATE event_work SET {column}_attempts=?,{column}_retry=?,{column}_error=? "
-                                      f"WHERE log_id=? AND {column}_done=?",
+                    self.real.execute(STAGE_SQL[column]["retry"],
                                       (attempt, time.time() + min(60, 2 ** min(attempt, 6)), type(exc).__name__,
                                        row["log_id"], pending))
                     self.real.commit()
@@ -321,10 +397,26 @@ def verify_privileges(conn, identity):
         has_table_privilege(current_user,'event_work','INSERT') AS insert_work,
         has_table_privilege(current_user,'event_work','UPDATE') AS update_work,
         has_table_privilege(current_user,'event_work','DELETE') AS delete_work,
-        has_table_privilege(current_user,'event_work','TRUNCATE') AS truncate_work""").fetchone()
+        has_table_privilege(current_user,'event_work','TRUNCATE') AS truncate_work,
+        has_table_privilege(current_user,'script_fragments','INSERT') AS insert_fragments,
+        has_table_privilege(current_user,'script_fragments','DELETE') AS delete_fragments,
+        has_any_column_privilege(current_user,'script_fragments','UPDATE') AS update_fragments,
+        has_table_privilege(current_user,'script_fragments','TRUNCATE') AS truncate_fragments,
+        has_table_privilege(current_user,'entity_labels','SELECT') AS read_labels,
+        has_table_privilege(current_user,'entity_labels','INSERT') AS insert_labels,
+        has_any_column_privilege(current_user,'entity_labels','UPDATE') AS update_labels,
+        has_table_privilege(current_user,'entity_labels','DELETE') AS delete_labels,
+        has_table_privilege(current_user,'entity_labels','TRUNCATE') AS truncate_labels""").fetchone()
     expected = identity == "listener"
     if (not row["read_receipts"] or not row["read_work"] or row["update_receipts"] or row["remove_receipts"]
-            or row["truncate_work"] or any(bool(row[key]) != expected for key in
-                                         ("append_receipts", "insert_work", "update_work", "delete_work"))):
+            or row["truncate_work"] or row["update_fragments"] or row["truncate_fragments"]
+            or any(bool(row[key]) != expected for key in
+                   ("append_receipts", "insert_work", "update_work", "delete_work",
+                    "insert_fragments", "delete_fragments"))):
         raise RuntimeError(f"{identity} durable ingest privilege mismatch")
+    # Analyst entity labels: everyone reads, only the dashboard writes.
+    labels_writer = identity == "dashboard"
+    if (not row["read_labels"] or row["truncate_labels"]
+            or any(bool(row[key]) != labels_writer for key in ("insert_labels", "update_labels", "delete_labels"))):
+        raise RuntimeError(f"{identity} entity label privilege mismatch")
     return dict(row)

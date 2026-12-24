@@ -44,22 +44,6 @@ _DOMAIN = re.compile(r"(?<![\w.-])([a-z0-9-]+(?:\.[a-z0-9-]+)+)\.?(?![\w.-])", r
 # High-volume text matching helpers
 # --------------------------------------------------------------------------
 
-def _domain_suffixes(host: str):
-    """Yield progressively broader domain suffixes.
-
-    Example:
-        a.b.example -> a.b.example, b.example, example
-    """
-    value = (host or "").strip().lower().strip(".")
-    if not value or "." not in value:
-        return
-    parts = value.split(".")
-    for index in range(len(parts)):
-        suffix = ".".join(parts[index:])
-        if suffix:
-            yield suffix
-
-
 class MultiPatternMatcher:
     """Simple multi-pattern matcher interface used by performance paths.
 
@@ -170,8 +154,8 @@ def existing_indicator(conn, kind, key):
     if kind in {"domain", "ip"}:
         keys.append(key + ".")
     from sql_helpers import placeholders
-    rows = conn.execute("SELECT * FROM iocs WHERE ioc_type=? AND value_norm IN (" +
-                        placeholders(len(keys)) + ") ORDER BY id", (kind, *keys))
+    lookup = "SELECT * FROM iocs WHERE ioc_type=? AND value_norm IN (" + placeholders(len(keys)) + ") ORDER BY id"
+    rows = conn.execute(lookup, (kind, *keys))
     for row in rows:
         try:
             if normalize_ioc(kind, row["value"]) == key:
@@ -272,9 +256,14 @@ class IOCMatcher:
         at = ioc_quality.now()
         if quality.get("expires_at") and quality["expires_at"] <= at.isoformat():
             return 0
-        key = ioc_quality.evidence_key(log_id, ioc["id"])
-        if not conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
-                            (key, "{}")).rowcount:
+        # One match per (event, indicator). Recorded matches carry their
+        # evidence; the legacy app_config key covers matches recorded by an
+        # earlier release that owner setup has not moved yet.
+        if conn.execute("SELECT 1 FROM ioc_matches WHERE log_id=? AND ioc_id=? AND evidence IS NOT NULL",
+                        (log_id, ioc["id"])).fetchone():
+            return 0
+        if conn.execute("SELECT 1 FROM app_config WHERE key=?",
+                        (ioc_quality.evidence_key(log_id, ioc["id"]),)).fetchone():
             return 0
         threat = ioc.get("threat") or ioc.get("source") or "IOC hit"
         reason = ioc_quality.decision(policy, suppression, ioc, quality.get("confidence"), at)
@@ -284,10 +273,12 @@ class IOCMatcher:
                     "provenance": quality.get("provenance", "UNKNOWN"), "tlp": quality.get("tlp"),
                     "policy": policy, "decision": reason, "alert_id": None}
         match_id = conn.insert_returning_id(
-            """INSERT INTO ioc_matches(matched_at,ioc_id,ioc_type,ioc_value,threat,log_id,source_ip,hostname,message)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO ioc_matches(matched_at,ioc_id,ioc_type,ioc_value,threat,log_id,source_ip,hostname,message,
+                                       evidence)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (at.isoformat(), ioc["id"], ioc["ioc_type"], ioc["value"], threat, log_id,
-             event.get("source_ip"), event.get("hostname"), (event.get("message") or "")[:500]))
+             event.get("source_ip"), event.get("hostname"), (event.get("message") or "")[:500],
+             json.dumps(evidence, ensure_ascii=False)))
         evidence["match_id"] = match_id
         if reason == "PROMOTED":
             summary = f"IOC match ({ioc['ioc_type']}): {ioc['value']} — {threat}"
@@ -297,7 +288,9 @@ class IOCMatcher:
                 "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids) VALUES(?,?,?,?,?,?)",
                 (at.isoformat(), "threat_intel_match", evidence["severity"], event.get("source_ip") or "",
                  summary + saac.MARKER + json.dumps(detail), str(log_id)))
-        ioc_quality.put(conn, key, evidence)
+            # Rare (promotion is gated): record which alert the match became.
+            conn.execute("UPDATE ioc_matches SET evidence=? WHERE id=?",
+                         (json.dumps(evidence, ensure_ascii=False), match_id))
         return 1
 
 

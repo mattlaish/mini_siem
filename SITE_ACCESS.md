@@ -19,11 +19,18 @@
 
 ## How evidence is authorized
 
-The Listener's committed standard Probe receipt identifies the enrolled site.
-Two sites can use the same sender address. Text or normalized fields containing
-a site ID provide no authority. Local syslog, other collectors, Cloudflare and
-historical logs without a site receipt stay available through the existing
+When the Listener commits a standard Probe event it writes a `log_sites` row
+in the same transaction: the enrolled site, receipt key and content hash. That
+row is the only authority for the site workspace and is kept permanently,
+including after archive MOVE and after the 30-day receipt pruning. Two sites
+can use the same sender address. Text or normalized fields containing a site
+ID provide no authority. Local syslog, other collectors, Cloudflare and
+historical logs without a `log_sites` row stay available through the existing
 global roles. Disabled sites are unavailable in the site workspace.
+
+Each workspace query reads `log_sites` through its site index (one bounded
+index scan per assigned site) or by primary key, so its cost does not grow
+with the total number of stored events or receipts.
 
 The same scope controls live logs, original evidence links, alerts, CSV and
 sealed archive occurrences. An alert is visible only when every referenced
@@ -44,7 +51,7 @@ CSRF and the current grant revision, and record changes in Activity History.
 Assignments use the existing account and configuration tables. They bind to the
 account incarnation, so deleting and recreating an account does not recover an
 old grant. Backup/restore protection should include both configuration and
-event receipts. Schema migrations remain at 45.
+`log_sites`. Schema migrations remain at 45.
 
 On Linux, install or repair the split services with the current
 `install-services.sh` before exposing the Dashboard. The persistent systemd

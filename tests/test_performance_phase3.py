@@ -71,6 +71,23 @@ def test_sqlite_runtime_tuning_is_applied_and_bounded():
             conn.close()
 
 
+def test_sqlite_integer_pragma_helper_refuses_unlisted_names_and_non_integers():
+    import sqlite3
+    raw = sqlite3.connect(":memory:")
+    try:
+        for name, value in (("journal_mode", 1), ("busy_timeout", "1; DROP TABLE x"),
+                            ("busy_timeout", True), ("busy_timeout", 1.5)):
+            try:
+                db._set_int_pragma(raw, name, value)
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted {name}={value!r}")
+        db._set_int_pragma(raw, "busy_timeout", 1234)
+        assert raw.execute("PRAGMA busy_timeout").fetchone()[0] == 1234
+    finally:
+        raw.close()
+
+
 def test_old_log_fields_schema_is_backfilled_with_normalized_index():
     with tempfile.TemporaryDirectory() as td:
         path = os.path.join(td, "legacy.db")
@@ -182,43 +199,3 @@ def test_sqlite_prefix_plan_uses_composite_identity_index():
             assert "idx_lf_field_value_norm" in field_plan
         finally:
             conn.close()
-
-
-def test_per_event_stdout_is_off_by_default(capsys):
-    class Storage:
-        def insert_log(self, event, fields=None):
-            return 1
-
-    class Fields:
-        def extract(self, event):
-            return {}
-        def capture_unidentified(self, *args, **kwargs):
-            pass
-
-    class Noop:
-        def process(self, *args, **kwargs):
-            pass
-
-    class Forwarders:
-        def forward(self, event):
-            return True
-
-    pipeline = IngestPipeline(
-        Storage(), Noop(), Noop(), Fields(), Forwarders(),
-        worker_count=1, queue_size=4, stats_interval_seconds=0,
-    )
-    pipeline.submit(b"<134>Sep  4 12:00:00 host app: user=alice", "192.0.2.1")
-    pipeline.stop(drain=True)
-    captured = capsys.readouterr()
-    assert "user=alice" not in captured.out
-
-
-def test_dashboard_log_refresh_uses_incremental_dom_and_event_delegation():
-    html = INDEX.read_text(encoding="utf-8")
-    assert "function incrementalRenderLogs(rows, ncols, signature)" in html
-    assert "body.insertAdjacentHTML('afterbegin'" in html
-    assert "const logsBodyEl = document.getElementById('logsBody');" in html
-    assert "logsBodyEl.addEventListener('click'" in html
-    assert "document.querySelectorAll('.log-row').forEach" not in html
-    assert "if (!background) renderXColumns();" in html
-    assert "if (nextIds.length === renderedLogIds.length" in html

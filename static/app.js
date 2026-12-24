@@ -191,6 +191,7 @@
         } else { el = document.createElement('input'); el.type = 'text'; }
         el.name = f.name; el.value = f.value == null ? '' : f.value;
         if (f.placeholder) el.placeholder = f.placeholder;
+        if (f.required) el.required = true;
         if (i === 0) el.autofocus = true;
         label.appendChild(el); form.appendChild(label);
       });
@@ -228,6 +229,8 @@
     NOT_CONFIGURED: 'Not set up', DISABLED: 'Disabled', ENABLED: 'Enabled',
     new: 'New', acknowledged: 'Acknowledged', investigating: 'Investigating',
     resolved: 'Resolved', closed: 'Closed', pending: 'Waiting', done: 'Complete',
+    true_positive: 'True positive', false_positive: 'False positive', benign: 'Benign',
+    duplicate: 'Duplicate', unknown: 'Unknown',
     skipped: 'Skipped', error: 'Error', critical: 'Critical', warning: 'Warning',
     notice: 'Notice', informational: 'Informational', debug: 'Debug',
     builtin: 'Built-in rule', threshold: 'Repeated activity', severity: 'Event severity', nxlog_severity: 'Windows event severity',
@@ -253,10 +256,55 @@
     ,detection_workers:'Detection workers',spool_max_bytes:'Receive buffer limit',source_assignments:'Source owners',
     spool_directory:'Receive buffer location',batch_size:'Events per save batch',udp_buffer_kb:'UDP receive buffer',threads:'Receive threads',processes:'Receive processes',mode:'Processing mode'
   };
+  // Analyst entity label tag (entity_labels): text first, importance as words.
+  MS.entityTag = function (l) {
+    if (!l || !l.label) return '';
+    var e = function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); };
+    var imp = String(l.criticality || 'medium');
+    var title = l.label + ' · importance ' + imp + (l.owner ? ' · owner ' + l.owner : '');
+    return '<span class="el-tag el-' + e(imp) + '" title="' + e(title) + '">' + e(l.label)
+      + (imp === 'high' || imp === 'critical' ? ' <span class="el-imp">· ' + e(imp) + '</span>' : '<span class="sr-only"> (importance ' + e(imp) + ')</span>') + '</span>';
+  };
+  // Alert outcome (mirrors alert_workflow.OUTCOMES): required when resolving.
+  MS.OUTCOMES = ['true_positive', 'false_positive', 'benign', 'duplicate', 'unknown'];
+  MS.outcomeField = function (value) {
+    var hints = {true_positive: 'real threat or policy breach', false_positive: 'the detection was wrong',
+                 benign: 'correct detection, expected activity', duplicate: 'already handled in another alert',
+                 unknown: 'could not be determined'};
+    return {name: 'outcome', label: 'Outcome', type: 'select', required: true, value: value || '',
+            options: [{value: '', label: 'Choose an outcome…'}].concat(MS.OUTCOMES.map(function (o) {
+              return {value: o, label: MS.label(o) + ' — ' + hints[o]};
+            }))};
+  };
   MS.label = function (value) {
     var key = value == null ? '' : String(value);
     return Object.prototype.hasOwnProperty.call(DISPLAY_LABELS, key) ? DISPLAY_LABELS[key] : key;
   };
+  // Strict CSP blocks inline handlers (onclick=...). Elements declare
+  // data-action="name" with optional data-args (a JSON array, encode it with
+  // MS.args) and data-action-self (only when the element itself is clicked).
+  // Only actions a page registers can run, so injected markup cannot call
+  // arbitrary functions. The element and event are appended to the arguments.
+  MS.actions = Object.create(null);
+  MS.registerActions = function (map) {
+    Object.keys(map).forEach(function (name) { if (typeof map[name] === 'function') MS.actions[name] = map[name]; });
+  };
+  MS.args = function () {
+    return JSON.stringify(Array.prototype.slice.call(arguments)).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  };
+  document.addEventListener('click', function (e) {
+    var el = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-action]') : null;
+    if (!el || typeof el.getAttribute !== 'function') return;
+    if (el.hasAttribute('data-action-self') && e.target !== el) return;
+    var fn = MS.actions[el.getAttribute('data-action')];
+    if (!fn) return;
+    var args;
+    try { args = JSON.parse(el.getAttribute('data-args') || '[]'); } catch (err) { return; }
+    if (!Array.isArray(args)) return;
+    fn.apply(el, args.concat([el, e]));
+  });
   // Alert importance differs from a source log's original syslog error level.
   MS.alertSeverity = function (value) { return value === 'error' ? 'High' : MS.label(value); };
   const SETTING_ERRORS = {

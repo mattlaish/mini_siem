@@ -18,7 +18,7 @@
 
   button { padding: 8px 14px; border: none; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff; white-space: nowrap; }
   button:hover { background: var(--accent-dark); }
-  button.secondary { background: #fff; color: var(--accent); border: 1px solid var(--accent); }
+  button.secondary { background:var(--panel); color: var(--accent); border: 1px solid var(--accent); }
   button.secondary:hover { background: var(--accent-soft); }
   button:disabled { opacity: 0.6; cursor: default; }
 
@@ -92,7 +92,7 @@
 
   <!-- Settings -->
   <div class="panel collapsed" id="settingsPanel">
-    <div class="settings-head" onclick="document.getElementById('settingsPanel').classList.toggle('collapsed')">
+    <div class="settings-head" data-action="toggleSettingsPanel">
       <h2>AI connection <span class="muted" id="connSummary"></span></h2>
       <span class="muted">▼ settings</span>
     </div>
@@ -248,26 +248,26 @@
 
 
 <!-- AI analysis expand popup -->
-<div id="triageModalOverlay" onclick="if(event.target===this)closeTriageModal()" style="display:none;position:fixed;inset:0;background:rgba(22,32,43,.55);z-index:1000;align-items:center;justify-content:center;padding:24px;">
+<div id="triageModalOverlay" data-action="closeTriageModal" data-action-self style="display:none;position:fixed;inset:0;background:rgba(22,32,43,.55);z-index:1000;align-items:center;justify-content:center;padding:24px;">
   <div style="background:var(--panel);border-radius:12px;max-width:900px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.3);">
     <div style="padding:16px 22px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
       <div>
         <div style="font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-soft);margin-bottom:4px;">AI analysis</div>
         <div id="triageModalTitle" style="font-size:14px;font-weight:600;"></div>
       </div>
-      <button onclick="closeTriageModal()" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:var(--ink-soft);padding:2px 6px;" title="Close (Esc)">×</button>
+      <button data-action="closeTriageModal" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:var(--ink-soft);padding:2px 6px;" title="Close (Esc)">×</button>
     </div>
     <div id="triageModalBody" style="padding:18px 22px;overflow-y:auto;white-space:pre-wrap;font-size:13.5px;line-height:1.6;word-break:break-word;"></div>
     <div style="padding:12px 22px;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:flex-end;">
-      <button onclick="copyTriage()" class="secondary">Copy text</button>
-      <button onclick="closeTriageModal()">Close</button>
+      <button data-action="copyTriage" class="secondary">Copy text</button>
+      <button data-action="closeTriageModal">Close</button>
     </div>
   </div>
 </div>
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
 
@@ -440,5 +440,7 @@ $('chatClear').addEventListener('click', () => { history=[]; renderChat(); });
 
 lockConfig(false);
 loadCfg().then(() => { if (aiEnabled) return loadAlerts(); }).catch(configError);
+function toggleSettingsPanel() { document.getElementById('settingsPanel').classList.toggle('collapsed'); }
+MS.registerActions({toggleSettingsPanel, closeTriageModal, copyTriage});
 </script>
 {% endblock %}

@@ -9,7 +9,7 @@ import time
 import uuid
 
 import db
-from ingest_journal import FileLock, Journal, source_key, _private_file
+from ingest_journal import COUNT_REFUSED, FileLock, Journal, source_key, _private_file
 
 
 class StopToken:
@@ -214,7 +214,7 @@ class DurableIngest:
                     return True
                 if time.monotonic() >= deadline:
                     with self.journal.connect() as conn:
-                        conn.execute("UPDATE journal_stats SET refused=refused+1 WHERE id=1")
+                        conn.execute(COUNT_REFUSED)
                     with self._submission_lock:
                         if transport == "tcp":
                             self._tcp_refused += 1

@@ -219,7 +219,7 @@ def test_settings_page_is_grouped_and_role_aware(app_db):
     admin = client(dashboard).get("/setup").get_data(as_text=True)
     viewer = client(dashboard, "viewer").get("/setup").get_data(as_text=True)
     assert 'data-role="admin"' in admin and 'data-locked="yes"' not in admin
-    assert 'data-role="viewer"' in viewer and viewer.count('data-locked="yes"') == 11
+    assert 'data-role="viewer"' in viewer and viewer.count('data-locked="yes"') == 12
     for html in (admin, viewer):
         assert 'id="setupNavSelect"' in html and 'data-section="sec-account"' in html and 'id="pwBtn"' in html
         assert "Log collection" in html and "Administration" in html

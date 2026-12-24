@@ -85,7 +85,8 @@ def test_restore_creates_new_database_restores_and_verifies_without_persisting_c
     monkeypatch.setattr(pbr, "_db_exists", lambda *a, **k: False)
     monkeypatch.setattr(pbr, "_role_exists", lambda *a, **k: True)
     monkeypatch.setattr(pbr, "_create_database", lambda conn, database, owner: calls.append(("create", database, owner)))
-    monkeypatch.setattr(pbr, "_verify_restored", lambda conn, versions: {"required_tables": 21, "schema_migration_versions": versions})
+    monkeypatch.setattr(pbr, "_verify_restored", lambda conn, versions: {"required_tables": 21, "schema_migration_versions": versions,
+                                                         "restored_schema_version": max(versions) if versions else 0})
 
     class CP:
         returncode = 0; stdout = "ok"; stderr = ""
@@ -180,7 +181,8 @@ def test_restore_uses_current_deployment_owner_not_manifest_source_owner(tmp_pat
     monkeypatch.setattr(pbr, "_db_exists", lambda *a, **k: False)
     monkeypatch.setattr(pbr, "_role_exists", lambda conn, role: role == "minisiem_owner")
     monkeypatch.setattr(pbr, "_create_database", lambda conn, database, owner: calls.append((database, owner)))
-    monkeypatch.setattr(pbr, "_verify_restored", lambda conn, versions: {"schema_migration_versions": versions})
+    monkeypatch.setattr(pbr, "_verify_restored", lambda conn, versions: {"schema_migration_versions": versions,
+                                                                          "restored_schema_version": max(versions) if versions else 0})
 
     class CP:
         returncode = 0; stdout = "ok"; stderr = ""

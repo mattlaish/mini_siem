@@ -19,7 +19,9 @@
     ('/',                  'Live logs & alerts', '▤'),
     ('/security-alerts',   'Alerts',             '!'),
     ('/alert-delivery',    'Alert Delivery',     '↗'),
+    ('/soc-metrics',       'SOC Metrics',        '▥'),
     ('/correlate',         'Investigations',          '⇄'),
+    ('/entity',            'Entity Profiles',    '◉'),
     ('/threatintel',       'Threat Intelligence',       '◎'),
     ('/ai',                'AI Analyst',         '✦'),
   ]),
@@ -45,8 +47,8 @@
     <nav id="primaryNav" aria-label="Primary">
       {% for group, items in nav_groups %}
       <div class="nav-group" aria-hidden="true">{{ group }}</div>
-      {% for href, label, ico in items %}
-      <a href="{{ href }}"{% if request.path == href %} aria-current="page"{% endif %}>
+      {% for href, label, ico in items if href != '/soc-metrics' or user_role in ('admin', 'analyst') %}
+      <a href="{{ href }}"{% if request.path == href or (href == '/security-alerts' and request.path.startswith('/alerts/')) %} aria-current="page"{% endif %}>
         <span class="ico" aria-hidden="true">{{ ico }}</span>{{ label }}
       </a>
       {% endfor %}

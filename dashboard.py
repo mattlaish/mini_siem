@@ -29,6 +29,7 @@ import alert_workflow as alert_workflow_mod
 import auth
 import saac
 import ingest_settings_store
+import field_rows
 from sql_helpers import placeholders, identifier, where_clause
 
 import ai_soc
@@ -184,21 +185,32 @@ def _clear_login_pair(source_ip, username):
         _LOGIN_FAILURES_BY_PAIR.pop((source_ip, username.lower()), None)
 
 
+def csp_nonce():
+    """Per-response nonce for the page's own inline <script> blocks."""
+    if not getattr(g, "csp_nonce", None):
+        g.csp_nonce = _secrets.token_urlsafe(18)
+    return g.csp_nonce
+
+
+@app.context_processor
+def _csp_template_context():
+    return {"csp_nonce": csp_nonce}
+
+
 @app.after_request
 def _security_headers(resp):
-    # Defensive response headers. Kept conservative so they don't break the
-    # dashboard's own inline scripts/styles: a report-only-friendly CSP would
-    # need nonces, so we set the high-value, low-risk headers here.
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
-    # Compatibility CSP: blocks external scripts/framing but still permits
-    # inline handlers. This is not a substitute for escaping untrusted data;
-    # a nonce-based policy needs a separate complete inline-script migration.
+    # Strict script policy: only same-origin files and inline blocks carrying
+    # this response's nonce run. Inline event handlers (onclick=...) and
+    # injected <script> tags are blocked; pages use MS.registerActions with
+    # data-action attributes instead. Inline styles remain allowed.
     resp.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        f"default-src 'self'; script-src 'self' 'nonce-{csp_nonce()}'; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; "
         "frame-ancestors 'none'")
     return resp
 
@@ -787,6 +799,8 @@ def start_automation_workers():
                           lease=keeper.binding("feed-refresher", 1800)).start()
     if _db_config().get("backend") == "postgres":
         workers.StorageHealthWatcher(get_conn, lease=keeper.binding("storage-health", 1800)).start()
+    else:
+        workers.ReceiptRetention(get_conn, lease=keeper.binding("receipt-retention", 12 * 3600)).start()
     _automation_started = True
 
 
@@ -932,6 +946,100 @@ def _base_match_clause(column, concept, mode, needle, backend="sqlite_like"):
     return f"{column} LIKE ? COLLATE NOCASE ESCAPE '\\'", [pattern]
 
 
+def _alert_entities(alert):
+    """(kind, value) candidates of an alert for analyst label lookups."""
+    fields = (alert.get("detection_evidence") or {}).get("fields") or {}
+    out = []
+    source = alert.get("source_ip") or ""
+    try:
+        out.append(("ip", str(ipaddress.ip_address(source))))
+    except ValueError:
+        if source and source != "-":
+            out.append(("host", source))      # e.g. telemetry alerts name the host
+    if fields.get("host.name"):
+        out.append(("host", fields["host.name"]))
+    if fields.get("user.name"):
+        out.append(("account", fields["user.name"]))
+    return out
+
+
+def _attach_entity_labels(conn, rows):
+    """Add ``entity_labels`` (display-only analyst labels) to each alert row."""
+    import entity_labels
+    wanted = {id(row): _alert_entities(row) for row in rows}
+    found = entity_labels.lookup(conn, [pair for pairs in wanted.values() for pair in pairs])
+    for row in rows:
+        labels = []
+        for kind, value in wanted[id(row)]:
+            label = entity_labels.label_for(found, kind, value)
+            if label and label not in labels:
+                labels.append(label)
+        row["entity_labels"] = labels
+
+
+def _log_entities(row):
+    """{column: (kind, value)} for the Log Search cells that can carry a label."""
+    out = {}
+    for column, value in (("source", row.get("endpoint_ip") or row.get("source_ip")),
+                          ("destination", row.get("destination"))):
+        try:
+            out[column] = ("ip", str(ipaddress.ip_address(str(value or "").strip())))
+        except ValueError:
+            pass
+    if row.get("hostname") and row["hostname"] != "-":
+        out["host"] = ("host", row["hostname"])
+    return out
+
+
+def _source_for_name(text):
+    """Source key named or aliased ``text`` on the Log sources page, or None."""
+    import source_properties
+    try:
+        conn = get_conn()
+    except Exception:
+        return None
+    try:
+        return source_properties.resolve(source_properties.all_properties(conn), text)
+    except Exception:
+        return None
+    finally:
+        conn.close()
+
+
+def _attach_log_source_names(conn, rows):
+    """Add ``log_source`` {name, aliases, tags} to rows whose sender has details (one read per page)."""
+    import source_properties
+    found = source_properties.all_properties(conn)
+    if not found:
+        return
+    for r in rows:
+        props = source_properties.display(found, r.get("peer_ip") or r.get("source_ip"))
+        if props:
+            r["log_source"] = props
+
+
+def _attach_log_entity_labels(conn, rows):
+    """Add ``entity_labels`` {column: label} to Log Search rows (one lookup per page)."""
+    import entity_labels
+    wanted = {id(r): _log_entities(r) for r in rows}
+    found = entity_labels.lookup(conn, [pair for cells in wanted.values() for pair in cells.values()])
+    if not found:
+        return
+    for r in rows:
+        labels = {column: entity_labels.label_for(found, *pair) for column, pair in wanted[id(r)].items()}
+        labels = {k: {"label": v["label"], "criticality": v["criticality"], "owner": v["owner"]}
+                  for k, v in labels.items() if v}
+        if labels:
+            r["entity_labels"] = labels
+
+
+def _field_relation(names=None):
+    """``log_fields`` or the JSONB field view (see field_rows); both constants."""
+    if _db_config().get("backend") != "postgres":
+        return "log_fields"
+    return field_rows.cached_relation(get_conn, names)
+
+
 def _alias_match_clause(concept, mode, needle, aliases, backend="sqlite_like", bounds=("", "")):
     if not aliases:
         return "", []
@@ -952,7 +1060,8 @@ def _alias_match_clause(concept, mode, needle, aliases, backend="sqlite_like", b
                 time_params.append(value)
         if dates:
             temporal = " AND ((" + " AND ".join(dates) + ") OR hf.event_time='-infinity'::timestamptz)"
-    return (f"EXISTS (SELECT 1 FROM log_fields hf WHERE hf.log_id=l.id{temporal} "
+    relation = _field_relation(aliases)
+    return (f"EXISTS (SELECT 1 FROM {relation} hf WHERE hf.log_id=l.id{temporal} "
             f"AND hf.field IN ({ph}) AND {pred})"), time_params + list(aliases) + pp
 
 
@@ -1008,17 +1117,32 @@ def _build_log_query(args, select_cols, search_backend=None, *, id_event_times=N
             entity_ip = str(ipaddress.ip_address(entity_ip))
         except ValueError:
             raise ValueError("Choose a valid IP address") from None
-        entity_clause, entity_params = ai_soc._related_entities_predicate([entity_ip])
+        entity_clause, entity_params = ai_soc._related_entities_predicate(
+            [entity_ip], _field_relation(ai_soc._RELATED_IP_FIELDS))
         clauses.append(entity_clause)
         params.extend(entity_params)
     if peer:
+        wanted = []
         try:
             peer = str(ipaddress.ip_address(peer))
             peer_column = "l.peer_ip"
         except ValueError:
             peer_column = "(SELECT original.peer_ip FROM logs original WHERE original.id=l.id)" if pg else "l.peer_ip"
-        clauses.append("LOWER(COALESCE(NULLIF(" + peer_column + ",''),l.source_ip)) = ?")
-        params.append(peer.casefold())
+            # A source name or alias (Log sources page) also selects that source;
+            # the literal value still matches, so a connection name is never hidden.
+            resolved = _source_for_name(peer)
+            if resolved and resolved != peer.casefold():
+                wanted.append(resolved)
+        wanted.insert(0, peer.casefold())
+        if pg and peer_column == "l.peer_ip":
+            # The v2 view's peer_ip text carries a host prefix ("192.0.2.10/32");
+            # compare the native inet columns instead (indexed by idx_se_peer_ip_time).
+            clauses.append("(l.peer_ip_native = ?::inet OR (l.peer_ip_native IS NULL AND l.src_ip = ?::inet))")
+            params.extend([peer, peer])
+        else:
+            clauses.append("LOWER(COALESCE(NULLIF(" + peer_column + ",''),l.source_ip)) IN ("
+                           + ",".join("?" * len(wanted)) + ")")
+            params.extend(wanted)
     if ids:
         id_list = [int(i) for i in ids.split(",") if i.strip().isdigit()][:500]
         if id_list:
@@ -1198,7 +1322,41 @@ def _extraction_args(args):
     return fields, filters, sort, direction
 
 
+# All-history searches (PostgreSQL, newest first) look back in widening steps.
+# Matches in [now - step, newest] come first in the result order, so a step
+# that fills the page holds exactly the page an unbounded search would return,
+# while each step only reads the partitions it covers.
+HISTORY_STEP_HOURS = (24, 24 * 7, 24 * 30, 24 * 365)
+
+
+def _history_steps(args, select_sort_default):
+    """Return the 'from' values to try for an all-history newest-first search."""
+    from datetime import datetime, timedelta, timezone
+    if _db_config().get("backend") != "postgres":
+        return []
+    if args.get("from") or args.get("to") or args.get("ids") or not select_sort_default:
+        return []
+    if not hasattr(args, "copy"):
+        return []
+    now = datetime.now(timezone.utc)
+    return [(now - timedelta(hours=h)).isoformat() for h in HISTORY_STEP_HOURS]
+
+
 def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
+    """Search logs; all-history PostgreSQL searches widen in time steps."""
+    sort = (args.get("sort") or "").strip()
+    default_order = not sort.startswith("x_") and sort not in {
+        "received_at", "source_ip", "severity", "hostname", "app_name", "id"}
+    for since in _history_steps(args, default_order):
+        stepped = args.copy()
+        stepped["from"] = since
+        rows = _query_logs_window(stepped, limit, select_cols, sort_cap, offset)
+        if len(rows) >= limit:
+            return rows
+    return _query_logs_window(args, limit, select_cols, sort_cap, offset)
+
+
+def _query_logs_window(args, limit, select_cols, sort_cap=100000, offset=0):
     """Query logs with extracted-field support via the indexed log_fields
     table (materialized at ingest). Field filters become indexed JOINs;
     sorting fetches (id, value) pairs from the index (capped at sort_cap)
@@ -1220,9 +1378,8 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
         if search_backend == "postgres_v2" and args.get("ids"):
             ids = [int(i) for i in args["ids"].split(",") if i.strip().isdigit()][:500]
             if ids:
-                rows = conn.execute(
-                    "SELECT DISTINCT projection_time FROM logs WHERE id IN (" + placeholders(len(ids)) + ")", ids,
-                ).fetchall()
+                id_sql = "SELECT DISTINCT projection_time FROM logs WHERE id IN (" + placeholders(len(ids)) + ")"
+                rows = conn.execute(id_sql, ids).fetchall()   # placeholders only
                 if all(row["projection_time"] is not None for row in rows):
                     id_event_times = [row["projection_time"] for row in rows]
         base_sql, base_params = _build_log_query(
@@ -1295,7 +1452,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
                 pred, pp = _field_value_predicate("fe", "exact", value, backend=search_backend)
                 # The legacy fallback belongs to the old projection only.
                 bounds, times = _field_lookup_window(args, True)
-                fallback = f"l.id IN (SELECT fe.log_id FROM log_fields fe WHERE fe.field=? AND {pred}{bounds})"
+                fallback = f"l.id IN (SELECT fe.log_id FROM {_field_relation([name])} fe WHERE fe.field=? AND {pred}{bounds})"
                 legacy_values = [name] + pp + times
                 if negate:
                     sql_filter, params_filter = exact_match([{name: [value]}], fallback, legacy_values, exclude=True)
@@ -1314,7 +1471,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
                 pred, pred_params = _field_value_predicate("fx", spec2["mode"], spec2["needle"], backend=search_backend)
                 temporal, times = field_time("fx")
                 extra_where.append(
-                    "NOT EXISTS (SELECT 1 FROM log_fields fx WHERE fx.log_id = l.id "
+                    "NOT EXISTS (SELECT 1 FROM " + _field_relation([name]) + " fx WHERE fx.log_id = l.id "
                     + temporal + " AND fx.field = ? AND " + pred + ")")
                 extra_params.extend(times + [name] + pred_params)
             else:
@@ -1332,14 +1489,14 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
                     pred, pred_params = _field_value_predicate("fo", spec2["mode"], spec2["needle"], backend=search_backend)
                     temporal, times = field_time("fo")
                     or_group.append(
-                        "EXISTS (SELECT 1 FROM log_fields fo WHERE fo.log_id = l.id "
+                        "EXISTS (SELECT 1 FROM " + _field_relation([name]) + " fo WHERE fo.log_id = l.id "
                         + temporal + " AND fo.field = ? AND " + pred + ")")
                     or_group_params.extend(times + [name] + pred_params)
                 else:
                     alias = f"f{ji}"
                     temporal, times = field_time(alias)
                     pred, pred_params = _field_value_predicate(alias, spec2["mode"], spec2["needle"], backend=search_backend)
-                    join = (f"JOIN log_fields {alias} ON {alias}.log_id = l.id "
+                    join = (f"JOIN {_field_relation([name])} {alias} ON {alias}.log_id = l.id "
                             f"{temporal} AND {alias}.field = ? AND {pred}")
                     joins.append(join)
                     join_params.extend(times + [name] + pred_params)
@@ -1349,7 +1506,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
                         # are checked row by row on recent events only.
                         temporal, times = field_time("fc")
                         contains_probes.append(
-                            "EXISTS (SELECT 1 FROM log_fields fc WHERE fc.log_id = l.id"
+                            "EXISTS (SELECT 1 FROM " + _field_relation([name]) + " fc WHERE fc.log_id = l.id"
                             + temporal + " AND fc.field = ? AND strpos(fc.value_norm, ?) > 0)")
                         contains_probe_params.extend(times + [name, spec2["needle"]])
                     else:
@@ -1392,7 +1549,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
             temporal, times = field_time("sv")
             sv_sql = (f"SELECT l.id AS lid, sv.value AS sval FROM {relation} l "
                       + " ".join(joins)
-                      + " LEFT JOIN log_fields sv ON sv.log_id = l.id" + temporal + " AND sv.field = ?")
+                      + " LEFT JOIN " + _field_relation([name]) + " sv ON sv.log_id = l.id" + temporal + " AND sv.field = ?")
             sv_params = list(join_params) + times + [name]
             if combined_where:
                 sv_sql += " WHERE " + combined_where
@@ -1459,7 +1616,7 @@ def _query_logs_extracted(args, limit, select_cols, sort_cap=100000, offset=0):
             ph = placeholders(len(ids))
             fph = placeholders(len(fields))
             vals = {}
-            field_sql = ("SELECT log_id, field, value FROM log_fields WHERE log_id IN ("
+            field_sql = ("SELECT log_id, field, value FROM " + _field_relation(fields) + " WHERE log_id IN ("
                          + ph + ") AND field IN (" + fph + ")")
             time_sql, time_params = _field_lookup_window(args, pg)
             query = field_sql + time_sql            # placeholders and fixed fragments only
@@ -1581,21 +1738,33 @@ def api_logs():
         conn = get_conn()
         ph = placeholders(len(ids))
         wanted = ("endpoint_ip",) + _SUMMARY_FIELDS
-        field_sql = ("SELECT log_id, field, value FROM log_fields "
+        # Extra columns that a field reference table explains need the event's
+        # context (Windows/FortiGate, event ID) to pick the table; same query.
+        import field_reference
+        shown = {f.strip().lower() for f in (args.get("fields") or "").split(",") if f.strip()}
+        context_fields = field_reference.CONTEXT_FIELDS if shown & field_reference.reference_fields() else ()
+        wanted += tuple(f for f in context_fields if f not in wanted)
+        field_sql = ("SELECT log_id, field, value FROM " + _field_relation(wanted) + " "
                      "WHERE field IN (" + placeholders(len(wanted)) + ") AND log_id IN (" + ph + ")")
         per_log = {}
         time_sql, time_params = _field_lookup_window(args, pg)
         query = field_sql + time_sql                # placeholders and fixed fragments only
         for f in conn.execute(query, list(wanted) + ids + time_params).fetchall():
             per_log.setdefault(f["log_id"], {})[f["field"]] = f["value"]
-        conn.close()
         for r in rows:
             fields = per_log.get(r["id"], {})
             if fields.get("endpoint_ip"):
                 r["endpoint_ip"] = fields["endpoint_ip"]
+            if context_fields:
+                r["field_context"] = {k: fields[k] for k in context_fields if fields.get(k)}
             summary = _event_summary(fields)
             if summary:
                 r["summary"] = summary
+        try:
+            _attach_log_entity_labels(conn, rows)
+            _attach_log_source_names(conn, rows)
+        finally:
+            conn.close()
     if paged:
         result = dict(items=rows, has_more=has_more, next_offset=offset + len(rows), snapshot=snapshot,
                       sort_limit=100000 if (args.get("sort") or "").startswith("x_") else None)
@@ -1647,7 +1816,7 @@ def api_logs_facets():
                 if not field.strip() or len(field) > 60:
                     return jsonify(error="Field name must be 1–60 characters"), 400
                 sql = ("SELECT f.value_norm AS value, COUNT(DISTINCT l.id) AS count "
-                       "FROM security_event_logs l JOIN log_fields f ON f.log_id=l.id "
+                       "FROM security_event_logs l JOIN " + _field_relation([field]) + " f ON f.log_id=l.id "
                        "AND f.event_time IN (l.event_time,'-infinity'::timestamptz) "
                        "WHERE f.field=? AND f.value_norm IS NOT NULL" + bound
                        + " GROUP BY f.value_norm ORDER BY count DESC, f.value_norm LIMIT 200")
@@ -1757,11 +1926,13 @@ def api_alerts():
     # user-supplied value is in `params` and bound as a parameter.
     filter_sql = (" WHERE " + " AND ".join(where)) if where else ""
     query = "SELECT * FROM alerts" + filter_sql + " ORDER BY id DESC LIMIT ?"
-    conn = get_conn()
-    rows = [dict(r) for r in conn.execute(query, params + [limit]).fetchall()]
-    conn.close()
     import detection
-    rows = [detection.describe_alert(row) for row in rows]
+    conn = get_conn()
+    try:
+        rows = [detection.describe_alert(dict(r)) for r in conn.execute(query, params + [limit]).fetchall()]
+        _attach_entity_labels(conn, rows)
+    finally:
+        conn.close()
     if not group:
         return jsonify(rows)
 
@@ -1888,7 +2059,11 @@ def _workflow_request(body):
     requested = str(body.get("status") or "").strip().lower()
     if requested and requested not in ALERT_WORKFLOW_STATES:
         return None, (jsonify({"error": "invalid alert workflow status", "allowed": ALERT_WORKFLOW_STATES}), 400)
-    return {"requested": requested, "assignee_supplied": "assignee" in body,
+    try:
+        outcome = alert_workflow_mod.normalize_outcome(body.get("outcome"))
+    except ValueError as exc:
+        return None, (jsonify({"error": str(exc), "allowed": alert_workflow_mod.OUTCOMES}), 400)
+    return {"requested": requested, "outcome": outcome, "assignee_supplied": "assignee" in body,
             "shown_revision": body.get("evidence_revision"), "confirm_review": body.get("review_evidence") is True,
             "assignee": str(body.get("assignee") or "").strip()[:120],
             "note": str(body.get("note") or "").strip()[:2000]}, None
@@ -1897,36 +2072,48 @@ def _workflow_request(body):
 def _apply_alert_workflow(conn, row, req, actor, updated_at):
     """Apply one workflow change inside the caller's transaction.
 
-    Raises ValueError for a transition the workflow does not allow. Returns
-    (from_status, to_status, assignee).
+    Raises ValueError for a transition the workflow does not allow, and
+    OutcomeRequired when an alert enters resolved without an outcome. Returns
+    (from_status, to_status, assignee, outcome_changed).
     """
     current = alert_workflow_mod.normalize(row["workflow_status"])
     target = req["requested"] or current
     description = saac.review(row, req["requested"], target, req["shown_revision"],
                               req["confirm_review"], actor, updated_at)
     current, target = alert_workflow_mod.validate_transition(current, target)
+    previous_outcome = row["workflow_outcome"] or ""
+    outcome = alert_workflow_mod.next_outcome(current, target, req["outcome"], previous_outcome)
     if description is not None:
         conn.execute("UPDATE alerts SET description=? WHERE id=?", (description, row["id"]))
     new_assignee = req["assignee"] if req["assignee_supplied"] else (row["workflow_assignee"] or "")
-    resolution_note = req["note"] if req["note"] else (row["workflow_resolution_note"] or "")
+    # Only a move into resolved/closed records the resolution note; reopening
+    # clears it. Other notes live in the workflow history alone.
+    if target in alert_workflow_mod.DONE and target != current and req["note"]:
+        resolution_note = req["note"]
+    elif target not in alert_workflow_mod.DONE and current in alert_workflow_mod.DONE:
+        resolution_note = ""
+    else:
+        resolution_note = row["workflow_resolution_note"] or ""
     conn.execute(
         """UPDATE alerts
            SET workflow_status=?, workflow_assignee=?, workflow_updated_at=?,
-               workflow_updated_by=?, workflow_resolution_note=?
+               workflow_updated_by=?, workflow_resolution_note=?, workflow_outcome=?
            WHERE id=?""",
-        (target, new_assignee, updated_at, actor, resolution_note, row["id"]),
+        (target, new_assignee, updated_at, actor, resolution_note, outcome, row["id"]),
     )
-    if target != current or req["assignee_supplied"] or req["note"] or description is not None:
+    outcome_changed = outcome != previous_outcome
+    if (target != current or req["assignee_supplied"] or req["note"] or description is not None
+            or outcome_changed):
         note = req["note"]
         if description is not None:
             note = f"Reviewed evidence revision {req['shown_revision']}." + (f" {note}" if note else "")
         conn.execute(
             """INSERT INTO alert_workflow_events
-               (alert_id,at,actor,from_status,to_status,assignee,note)
-               VALUES (?,?,?,?,?,?,?)""",
-            (row["id"], updated_at, actor, current, target, new_assignee, note),
+               (alert_id,at,actor,from_status,to_status,assignee,note,outcome)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (row["id"], updated_at, actor, current, target, new_assignee, note, outcome),
         )
-    return current, target, new_assignee
+    return current, target, new_assignee, outcome_changed
 
 
 @app.route("/api/alerts/<int:alert_id>/workflow", methods=["POST"])
@@ -1943,8 +2130,12 @@ def api_alert_workflow_update(alert_id):
         conn.close()
         return jsonify({"error": "alert not found"}), 404
     try:
-        current, target, new_assignee = _apply_alert_workflow(
+        current, target, new_assignee, _ = _apply_alert_workflow(
             conn, row, req, auth.current_user() or "unknown", datetime.now(timezone.utc).isoformat())
+    except alert_workflow_mod.OutcomeRequired as exc:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": str(exc), "allowed_outcomes": alert_workflow_mod.OUTCOMES}), 400
     except ValueError as exc:
         conn.rollback()
         allowed = sorted(ALERT_WORKFLOW_TRANSITIONS.get(alert_workflow_mod.normalize(row["workflow_status"]), set()))
@@ -1954,7 +2145,7 @@ def api_alert_workflow_update(alert_id):
     updated = dict(conn.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone())
     conn.close()
     audit("alert_workflow_updated", target=f"alert:{alert_id}",
-          detail=f"{current}->{target}; assignee={new_assignee or '-'}")
+          detail=f"{current}->{target}; assignee={new_assignee or '-'}; outcome={updated.get('workflow_outcome') or '-'}")
     return jsonify(updated)
 
 
@@ -2002,8 +2193,11 @@ def api_alert_workflow_bulk():
         ids = list(dict.fromkeys(int(i) for i in raw_ids))
     except (TypeError, ValueError):
         return jsonify({"error": "ids must be integers"}), 400
-    if not (req["requested"] or req["assignee_supplied"] or req["note"]):
-        return jsonify({"error": "nothing to change: supply status, assignee or note"}), 400
+    if not (req["requested"] or req["assignee_supplied"] or req["note"] or req["outcome"]):
+        return jsonify({"error": "nothing to change: supply status, assignee, note or outcome"}), 400
+    if req["requested"] == "resolved" and not req["outcome"]:
+        return jsonify({"error": "Choose an outcome to resolve these alerts",
+                        "allowed_outcomes": alert_workflow_mod.OUTCOMES}), 400
     actor = auth.current_user() or "unknown"
     updated_at = datetime.now(timezone.utc).isoformat()
     conn = get_conn()
@@ -2015,11 +2209,12 @@ def api_alert_workflow_bulk():
                 skipped.append({"id": alert_id, "reason": "alert not found"})
                 continue
             try:
-                current, target, _ = _apply_alert_workflow(conn, row, req, actor, updated_at)
+                current, target, _, outcome_changed = _apply_alert_workflow(conn, row, req, actor, updated_at)
             except ValueError as exc:
-                skipped.append({"id": alert_id, "reason": str(exc)})
+                skipped.append({"id": alert_id, "reason": getattr(exc, "reason", str(exc))})
                 continue
-            (updated if (target != current or req["assignee_supplied"] or req["note"]) else unchanged).append(alert_id)
+            changed = target != current or req["assignee_supplied"] or req["note"] or outcome_changed
+            (updated if changed else unchanged).append(alert_id)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -2027,7 +2222,8 @@ def api_alert_workflow_bulk():
     finally:
         conn.close()
     audit("alert_workflow_bulk", target=f"alerts:{len(ids)}",
-          detail=f"status={req['requested'] or '-'}; updated={len(updated)}; unchanged={len(unchanged)}; skipped={len(skipped)}")
+          detail=f"status={req['requested'] or '-'}; outcome={req['outcome'] or '-'}; updated={len(updated)}; "
+                 f"unchanged={len(unchanged)}; skipped={len(skipped)}")
     return jsonify({"updated": updated, "unchanged": unchanged, "skipped": skipped})
 
 
@@ -2687,17 +2883,25 @@ def api_ioc_explore():
                 raise ValueError
         except ValueError:
             return jsonify(error="Invalid match cursor"), 400
-        # Limit the historical rows examined per request on both schema 45 backends.
-        rows = conn.execute("""SELECT id, ioc_id, log_id, matched_at FROM ioc_matches
-                               WHERE id<? ORDER BY id DESC LIMIT 500""", (before,)).fetchall()
+        # This indicator's matches, newest first, through idx_ioc_matches_ioc.
+        rows = conn.execute("""SELECT id, ioc_id, log_id, matched_at, evidence FROM ioc_matches
+                               WHERE ioc_id=? AND id<? ORDER BY id DESC LIMIT 500""",
+                            (indicator["id"], before)).fetchall()
         matches = []
         for row in rows:
-            if row["ioc_id"] == indicator["id"]:
-                item = dict(row)
-                item["evidence"] = quality.get(conn, quality.evidence_key(row["log_id"], row["ioc_id"])) or None
-                if item["evidence"] and item["evidence"].get("match_id") != row["id"]:
-                    item["evidence"] = None
-                matches.append(item)
+            item = {key: row[key] for key in ("id", "ioc_id", "log_id", "matched_at")}
+            try:
+                evidence = json.loads(row["evidence"]) if row["evidence"] else None
+            except ValueError:
+                evidence = None
+            if evidence is None:     # recorded by an earlier release, not yet moved by owner setup
+                evidence = quality.get(conn, quality.evidence_key(row["log_id"], row["ioc_id"])) or None
+            if evidence is not None:
+                evidence["match_id"] = row["id"]
+                if evidence.get("ioc_id") not in (None, row["ioc_id"]):
+                    evidence = None
+            item["evidence"] = evidence
+            matches.append(item)
         if request.path.endswith(".csv"):
             import csv
             import io
@@ -3474,9 +3678,8 @@ def api_log_fields(log_id):
     live message extraction only if no stored fields exist (e.g. old rows
     ingested before field extraction ran)."""
     conn = get_conn()
-    rows = conn.execute(
-        "SELECT field, value FROM log_fields WHERE log_id=? ORDER BY field",
-        (log_id,)).fetchall()
+    fields_sql = "SELECT field, value FROM " + field_rows.relation(conn) + " WHERE log_id=? ORDER BY field"
+    rows = conn.execute(fields_sql, (log_id,)).fetchall()
     fields = {r["field"]: r["value"] for r in rows}
     if not fields:
         # fallback: re-extract from the message for rows with no stored fields
@@ -3902,6 +4105,46 @@ def api_capacity_benchmark():
         conn.close()
 
 
+def _field_rows_view(conn):
+    policy = field_rows.load(conn, fresh=True)
+    return {"backend": _db_config().get("backend", "sqlite"),
+            "enabled": policy["enabled"], "fields": policy["fields"],
+            "reads_from_copy": policy["reliable"] is not None,
+            "core_fields": sorted(field_rows.CORE_FIELDS),
+            "usage": field_rows.usage(conn)}
+
+
+@app.route("/api/field-rows", methods=["GET"])
+@admin_required
+def api_field_rows():
+    conn = get_conn()
+    try:
+        return jsonify(_field_rows_view(conn))
+    finally:
+        conn.close()
+
+
+@app.route("/api/field-rows", methods=["POST"])
+@admin_required
+def api_field_rows_set():
+    """Change which fields are stored as rows; audited in the same transaction."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
+        return jsonify(error="Send enabled (true or false) and a list of field names"), 400
+    conn = get_conn()
+    try:
+        policy = field_rows.save(conn, body["enabled"], body.get("fields", []))
+        _write_audit(conn, "field_row_policy_changed", field_rows.KEY,
+                     f"enabled={policy['enabled']}; fields={len(policy['fields'])}")
+        conn.commit()
+        return jsonify(_field_rows_view(conn))
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+
+
 @app.route("/api/ingest-settings", methods=["POST"])
 @admin_required
 def api_ingest_settings_set():
@@ -4023,6 +4266,9 @@ def _register_split_blueprints():
     from web_blueprints import workflow as workflow_routes
     from web_blueprints import probes as probe_routes
     from web_blueprints import site_access as site_access_routes
+    from web_blueprints import alert_workspace as alert_workspace_routes
+    from web_blueprints import soc_metrics as soc_metrics_routes
+    from web_blueprints import entities as entity_routes
     import dashboard_connector
 
     services = SimpleNamespace(
@@ -4034,7 +4280,7 @@ def _register_split_blueprints():
     )
     for module in (ai_routes, db_health_routes, user_routes, report_routes,
                    ticket_routes, feed_routes, detection_routes, workflow_routes, probe_routes,
-                   site_access_routes):
+                   site_access_routes, alert_workspace_routes, soc_metrics_routes, entity_routes):
         module.configure(services)
         app.register_blueprint(module.bp)
 

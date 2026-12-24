@@ -1,5 +1,368 @@
 # AI Handover Prompt - mini-SIEM
 
+## Log Search field reference popover — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+The user asked to merge two designs: a field reference popover feature brief
+(8 tables) and a Windows logon type popover spec. Implemented generically:
+- **Data:** `field_reference.py` holds the 8 tables, canonical values and a
+  context per table (windows / fortigate / numeric). Optional `events` lets
+  `status` mean Kerberos in 4768–4772 and NTSTATUS elsewhere.
+- **Markup:** `templates/includes/field_reference.html` is one shared
+  `popover="manual"` panel, server-rendered, included in index.html. The
+  Jinja global and context come from web_blueprints/workflow.py.
+- **Behaviour:** `static/field_reference.js` uses event delegation and opens
+  on hover (not touch), focus or click. It closes 160 ms after leaving, on
+  Esc, outside pointerdown, resize or page scroll. Placement goes below,
+  flips above, and when neither side fits takes the roomier side with a
+  capped height. It also highlights the current row, sets aria-expanded and
+  aria-current, and exposes `MS.fieldRef.trigger()` for Log Search's
+  fieldRow.
+- **Styles:** in static/app.css (dashed outline, ? badge, solid and filled
+  when active, green current row), using theme tokens for dark mode.
+
+Deviations from the spec, found in browser testing:
+- scrolls within 250 ms of opening reposition instead of closing, because
+  focusing an off-screen trigger scrolls it into view;
+- Esc returns focus to the trigger only when focus was in the panel,
+  without reopening it.
+
+Tests: tests/test_field_reference.py, plus 23 browser checks (including
+hostile-value escaping). Not included: external KB links (spec optional).
+
+Follow-up: extra result columns get triggers too.
+- `/api/logs` adds `field_context` (field_reference.CONTEXT_FIELDS) per row
+  in the existing per-page field query, only when a shown column is in
+  `reference_fields()`.
+- `xcells` in index.html merges the row's `extracted` and `field_context`
+  values to pick each row's table.
+- 9 more browser checks; start-guard proof refreshed for dashboard.py;
+  802 tests passed with PostgreSQL.
+
+## Source names, aliases and tags — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+User request: edit source properties (name, alias names, tags) under /sources.
+`source_properties.py`: one `app_config` row per source
+(`source_properties_v1:<ingest_journal.source_key>`). Validation: name ≤80,
+≤10 aliases, ≤10 lower-case tags. A name or alias may identify one source only.
+Empty values delete the row.
+Routes in web_blueprints/workflow.py: `GET /api/sources/properties` (all
+non-site roles) and `PUT` (admin via the default auth write guard; audited).
+Sources page: name/aliases/tags in the Source column, "Edit details" dialog
+(MS.form), and a filter on all of them. Display only: no effect on receive,
+storage, ownership or detection. Not yet shown in Log Search or alerts (a
+possible follow-up). Tests: tests/test_source_properties.py; browser-checked
+as admin and viewer.
+
+Follow-up (same day): names shown elsewhere.
+- **Log Search:** `log_source` is attached to each row (one read per page,
+  `dashboard._attach_log_source_names`). The cell shows the name over the
+  address. The `peer` filter also matches a name or alias
+  (`_source_for_name`), keeping the literal value.
+- **Alert investigation page:** `reported_by` in the summary JSON (distinct
+  senders of up to 2000 evidence events, top 10, with names), included in the
+  markdown hand-off. The Linked events table gained a Log source column.
+
+Root-cause fix found on the way: the PostgreSQL view `security_event_logs`
+exposed `source_ip`/`peer_ip` as `inet::text` ("192.0.2.10/32"). That broke:
+- the `peer` IP filter (Sources → View logs found nothing on PostgreSQL);
+- analyst labels in Log Search;
+- display.
+
+The view now uses `host()`, re-applied by owner setup. The PostgreSQL IP peer
+filter compares the indexed native inet columns.
+`source_properties.sender_key` also accepts a full host prefix. Start-guard
+proof refreshed for dashboard.py. 796 tests passed with PostgreSQL.
+
+## Two-host qualification runner — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+`tools/two_host_qualification.py` + TWO_HOST_QUALIFICATION.md: guided,
+observe-only runner for the B5 Probe handover (fence, reboot, import and
+replay exactly once, Central revocation and exactly-once delivery, release)
+and the Central restore on a second host (recovery_check verdict, services,
+spool drained, archive, RTO from the operator's outage start, RPO). Per-host
+evidence files are hash-chained; `summarize` requires distinct machine IDs per
+role and emits a release-gate `backup_restore` entry. System access is behind
+a `Host` class; tests fake it (tests/test_two_host_qualification.py).
+Competing reader/writer and kill-during-import remain manual observations.
+Nothing here replaces running it on two real hosts.
+
+## D5 process tree — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+`process_tree.py` and `/api/process-tree/<log_id>` (entities blueprint):
+parent chain and children of a process-creation event on the same host, by
+Sysmon GUID or 4688 PID (marked; PID reuse ends a process's ownership), with
+bounds. "Process tree" panel on the alert investigation page for process
+alerts. Tests: tests/test_process_tree.py (GUID tree, PID reuse and host
+isolation, bounds, API roles) and a PostgreSQL test; browser-checked.
+782 passed with PostgreSQL.
+
+## Combined recovery check — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+`tools/recovery_check.py`: read-only check of a restored Central (database,
+ingest spool, archive) with a JSON verdict READY / READY_AFTER_REBIND /
+BLOCKED: schema version, replay split (new vs already stored by receipt),
+receipt conflicts, records older than receipt retention, listener running,
+archive segment checksums, per-Probe last committed event (resend point), RPO
+and per-check timings. Found while building it: a spool copied next to a new
+or renamed database is refused by the listener (journal_identity); the tool's
+`--rebind-journal` rebinds it under the listener locks when nothing blocks and
+records `journal_rebinds`. Documented in INSTALLATION.md. Tests:
+tests/test_recovery_check.py and a PostgreSQL restore-into-new-database test;
+777 passed with PostgreSQL. Separate-host execution is still the E2 gate.
+
+## B3 IOC and playbook distribution — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+Rule packages may now carry `iocs` and `playbooks` validated exactly as the
+R49 Probe's `b3_engine.validate_profile` (2026-12-12 working tree):
+`probe_rule_packages.validate_iocs/validate_playbooks`. New admin export
+`GET …/rule-packages/ioc-entries?ids=` turns Central IOCs into Probe entries
+(stable uuid5 per IOC, canonical times; indefinite suppressions skipped).
+`probe_findings` accepts `ioc` and `correlation` findings that match the
+issued package (`_in_package`), per-kind decision and coverage rules from the
+Probe contract, stored as `verified: false`; `detection` findings and the
+correlation publication payload stay refused. Package cap stays 32 KB.
+Tests in tests/test_probe_deployment_findings.py; 771 passed with
+PostgreSQL. Start-guard proof refreshed for probe_findings.py,
+probe_rule_packages.py and web_blueprints/probes.py.
+
+## B3 summary-only findings — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+Owner supplied `R49-2026-12-12-Next-Chat-Complete-Handover-NO-GO.zip`
+(SHA-256 `26074466…`), a handover bundle whose source tree
+(`adb47e73…`, 763 files) is one day older than the pinned `c3c08b95…` and not
+the same file; 13 of 15 shared sensor_probe modules match the repo, 2 differ.
+Owner chose to use it as a contract reference. `probe_findings.py` now also
+accepts summary-only built-in findings (no evidence references), checked
+against the issued package and stored as `verified: false`; ioc, correlation,
+detection kinds and correlation publication stay refused because Central
+packages carry built-in rules only. The Probe kit builder still requires the
+pinned ZIP. Start-guard proof refreshed for probe_findings.py.
+
+## Remaining roadmap extras — 2026-12-23 (cloud session, branch claude/test-onxon1)
+
+Rebuilt after the session moved to a new machine (uncommitted work was lost);
+each item committed on its own:
+- Noisy-rule threshold is an administrator setting on SOC Metrics
+  (`soc_metrics_noisy_v1`, audited).
+- AI triage gets compact entity profiles once per run
+  (`entity_context.ai_lines`: counts and signals only, redaction-safe).
+- Log Search cells show analyst labels and profile links (`/api/logs` →
+  `entity_labels`).
+- Ticket templates accept `{{handoff_summary}}` (stable parts only;
+  `alert_handoff.py`, which now also holds the alert context helper).
+Tests: 769 passed with PostgreSQL 16; static scan 0 HIGH. Start-guard proof
+refreshed for dashboard.py. Roadmap code items are now done; what remains is
+Probe Track B (needs the R49 ZIP) and live qualification on target hosts.
+
+## Branch review fixes — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+Code review of the whole branch found four issues, all fixed with tests:
+- PowerShell reassembly committed on every Windows event (and failed in the
+  capacity benchmark); it now does nothing unless the event is a fragment.
+- The alert timeline's 500-entry cap could cut status changes and notes on
+  busy alerts; event receipts are now summarised (first/last 25) and history is
+  never dropped.
+- A reindex started within the field-policy cache lifetime after disabling the
+  allow-list could clear the "rows incomplete" marker too early; the policy now
+  records `saved_at` and the marker clears only for passes started after
+  every cache has expired.
+- `event_work.verify_privileges` (both checkers) now verifies `entity_labels`:
+  everyone reads, only the dashboard writes; a widened grant is reported.
+
+## Analyst entity labels — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`entity_labels` table and module: one label per IP/host/account with
+importance, owner and note; display-only. Edited on the entity profile page
+(analysts/admins; `auth.py` soc set gained `entities.set_label` and
+`entities.delete_label`; audited). PostgreSQL boundary: dashboard role writes,
+all read (tested). Shown in the profile header, alert queue rows, drawer and
+investigation page entities, hand-off summary, and the AI triage prompt (label
+and importance only; "; " separator survives strict redaction while the
+entity value is redacted — tested). `/context` entities now carry `label`;
+callers comparing whole entity dicts were updated. Start-guard proof refreshed
+for auth.py, dashboard.py and db.py.
+
+## 13.4 entity profiles — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`/entity` and `GET /api/entities/<kind>/<value>` for ip, host and account:
+first/last seen, events per day, senders, values seen together, related
+alerts, threat intelligence (IP), and plain signals (new, open alerts, threat
+intel, spread). On request only, capped at 50,000 events and 20,000 alerts
+scanned, 5 s per section on PostgreSQL. New `idx_se_user_lower_time`. Shared
+fixture `tests/entity_fixture.py`; SQLite and PostgreSQL profiles identical;
+browser-checked. Analyst labels not built (owner decision). Details in
+ENTITY_CONTEXT_MODEL.md. All four 13.x items from the drafts are now done
+except labels.
+
+## 13.6 SOC metrics — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`/soc-metrics` and `GET /api/soc/metrics?window=7d|30d|90d` (analysts/admins,
+60 s cache per window). `soc_metrics.compute` holds every definition:
+volume per day/severity, open backlog by status and age (current state), time
+to acknowledge/resolve (first transition, median and p90), outcomes, per-rule
+effectiveness with a noisy mark (≥20 resolved with outcome, ≥80% false
+positive or benign), workload per assignee, SAAC re-notifications. Shared
+fixture `tests/soc_metrics_fixture.py`; PostgreSQL and SQLite results are
+identical. Browser-checked in both themes. Speed at 100k alerts not measured.
+
+## 13.3 alert investigation workspace — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+`/alerts/<id>` (new blueprint `web_blueprints/alert_workspace.py`, template,
+`static/alert_workspace.js`), opened from the alert queue drawer. APIs:
+`/api/alerts/<id>/evidence-events` (50 per page, archived IDs marked),
+`/timeline` (logs, workflow history, audit_log evidence merges and ticket
+delivery, AI triage; new `idx_audit_target`), `/pivots` (existing bounded
+investigations, alert window, only the alert's own entities), `/summary`
+(Markdown/JSON hand-off, IDs and matched values only). Fixed: a plain note no
+longer overwrites `workflow_resolution_note`. Site viewers are denied by
+`auth.py` as for all global alert views. Alerts nav item stays highlighted on
+the page. Tests: tests/test_alert_workspace.py, PostgreSQL test, browser check
+(13 checks, desktop and phone). Details and deviations in INVESTIGATION_WORKSPACE.md.
+
+## Alert outcome — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+First step of the 13.x drafts. `alerts.workflow_outcome` and
+`alert_workflow_events.outcome` (owner DDL in `ensure_alert_workflow_schema`,
+no new migration number). `alert_workflow.next_outcome` is the rule: required
+on entering resolved (400 otherwise; bulk takes one outcome), kept on close,
+correctable while resolved/closed, cleared on reopen with history kept. UI asks
+for it in the alert queue drawer and bulk bar and the dashboard's single/group
+status menus (`MS.outcomeField`; `MS.form` gained `required`). Fixed: the
+drawer's form CSS ignored `hidden` on labels. Tests: tests/test_alert_outcome.py,
+PostgreSQL upgrade + API test, updated workflow tests and UI fakes, browser
+check. Old resolved alerts keep an empty outcome (counted as unknown).
+
+## 13.x draft specs — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+Drafted alert-centered specs replacing the case-based stubs (no in-product
+cases, per ROADMAP 13.2): INVESTIGATION_WORKSPACE.md (13.3),
+ENTITY_CONTEXT_MODEL.md (13.4), SOC_METRICS_DASHBOARD.md (13.6), and a
+boundary/handoff note in SOC_CASE_WORKFLOW.md (13.2). 13.5 was rule
+management, done under P14. Found while drafting: alerts have no outcome
+(true/false positive), so a false-positive rate is impossible today; a plain
+note overwrites `workflow_resolution_note`; PostgreSQL has no index on
+`security_events.user_name`. Each spec ends with owner questions. Nothing is
+implemented yet.
+
+## Field row allow-list — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+- Measured: `log_fields` ≈ 8.6 KB/event (40 fields) vs 3.4 KB projection and
+  1.3 KB raw, about two thirds of storage. Optional allow-list, off by default,
+  PostgreSQL only (`field_rows.py`, app_config `field_row_policy_v1`, admin
+  API `/api/field-rows`, Settings → Field storage). Writes rows only for
+  listed + `CORE_FIELDS` (case-insensitive) in `normalize.write_fields`.
+- Readers never assume rows: every `log_fields` reader in dashboard, ai_soc,
+  correlations, attack_inventory, workflow and the rule-field picker uses
+  `field_rows.relation()`, which returns `log_fields` or the new
+  `event_field_values` view (from `security_events.fields`, created with the
+  projection DDL, so owner setup and upgrade apply it). `reliable` (the
+  intersection of kept sets ever enabled) survives disabling; a full reindex
+  with the list off clears it. A damaged policy writes all rows and reads the
+  copy. Details in POSTGRES_SEARCH.md.
+- Tests: tests/test_field_rows.py, PostgreSQL integration test through the
+  dashboard API (before/during/after, prefix/contains/exact/exclusion/sort,
+  display, detail, picker, reindex). Browser check of the settings section.
+  Not measured at scale: search speed on unlisted fields.
+
+## Split PowerShell script blocks, PRAGMA helper — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+- D5: PowerShell 4104 blocks split over several events are reassembled in the
+  rules stage (`script_assembly.py`, table `script_fragments`, created by
+  `event_work.schema_statements` so owner setup and the upgrade refresh apply
+  it; no new migration number). Written in each event's own rules transaction,
+  so a failed event rolls back its fragment. Last missing part runs managed
+  rules once on the joined text; alert links all fragments; rules that matched
+  a fragment and windowed rules are not raised again. PostgreSQL: advisory xact
+  lock per block; ingest gets INSERT/DELETE, others SELECT only;
+  `event_work.verify_privileges` (used by both checkers) verifies it. Bounds
+  and expiry in DETECTION_RULE_MANAGEMENT.md. Needs real multi-part samples.
+- Static scan 8 HIGH -> 0: SQLite PRAGMA tuning goes through an allow-listed
+  integer helper (`db._set_int_pragma`). Start-guard proof refreshed for db.py.
+- Not done, needs a decision: replacing `secretbox.py` with AES-GCM/Fernet
+  means a required `cryptography` dependency, against the zero-dependency rule
+  stated in secretbox.py/requirements.txt.
+
+## IOC match evidence, strict CSP, dark-mode panels — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+- IOC write amplification: per-hit evidence moved from `app_config` rows
+  (`ioc_match_evidence_v1:<log>:<ioc>`) into `ioc_matches.evidence`. Owner
+  setup (`db.ensure_ioc_match_evidence_schema`, also run by
+  `tools/postgres_upgrade_existing.py`) adds the column, moves legacy rows and
+  deletes them, adds a partial unique index `(log_id, ioc_id) WHERE evidence IS
+  NOT NULL` and `(ioc_id, id)` for the explorer. One insert per hit (plus one
+  update on alert promotion) instead of an extra config upsert; the explorer is
+  a keyset scan on `ioc_id`. No new migration number.
+- Strict CSP: `script-src 'self' 'nonce-…'` per request, no unsafe-inline/eval.
+  All 11 inline scripts carry the nonce; the 20 inline `onclick` handlers became
+  `data-action` + `MS.registerActions`. SECURITY_HARDENING.md updated;
+  `tests/test_strict_csp.py` guards it. Chromium check: 13 pages load without
+  CSP/script errors, converted actions work, an injected `onerror` is blocked.
+- Dark mode: 18 hard-coded `background:#fff` in index/threatintel/setup/
+  correlate/health/ai now use `var(--panel)` (unchanged in light mode). Closes
+  both follow-ups listed under the 2026-10 UI section.
+- Start-guard proof refreshed for dashboard.py and db.py — review before merge.
+
+Validation: 703 passed, 1 skipped with PostgreSQL 16 (29 integration); static
+scan 8 HIGH (pre-existing). No load benchmark.
+
+Still open, not code-only: Probe Track B remaining B3 kinds/activation need the
+owner's R49 source ZIP (not in the repo); B5/B6 and Track A managed delivery
+are two-host Linux qualification; 13.3–13.6 have no spec; P11 needs the
+target server. (Field-table allow-list: done later the same day, see above.)
+
+## Test suite green — 2026-12-22 (cloud session, branch claude/test-onxon1)
+
+All 35 failing tests resolved; see TESTING.md "Suite aligned with the source
+baseline" for the per-test list. Every failure traced to work dropped by the
+2026-09-10 baseline reset (5e38b53). Tests of removed features were retired;
+tests whose rule still applies were rewritten against the current API; two
+real gaps were fixed in code (SQLite field writes batched with executemany;
+reindex batches its DELETE/INSERT per batch). Dead `_domain_suffixes` helper
+removed. Result: 671 passed without PostgreSQL; 699 passed, 1 skipped (opt-in
+live OpenAI) with PostgreSQL 16; static scan 8 HIGH. ROADMAP E4 wording now
+names `log_sites`. P12's "clean source gates / full pytest collection" item is
+met for this source; live qualification remains.
+
+## Review fixes on schema 45 — 2026-12-21 (cloud session, branch claude/test-onxon1)
+
+From the 2026-12-16 review of 28e706a. No new migration number; owner setup
+and `tools/postgres_upgrade_existing.py` re-apply the idempotent DDL.
+
+- Site workspace no longer scans `ingest_receipts` (no usable index, grew
+  forever). New `log_sites(log_id, site_id, received_at, committed_at,
+  receipt_id, payload_sha256)`, written in the Probe commit transaction,
+  indexed `(site_id, log_id, received_at)`. Search is one index range scan per
+  site; evidence and alert checks are primary-key lookups. Owner setup fills it
+  once from earlier Probe receipts. It is also the permanent Probe proof of
+  origin (PROBE.md, SITE_ACCESS.md updated).
+- Receipts are kept 30 days (`event_work.RECEIPT_RETENTION_DAYS`) with an
+  index on `committed_at`. PostgreSQL: SECURITY DEFINER
+  `minisiem_prune_ingest_receipts`, EXECUTE for maintenance only, called by the
+  daily partition maintenance job; both privilege checkers verify it. SQLite:
+  Dashboard `ReceiptRetention` worker. INGEST.md states the one replay edge
+  (Listener down >30 days with a committed, unacknowledged batch).
+- Re-applied the 2026-11-14 fixes that were not in main: non-blocking source
+  summary trigger (deadlock reproduced before, gone after), device-keyed silent
+  sources with maintenance pruning, full-window playbooks with coverage, and
+  stepped all-history search.
+- Work queue layout unchanged on purpose: measured on PostgreSQL 16 over
+  insert/three updates/delete, moving the JSON out of line (no effect below
+  ~2 KB rows) or into a separate table (-38% to +21% WAL depending on size)
+  gave no consistent gain. Full-page writes and index entries dominate.
+- Unknown account roles now fail closed (403, session cleared) instead of
+  being read as viewer. Bulk workflow skips say "is closed; cannot move to
+  acknowledged" again; single changes say "Alert is new and cannot move to
+  closed". Ticket confirmation uses MS.form instead of native prompt().
+- Static scan back to 8 HIGH (pre-existing db.py); SQL text is built in
+  variables/constants before execute(). Release proof
+  `dashboard-start-compat.json` refreshed for changed protected files — review
+  before merging, since it approves them for guarded Dashboard start.
+
+Validation: full suite 35 failed / 658 passed vs 40 / 641 on 28e706a; all 35
+remaining failures pre-existing, the restore/workflow/prompt/notification
+tests fixed. PostgreSQL 16 integration 28 PASS (incl. a pre-existing failure
+fixed: missing init_auth). No load benchmark.
+
 ## Track B5 host isolation and pending work
 
 The pinned Intelligent kit now includes a separate Linux B5 controller and
@@ -1035,9 +1398,8 @@ Reworked all 10 Flask templates onto one shell and fixed two UI bugs.
 - No external/CDN deps; element IDs and page scripts unchanged (behavior
   preserved). pytest unchanged at 243 passed / 38 pre-existing failures.
 
-Follow-ups not done: externalize per-page inline `<script>` blocks to allow a
-strict `script-src` CSP; move a few sub-element hardcoded light hex in secondary
-pages to vars for perfect dark-mode tint.
+Follow-ups (strict `script-src` CSP; hard-coded light panel backgrounds) were
+done on 2026-12-22 — see the entry at the top.
 
 ## Managed detection + process execution monitoring — 2026-10-15
 

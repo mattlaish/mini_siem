@@ -45,116 +45,21 @@ def _query_helpers():
     return ns
 
 
-def test_text_search_environment_override(monkeypatch):
-    cfg = {"backend": "sqlite", "text_search": "auto"}
-    monkeypatch.setenv("MINISIEM_TEXT_SEARCH", "like")
-    assert db.text_search_requested(cfg) == "like"
-    monkeypatch.setenv("MINISIEM_TEXT_SEARCH", "not-a-mode")
-    assert db.text_search_requested(cfg) == "auto"
-
-
-def test_postgres_auto_prefers_indexed_fts(monkeypatch):
-    class Conn:
-        backend = "postgres"
-
-    monkeypatch.setattr(
-        db,
-        "postgres_text_search_capabilities",
-        lambda _conn: {"fts_index": True, "trigram_extension": True, "trigram_index": True},
-    )
-    status = db.text_search_status(Conn(), {"backend": "postgres", "text_search": "auto"}, fresh=True)
-    assert status["engine"] == "postgres_fts"
-    assert status["accelerated"] is True
-
-
-def test_postgres_auto_falls_back_to_ilike_without_indexes(monkeypatch):
-    class Conn:
-        backend = "postgres"
-
-    monkeypatch.setattr(
-        db,
-        "postgres_text_search_capabilities",
-        lambda _conn: {"fts_index": False, "trigram_extension": False, "trigram_index": False},
-    )
-    status = db.text_search_status(Conn(), {"backend": "postgres", "text_search": "auto"}, fresh=True)
-    assert status["engine"] == "postgres_ilike"
-    assert status["accelerated"] is False
-
-
 def test_postgres_fts_sql_keeps_other_filters_conjunctive():
+    """Message words use the stored tsvector; other filters stay ANDed with it."""
     build = _query_helpers()["_build_log_query"]
     sql, params = build(
         Args({"q": "failed password", "source_ip": "10.0.0.5", "hostname": "DC01"}),
         "id, received_at, source_ip, hostname, destination, severity, message",
-        search_backend="postgres_fts",
+        search_backend="postgres_v2",
     )
-    assert "to_tsquery" in sql
-    assert "LOWER(source_ip) = ?" in sql
-    assert "LOWER(hostname) LIKE ?" in sql
-    assert " AND " in sql
-    assert params[0] == "'failed' <-> 'password'"
-
-
-def test_postgres_trigram_uses_ilike_contains_semantics():
-    build = _query_helpers()["_build_log_query"]
-    sql, params = build(
-        Args({"q": "PowerShell.exe,!debug"}),
-        "id, received_at, source_ip, hostname, destination, severity, message",
-        search_backend="postgres_trigram",
-    )
-    assert "message ILIKE ?" in sql
-    assert "message NOT ILIKE ?" in sql
-    assert params == ["%PowerShell.exe%", "%debug%"]
-
-
-def test_postgres_optional_search_ddl_is_once_per_process_and_uses_persisted_mode(monkeypatch):
-    calls = []
-    monkeypatch.setenv("MINISIEM_TEXT_SEARCH", "like")
-    monkeypatch.setattr(
-        db, "_ensure_postgres_text_search",
-        lambda _conn, mode="auto": calls.append(mode) or {"fts": True},
-    )
-    db._PG_SEARCH_INIT_DONE.clear()
-    cfg = {
-        "backend": "postgres",
-        "text_search": "fts",
-        "postgres": {"host": "db", "port": 5432, "dbname": "siem", "user": "u"},
-    }
-    conn = object()
-    db._ensure_postgres_text_search_once(conn, cfg)
-    db._ensure_postgres_text_search_once(conn, cfg)
-    assert calls == ["fts"]
-
-
-class _DDLConn:
-    def __init__(self):
-        self.sql = []
-    def execute(self, sql, params=()):
-        self.sql.append(sql)
-        return self
-    def commit(self):
-        pass
-    def rollback(self):
-        pass
-
-
-def test_postgres_search_ddl_respects_selected_mode():
-    like = _DDLConn()
-    assert db._ensure_postgres_text_search(like, "like") == {"skipped": True}
-    assert like.sql == []
-
-    fts = _DDLConn()
-    db._ensure_postgres_text_search(fts, "fts")
-    joined = "\n".join(fts.sql)
-    assert "idx_logs_message_fts" in joined
-    assert "pg_trgm" not in joined
-
-    trigram = _DDLConn()
-    db._ensure_postgres_text_search(trigram, "trigram")
-    joined = "\n".join(trigram.sql)
-    assert "pg_trgm" in joined
-    assert "idx_logs_message_trgm" in joined
-    assert "idx_logs_message_fts" not in joined
+    where = sql.split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
+    assert "l.message_terms @@ to_tsquery('simple',?)" in where
+    assert "l.src_ip = ?::inet" in where
+    assert "lower(l.hostname) LIKE ?" in where
+    assert " OR " not in where.replace(" OR l.", "")      # no clause is ORed with the message match
+    # Word / prefix-of-word search on the stored tsvector (POSTGRES_SEARCH.md).
+    assert params[0] == "failed:* & password:*"
 
 
 def test_sqlite_fts_builder_retains_prefix_match_contract():

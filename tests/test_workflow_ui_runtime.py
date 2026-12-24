@@ -17,20 +17,21 @@ def test_shared_dirty_guard_cancel_and_refresh_recovery():
     node_test(r'''
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const handlers={},elements={};
+const fire=(k,e)=>(handlers[k]||[]).forEach(fn=>fn(e));  // every listener, as in browsers
 function el(){return {children:[],textContent:'',append(x){this.children.push(x);},prepend(x){elements[x.id]=x;},replaceChildren(){this.children=[];},setAttribute(){}};}
 const body=el(),root={getAttribute(){return null;},setAttribute(){},removeAttribute(){}};
 let allowed=false;
 const s={URL,Map,Date,setTimeout(){},localStorage:{getItem(){return null;}},location:{href:'http://test/rules',pathname:'/rules',search:'',origin:'http://test'},
- window:{confirm(){return allowed;},addEventListener(k,fn){handlers[k]=fn;}},
- document:{documentElement:root,body,addEventListener(k,fn){handlers[k]=fn;},getElementById(id){return elements[id];},createElement:el,querySelector(){return body;}}};
+ window:{confirm(){return allowed;},addEventListener(k,fn){(handlers[k]=handlers[k]||[]).push(fn);}},
+ document:{documentElement:root,body,addEventListener(k,fn){(handlers[k]=handlers[k]||[]).push(fn);},getElementById(id){return elements[id];},createElement:el,querySelector(){return body;}}};
 vm.runInNewContext(fs.readFileSync(process.argv[1]+'/static/app.js','utf8'),s);
 const MS=s.window.MS;let dirty=true;MS.guardDraft(()=>dirty);
 const event=()=>({prevented:false,preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;}});
-let e=event();handlers.beforeunload(e);assert.equal(e.prevented,true);
+let e=event();fire('beforeunload',e);assert.equal(e.prevented,true);
 const link={href:'http://test/alerts',target:'',hasAttribute(){return false;}};
-e={...event(),target:{closest(){return link;}}};handlers.click(e);assert.equal(e.prevented,true);
+e={...event(),target:{closest(){return link;}}};fire('click',e);assert.equal(e.prevented,true);
 assert.equal(MS.confirmDiscard(true),false);allowed=true;assert.equal(MS.confirmDiscard(true),true);
-dirty=false;e=event();handlers.beforeunload(e);assert.equal(e.prevented,false);
+dirty=false;e=event();fire('beforeunload',e);assert.equal(e.prevented,false);
 (async()=>{s.fetch=async()=>({ok:true,json:async()=>({rows:[1]})});assert.equal((await MS.read('Logs','/logs')).rows.length,1);
 s.fetch=async()=>({ok:false,status:503});await assert.rejects(MS.read('Logs','/logs',undefined,()=>{}));assert.match(elements.refreshProblems.children[0].textContent,/Keeping the last displayed data/);
 s.fetch=async()=>({ok:true,json:async()=>({rows:[2]})});await MS.read('Logs','/logs');assert.equal(elements.refreshProblems.children.length,0);})().catch(e=>{console.error(e);process.exitCode=1;});
@@ -84,16 +85,16 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const src=fs.readFileSync(process.argv[1]+'/static/alerts.js','utf8');
 const code=src.slice(src.indexOf('  async function open(id)'),src.indexOf('  function save('));
 const controls=[{disabled:false},{disabled:false}],handlers={};
-const form={status:{value:'acknowledged'},assignee:{value:'draft-owner'},note:{value:'draft-note'},addEventListener(k,fn){handlers[k]=fn;},querySelectorAll(){return controls;}};
-const elements={aqForm:form,aqClose:{},aqDrawer:{hidden:true,innerHTML:''},aqWrap:{classList:{add(){},remove(){}}}};
+const form={status:{value:'acknowledged',addEventListener(){}},outcome:{value:''},assignee:{value:'draft-owner'},note:{value:'draft-note'},addEventListener(k,fn){handlers[k]=fn;},querySelectorAll(){return controls;}};
+const elements={aqForm:form,aqClose:{},aqOutcomeRow:{hidden:false},aqDrawer:{hidden:true,innerHTML:''},aqWrap:{classList:{add(){},remove(){}}}};
 let allow=false,rejectSave=null;
 const s={openId:null,drawerDirty:false,saving:false,canTriage:true,rows:[{id:1},{id:2}],PINNED:[],NEXT:{new:['acknowledged']},
  $:id=>elements[id],syncUrl(){},esc:v=>String(v??''),status:a=>a.workflow_status||'new',occurrences:()=>1,
- MS:{confirmDiscard:dirty=>!dirty||allow,label:x=>x,alertSeverity:x=>x,timeHTML:()=>'',fmtTime:()=>'',toast(){}},load:async()=>{},
+ MS:{confirmDiscard:dirty=>!dirty||allow,label:x=>x,alertSeverity:x=>x,timeHTML:()=>'',fmtTime:()=>'',toast(){},OUTCOMES:['true_positive']},load:async()=>{},
  api:async url=>url.endsWith('/workflow')?{alert:{id:1,severity:'warning',rule_name:'test',workflow_status:'new'},events:[]}:{alert:{id:1},events:[]},
  save:()=>new Promise((resolve,reject)=>{rejectSave=reject;})};
 vm.runInNewContext(code,s);
-(async()=>{await s.open(1);handlers.input();assert.equal(s.drawerDirty,true);const html=elements.aqDrawer.innerHTML;
+(async()=>{await s.open(1);assert.equal(elements.aqOutcomeRow.hidden,true);handlers.input();assert.equal(s.drawerDirty,true);const html=elements.aqDrawer.innerHTML;
 await s.open(2);assert.equal(s.openId,1);s.close();assert.equal(elements.aqDrawer.hidden,false);assert.equal(elements.aqDrawer.innerHTML,html);
 const save=form.onsubmit({preventDefault(){},target:form});assert.equal(s.saving,true);assert.equal(controls[0].disabled,true);s.close();await s.open(2);assert.equal(s.openId,1);
 rejectSave(new Error('synthetic write failure'));await save;assert.equal(s.saving,false);assert.equal(controls[0].disabled,false);assert.equal(form.note.value,'draft-note');assert.equal(s.drawerDirty,true);

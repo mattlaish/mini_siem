@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Alert #{{ alert_id }} — mini-SIEM{% endblock %}
+{% block page_title %}Alert investigation{% endblock %}
+{% block head %}
+<style>
+.aw-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:1100px){.aw-grid{grid-template-columns:minmax(0,1fr)}}
+.aw-grid .panel{margin:0}
+.aw-col{display:grid;gap:16px;min-width:0}
+.aw-dl{display:grid;grid-template-columns:minmax(90px,max-content) 1fr;gap:4px 12px;font-size:12.5px;margin:10px 0}
+.aw-dl dt{color:var(--ink-soft);font-family:var(--mono);font-size:11.5px}
+.aw-dl dd{margin:0;font-family:var(--mono);word-break:break-word}
+.aw-tl{list-style:none;margin:0;padding:0;font-size:12.5px}
+.aw-tl li{display:grid;grid-template-columns:minmax(120px,max-content) 1fr;gap:4px 12px;padding:6px 0;border-bottom:1px solid var(--line)}
+.aw-tl .k{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-soft)}
+.aw-tl .d{color:var(--ink-soft);word-break:break-word}
+.aw-ev{width:100%;border-collapse:collapse;font-size:12px}
+.aw-ev td,.aw-ev th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.aw-ev td.msg{font-family:var(--mono);word-break:break-word}
+.aw-pivot{border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0}
+.aw-pivot h3{font-size:13px;margin:0 0 6px;display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.aw-form{display:grid;gap:8px}
+.aw-form label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600}
+.aw-form label[hidden]{display:none}
+.aw-form select,.aw-form input,.aw-form textarea{font:inherit;font-weight:400;padding:7px 9px;border:1px solid var(--line);border-radius:6px}
+.aw-ai{white-space:pre-wrap;word-break:break-word;font-size:12.5px;max-height:420px;overflow:auto;background:var(--canvas);border-radius:6px;padding:10px}
+.aw-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.aw-tree,.aw-tree ul{list-style:none;margin:0;padding-left:18px;font-size:12.5px}
+.aw-tree{padding-left:0}
+.aw-tree li{margin:4px 0;padding-left:10px;border-left:1px solid var(--line)}
+.aw-tree .self{font-weight:600}
+.aw-tree .cmd{display:block;color:var(--ink-soft);font-family:var(--mono);font-size:11.5px;word-break:break-word}
+</style>
+{% endblock %}
+{% block content %}
+<div id="awRoot" data-alert-id="{{ alert_id }}" data-can-triage="{{ 'yes' if can_triage else 'no' }}">
+  <p><a href="/security-alerts" id="awBack">← Alerts</a></p>
+  <div class="panel" id="awSummary" aria-live="polite"><p class="muted">Loading alert…</p></div>
+  <div class="aw-grid" style="margin-top:16px;">
+    <div class="aw-col">
+      <div class="panel">
+        <h2>Timeline</h2>
+        <p class="sub">Events, status changes, evidence merges, AI triage and ticket delivery, oldest first.</p>
+        <ol class="aw-tl" id="awTimeline"><li class="muted">Loading…</li></ol>
+      </div>
+      <div class="panel" id="awTreePanel" hidden>
+        <h2>Process tree</h2>
+        <p class="sub">The process that fired this alert, the processes that started it, and what it started, on the
+          same host within a day.</p>
+        <div id="awTree"></div>
+      </div>
+      <div class="panel">
+        <h2>Linked events</h2>
+        <div id="awEvents"><p class="muted">Loading…</p></div>
+      </div>
+    </div>
+    <div class="aw-col">
+      <div class="panel">
+        <h2>Update</h2>
+        <div id="awUpdate"><p class="muted">Loading…</p></div>
+      </div>
+      <div class="panel">
+        <h2>Entities</h2>
+        <p class="sub">What else each entity did in this alert's time window.</p>
+        <div id="awEntities"><p class="muted">Loading…</p></div>
+      </div>
+      <div class="panel">
+        <h2>AI analysis</h2>
+        <div id="awAi"><p class="muted">Loading…</p></div>
+      </div>
+      <div class="panel">
+        <h2>Hand-off summary</h2>
+        <p class="sub">Text for your ticket system: what fired, key fields, entities, timeline, notes and
+          event IDs. It contains no raw events. Automatically created tickets can include the parts that do not
+          change later (what fired, key fields, entities, event IDs) by adding
+          <span class="mono">{% raw %}{{handoff_summary}}{% endraw %}</span> to the ticket template in Settings.</p>
+        <div class="aw-actions">
+          <button type="button" id="awCopy">Copy summary</button>
+          <button type="button" id="awShowSummary" class="secondary">Show</button>
+          <span class="status-line" id="awCopyStatus"></span>
+        </div>
+        <pre class="aw-ai" id="awSummaryText" hidden></pre>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='alert_workspace.js') }}" defer></script>{% endblock %}

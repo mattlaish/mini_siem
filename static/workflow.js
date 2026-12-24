@@ -50,7 +50,7 @@
     let lastButton='';
     document.addEventListener('click',e=>{const b=e.target.closest('button');if(b){lastButton=b.id;setTimeout(paint,0);}},true);
     const saveFields={savePortsBtn:/^listenPorts$/,ingSave:/^ing(Processes|Threads|Buffer|Detection|Assignments)$/,
-      addPollerBtn:/^p/,addBtn:/^f/,profSaveBtn:/^prof/,aliasSaveBtn:/^alias/,tkSaveBtn:/^tk/,
+      addPollerBtn:/^p/,addBtn:/^f/,profSaveBtn:/^prof/,aliasSaveBtn:/^alias/,frSaveBtn:/^fr/,tkSaveBtn:/^tk/,
       akCreateBtn:/^ak/,addUserBtn:/^u/,saveIdleBtn:/^idle/,pwBtn:/^pw/};
     const groups={
       'sec-listen':['/api/listen-ports','/api/ingest-settings'], 'sec-pollers':['/api/pollers'],
@@ -58,6 +58,7 @@
       'sec-ticket':['/api/tickets/config'], 'sec-mapping':['/api/profiles'],
       'sec-users':['/api/users','/api/idle-timeout'],
       'sec-aliases':['/api/search-aliases'], 'sec-account':['/api/users/password'],
+      'sec-fieldrows':['/api/field-rows'],
     };
     window.fetch=async function(input,options){
       const intent=lastButton, panel=panels.find(p=>p.classList.contains('shown'));

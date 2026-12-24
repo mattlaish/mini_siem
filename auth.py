@@ -237,6 +237,8 @@ def logout_user():
 
 
 # endpoints reachable without being logged in
+KNOWN_ROLES = ("admin", "analyst", "viewer", "site_viewer")
+
 PUBLIC_ENDPOINTS = {
     "login", "do_login", "logout", "static",
     "oauth_login", "oauth_callback",
@@ -298,7 +300,15 @@ def make_guard(app):
             if request.path.startswith("/api/"):
                 return jsonify(error="Session revoked; sign in again"), 401
             return redirect(url_for("login", next=request.path))
-        g.auth_role = user["role"] if user["role"] in ("admin", "analyst", "viewer", "site_viewer") else "viewer"
+        if user["role"] not in KNOWN_ROLES:
+            # Fail closed: a role this release does not know (for example one
+            # written by a newer release) must never be read as "viewer".
+            current_app.logger.warning("Refusing session for unrecognized role")
+            session.clear()
+            if request.path.startswith("/api/"):
+                return jsonify(error="This account's role is not supported by this version"), 403
+            return redirect(url_for("login"))
+        g.auth_role = user["role"]
         session["role"] = g.auth_role
         session["must_change"] = bool(user["must_change_password"])
 
@@ -341,6 +351,7 @@ def make_guard(app):
             read_only = {"detection_api.simulate", "api_playbooks_run", "api_investigate_ip", "api_profiles_preview"}
             self_service = {"do_change_password", "users_api.api_users_password", "workflow.change_view"}
             soc = {"api_alert_workflow_update", "api_alert_workflow_bulk", "ai_api.api_ai_triage", "ai_api.api_ai_chat",
+                   "entities.set_label", "entities.delete_label",
                    "reports_api.run", "api_iocs_create", "api_iocs_import", "api_iocs_update",
                    "api_norm_columns_set", "ioc_feeds_api.fetch_feed",
                    # Persisted telemetry scans need analyst RBAC and the normal

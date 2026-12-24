@@ -7,6 +7,108 @@ Owner handles Git synchronization.
 
 Latest documentation: 2026-12-15 B5 host handover and Linux acceptance.
 
+### 2026-12-23 · Field reference popover in Log Search
+
+- Common Windows and FortiGate field values (logon type, NTSTATUS, Kerberos
+  codes and encryption, impersonation/logon process, event IDs, IP protocol,
+  FortiGate action/reason) now explain themselves: point at, tab to or click
+  a value marked ? to see its reference table with the event's value
+  highlighted. This works in the expanded field list and in extracted
+  columns of the results table.
+
+### 2026-12-23 · Source names, aliases and tags
+
+- On Log sources, administrators can give each source a name, aliases and
+  tags; the source filter finds sources by any of them.
+- Source names also appear in Log Search and on the alert investigation page
+  ("Reported by" and Linked events). Log Search can filter by a source's name
+  or alias.
+- Fixed on PostgreSQL: addresses showed as "192.0.2.10/32", and "View logs"
+  from Log sources found nothing for network senders.
+
+### 2026-12-23 · Two-host qualification runner
+
+- New guided runner and runbook for the B5 Probe handover and the Central
+  restore on a second host; it records per-host evidence and a summary for
+  the release gate.
+
+### 2026-12-23 · Process tree
+
+- Process alerts show the processes that started the alerting process and
+  what it started, on the same host.
+
+### 2026-12-23 · Recovery check for a restored Central
+
+- New `tools/recovery_check.py` checks a restored database, ingest spool and
+  archive together before restart, and safely rebinds the spool when the
+  database moved, instead of the spool having to be discarded.
+
+### 2026-12-23 · IOCs and playbooks for Intelligent Probes
+
+- Rule packages sent to a Probe can include IOCs (exported from Central's
+  IOC list) and correlation playbooks. Matching Probe findings are kept as
+  not verified.
+
+### 2026-12-23 · B3 summary-only Probe findings
+
+- Central accepts Probe findings from built-in rules that carry no per-event
+  evidence, checks them against the issued rule package, and marks them not
+  verified. Other finding kinds stay refused.
+
+### 2026-12-23 · Roadmap extras
+
+- Administrators can set when a rule counts as noisy.
+- AI triage sees a short profile of the alert's IP, host and account.
+- Log Search shows analyst labels and links to entity profiles.
+- Ticket templates can include `{{handoff_summary}}`.
+
+### 2026-12-22 · Analyst entity labels
+
+- Analysts can label an IP, host or account (for example "Domain controller",
+  importance critical). The label shows in the alert queue, alert details,
+  investigation page, hand-off summary and AI triage.
+
+### 2026-12-22 · Entity profiles
+
+- Added Entity Profiles: for an IP, host or account, when it was seen, what
+  it was seen with, related alerts, threat intelligence and warning signs.
+
+### 2026-12-22 · SOC metrics page
+
+- Added SOC Metrics: alerts per day, open backlog and age, time to
+  acknowledge and resolve, outcomes, noisy rules and workload per analyst.
+
+### 2026-12-22 · Alert investigation page
+
+- Added one page per alert with linked events, a combined timeline, entity
+  look-arounds, status and notes, AI triage and a copyable hand-off summary.
+- A plain note no longer replaces the alert's resolution note.
+
+### 2026-12-22 · Alert outcome on resolve
+
+- Resolving an alert now records why: true positive, false positive, benign,
+  duplicate or unknown. Required in single and bulk resolve, kept in history.
+
+### 2026-12-22 · Optional field row allow-list
+
+- Added an off-by-default PostgreSQL setting that stores per-field rows only
+  for listed and core fields; every reader falls back to the JSONB copy, so
+  search results stay the same.
+
+### 2026-12-22 · Split PowerShell script blocks and PRAGMA helper
+
+- Reassembled 4104 script blocks split across events so managed rules see the
+  whole text; bounded, transactional, ingest-role only.
+- Routed SQLite PRAGMA tuning through an allow-listed integer helper (static
+  scan 0 HIGH).
+
+### 2026-12-22 · IOC match evidence, strict CSP, dark-mode panels
+
+- Stored IOC hit evidence on `ioc_matches.evidence` instead of one `app_config`
+  row per hit; owner setup moves legacy rows and indexes the explorer path.
+- Enforced a per-request nonce script policy with no inline handlers.
+- Replaced hard-coded white panel backgrounds with the theme variable.
+
 ### 2026-12-15 · Track B5 host isolation and local pending work
 
 - Added independent Linux controllers to stop and mask the dedicated Probe
@@ -1341,3 +1443,17 @@ with the existing grants, and the historical connector archive is preserved.
 - Validated 173 selected tests, a 256-event native receipt drill and native
   pg_dump/pg_restore evidence parity. Probe runtime dependencies on schema
   46/47, live delivery and the Linux deployment acceptance remain pending.
+
+## 2026-12-21 — Review fixes on schema 45
+
+Status: READY FOR OWNER REVIEW (branch `claude/test-onxon1`).
+
+- Site workspace reads new `log_sites` (indexed, permanent Probe provenance)
+  instead of scanning receipts; receipts kept 30 days and pruned daily.
+- Re-applied source-summary deadlock fix, device-keyed silent sources,
+  full-window playbooks and stepped all-history search.
+- Unknown roles fail closed; workflow skip wording restored; ticket
+  confirmation dialog; static scan back to 8 HIGH.
+- Owner upgrade re-applies the idempotent DDL; no new migration number.
+  Refresh split-role grants. Review the refreshed `dashboard-start-compat.json`.
+

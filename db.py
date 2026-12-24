@@ -71,7 +71,7 @@ RUNTIME_REQUIRED_TABLES = (
     "audit_log", "log_fields", "api_keys", "schema_migrations", "ai_usage_audit",
     "runtime_stats", "archive_segments", "archive_occurrence_catalog", "log_source_last_seen",
     "security_events", "assets", "identities",
-    "ingest_receipts", "event_work",
+    "ingest_receipts", "event_work", "log_sites", "script_fragments", "entity_labels",
     "dashboard_reader_tokens", "dashboard_export_counters",
     "dashboard_export_records", "dashboard_export_snapshots",
     "dashboard_export_snapshot_records",
@@ -297,7 +297,8 @@ def _schema_statements(backend: str):
             workflow_assignee TEXT DEFAULT '',
             workflow_updated_at TEXT,
             workflow_updated_by TEXT,
-            workflow_resolution_note TEXT DEFAULT ''
+            workflow_resolution_note TEXT DEFAULT '',
+            workflow_outcome TEXT DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at)",
         "CREATE INDEX IF NOT EXISTS idx_alerts_workflow_status ON alerts(workflow_status)",
@@ -309,7 +310,8 @@ def _schema_statements(backend: str):
             from_status TEXT,
             to_status   TEXT,
             assignee    TEXT,
-            note        TEXT
+            note        TEXT,
+            outcome     TEXT DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS idx_alert_workflow_events_alert ON alert_workflow_events(alert_id, id)",
         f"""CREATE TABLE IF NOT EXISTS forwarders (
@@ -442,6 +444,23 @@ def _schema_statements(backend: str):
         "CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at)",
         "CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(username)",
         "CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action)",
+        # Per-alert history (SAAC merges, ticket delivery) in the alert workspace.
+        "CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target, at)",
+        # Analyst labels for IPs, hosts and accounts (13.4). Display-only
+        # context: never changes severity or rules. value_key is the canonical
+        # IP or the case-folded host/account name.
+        """CREATE TABLE IF NOT EXISTS entity_labels (
+            kind        TEXT NOT NULL,
+            value_key   TEXT NOT NULL,
+            value       TEXT NOT NULL,
+            label       TEXT NOT NULL,
+            criticality TEXT NOT NULL DEFAULT 'medium',
+            owner       TEXT NOT NULL DEFAULT '',
+            note        TEXT NOT NULL DEFAULT '',
+            updated_by  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL,
+            PRIMARY KEY (kind, value_key)
+        )""",
         """CREATE TABLE IF NOT EXISTS ai_usage_audit (
             at                TEXT NOT NULL,
             provider          TEXT NOT NULL,
@@ -590,6 +609,8 @@ def _schema_statements(backend: str):
     from event_work import schema_statements as event_work_schema
     stmts.extend(event_work_schema())
     if backend == "postgres":
+        from event_work import postgres_schema_statements as event_work_pg
+        stmts.extend(event_work_pg())
         from storage_stats import postgres_schema_statements as stats_schema
         stmts.extend(stats_schema())
         stmts.extend([
@@ -651,6 +672,17 @@ def _disable_sqlite_fts5_triggers(conn):
 # Connection factories
 # --------------------------------------------------------------------------
 
+_INT_PRAGMAS = frozenset({"busy_timeout", "cache_size", "mmap_size", "wal_autocheckpoint"})
+
+
+def _set_int_pragma(raw, name, value):
+    """Set an allow-listed SQLite PRAGMA to an integer value."""
+    if name not in _INT_PRAGMAS or type(value) is not int:
+        raise ValueError("unsupported SQLite PRAGMA setting")
+    statement = "PRAGMA %s=%d" % (name, value)
+    raw.execute(statement)
+
+
 def _connect_sqlite(config: dict, *, initialize_empty=False) -> Connection:
     sq = config.get("sqlite", {}) or {}
     raw = sqlite3.connect(sq.get("path", "siem.db"), check_same_thread=False)
@@ -674,18 +706,18 @@ def _connect_sqlite(config: dict, *, initialize_empty=False) -> Connection:
         raw.execute("PRAGMA journal_mode=WAL")
         raw.execute("PRAGMA synchronous=NORMAL")
         raw.execute("PRAGMA cell_size_check=ON")   # catch some corruption at write time
-        # Optional, bounded runtime tuning. All keys are integer-coerced (PRAGMA
-        # values cannot be bound parameters), so they are injection-safe.
-        raw.execute(f"PRAGMA busy_timeout={max(0, int(sq.get('busy_timeout_ms', 5000)))}")
+        # Optional, bounded runtime tuning through an allow-listed integer helper
+        # (PRAGMA values cannot be bound parameters).
+        _set_int_pragma(raw, "busy_timeout", max(0, int(sq.get("busy_timeout_ms", 5000))))
         if sq.get("cache_size_kib") is not None:
             # negative cache_size is interpreted by SQLite as KiB, not pages.
-            raw.execute(f"PRAGMA cache_size={-max(0, int(sq['cache_size_kib']))}")
+            _set_int_pragma(raw, "cache_size", -max(0, int(sq["cache_size_kib"])))
         if sq.get("temp_store_memory"):
             raw.execute("PRAGMA temp_store=MEMORY")
         if sq.get("mmap_size_mb") is not None:
-            raw.execute(f"PRAGMA mmap_size={max(0, int(sq['mmap_size_mb'])) * 1024 * 1024}")
+            _set_int_pragma(raw, "mmap_size", max(0, int(sq["mmap_size_mb"])) * 1024 * 1024)
         if sq.get("wal_autocheckpoint_pages") is not None:
-            raw.execute(f"PRAGMA wal_autocheckpoint={max(0, int(sq['wal_autocheckpoint_pages']))}")
+            _set_int_pragma(raw, "wal_autocheckpoint", max(0, int(sq["wal_autocheckpoint_pages"])))
     except sqlite3.Error:
         pass  # e.g. read-only media; fall back to defaults
     return Connection(raw, "sqlite")
@@ -902,6 +934,7 @@ def ensure_alert_workflow_schema(conn: Connection):
         ("workflow_updated_at", "TEXT"),
         ("workflow_updated_by", "TEXT"),
         ("workflow_resolution_note", "TEXT DEFAULT ''"),
+        ("workflow_outcome", "TEXT DEFAULT ''"),
     )
     if conn.backend == "postgres":
         for name, ddl in columns:
@@ -928,10 +961,52 @@ def ensure_alert_workflow_schema(conn: Connection):
             from_status TEXT,
             to_status   TEXT,
             assignee    TEXT,
-            note        TEXT
+            note        TEXT,
+            outcome     TEXT DEFAULT ''
         )""",
     )
     _execute_schema_sql(conn, "CREATE INDEX IF NOT EXISTS idx_alert_workflow_events_alert ON alert_workflow_events(alert_id, id)")
+    # The table predates the outcome column on existing installs.
+    if conn.backend == "postgres":
+        if not postgres_schema_has_column(conn.raw, "alert_workflow_events", "outcome"):
+            _execute_schema_sql(conn, "ALTER TABLE alert_workflow_events ADD COLUMN outcome TEXT DEFAULT ''")
+    elif "outcome" not in {row[1] for row in conn.execute("PRAGMA table_info(alert_workflow_events)").fetchall()}:
+        _execute_schema_sql(conn, "ALTER TABLE alert_workflow_events ADD COLUMN outcome TEXT DEFAULT ''")
+    conn.commit()
+
+
+def ensure_ioc_match_evidence_schema(conn: Connection):
+    """Owner/setup-only: keep IOC match evidence with the match row.
+
+    Earlier releases wrote one app_config row per IOC hit (key
+    ``ioc_match_evidence_v1:<log>:<ioc>``) and rewrote it with the evidence,
+    which grew the settings table by every hit forever. The evidence now lives
+    in ``ioc_matches.evidence``; a partial unique index on (log_id, ioc_id)
+    takes over duplicate protection and (ioc_id, id) serves the Explorer.
+    Existing evidence rows are moved here once and removed from app_config.
+    """
+    if conn.backend == "postgres":
+        if not postgres_schema_has_column(conn.raw, "ioc_matches", "evidence"):
+            _execute_schema_sql(conn, "ALTER TABLE ioc_matches ADD COLUMN evidence TEXT")
+        same_match = "(c.value::jsonb->>'match_id') = m.id::text"
+    else:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(ioc_matches)").fetchall()}
+        if "evidence" not in existing:
+            _execute_schema_sql(conn, "ALTER TABLE ioc_matches ADD COLUMN evidence TEXT")
+        same_match = "CAST(json_extract(c.value, '$.match_id') AS TEXT) = CAST(m.id AS TEXT)"
+    legacy = ("c.key = 'ioc_match_evidence_v1:' || CAST(m.log_id AS TEXT) || ':' || CAST(m.ioc_id AS TEXT)")
+    _execute_schema_sql(conn, f"""UPDATE ioc_matches SET evidence = (
+            SELECT c.value FROM app_config c WHERE {legacy.replace('m.', 'ioc_matches.')}
+              AND {same_match.replace('m.', 'ioc_matches.')})
+        WHERE evidence IS NULL AND EXISTS (
+            SELECT 1 FROM app_config c WHERE {legacy.replace('m.', 'ioc_matches.')}
+              AND {same_match.replace('m.', 'ioc_matches.')})""")
+    _execute_schema_sql(conn, f"""DELETE FROM app_config WHERE key IN (
+            SELECT c.key FROM app_config c JOIN ioc_matches m ON {legacy}
+             WHERE m.evidence IS NOT NULL)""")
+    _execute_schema_sql(conn, "CREATE UNIQUE INDEX IF NOT EXISTS idx_ioc_matches_event "
+                              "ON ioc_matches(log_id, ioc_id) WHERE evidence IS NOT NULL")
+    _execute_schema_sql(conn, "CREATE INDEX IF NOT EXISTS idx_ioc_matches_ioc ON ioc_matches(ioc_id, id)")
     conn.commit()
 
 
@@ -1306,6 +1381,7 @@ def initialize(config: dict):
 
         ensure_log_fields_normalized_schema(conn)
         ensure_alert_workflow_schema(conn)
+        ensure_ioc_match_evidence_schema(conn)
         _ensure_performance_indexes(conn)
 
         # Durable migration tracking. This prevents repeated PostgreSQL

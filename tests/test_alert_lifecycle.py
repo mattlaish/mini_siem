@@ -19,7 +19,7 @@ def test_alert_workflow_state_machine_supports_expected_lifecycle_and_reopen():
 
 
 def test_alert_workflow_rejects_invalid_jump_and_unknown_state():
-    with pytest.raises(ValueError, match="new -> closed"):
+    with pytest.raises(alert_workflow.TransitionError, match="Alert is new and cannot move to closed"):
         alert_workflow.validate_transition("new", "closed")
     with pytest.raises(ValueError, match="invalid alert workflow status"):
         alert_workflow.validate_transition("new", "bogus")

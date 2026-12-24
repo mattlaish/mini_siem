@@ -45,8 +45,8 @@
       </label>
       <span id="aiQueueBar" style="font-size:12px;font-weight:400;color:var(--ink-soft);display:none;">
         <span id="aiQueueText"></span>
-        {% if is_admin %}<button id="aiRetryBtn" style="margin-left:8px;padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Retry all</button>
-        <button id="aiClearBtn" style="margin-left:4px;padding:3px 10px;font-size:11px;border:1px solid var(--warn);background:#fff;color:var(--warn);border-radius:6px;cursor:pointer;font-weight:600;">Clear queue</button>{% endif %}
+        {% if is_admin %}<button id="aiRetryBtn" style="margin-left:8px;padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Retry all</button>
+        <button id="aiClearBtn" style="margin-left:4px;padding:3px 10px;font-size:11px;border:1px solid var(--warn);background:var(--panel);color:var(--warn);border-radius:6px;cursor:pointer;font-weight:600;">Clear queue</button>{% endif %}
       </span>
     </h2>
     <div class="table-scroll">
@@ -89,7 +89,7 @@
         </optgroup>
       </select>
       <input type="text" id="fieldFilterBox" aria-label="Filter by extracted field (field=value)" placeholder="field=value (e.g. action=accept)" title="Filter by any extracted field. Type field=value and press Enter — e.g. action=accept, user=matt. Works on any field, no need to add a column first." style="border-color:var(--accent);min-width:210px;">
-      <button type="button" id="topValuesBtn" style="background:#fff;color:var(--accent);border:1px solid var(--accent);" title="Most common values of one field in the selected time range">Top values</button>
+      <button type="button" id="topValuesBtn" style="background:var(--panel);color:var(--accent);border:1px solid var(--accent);" title="Most common values of one field in the selected time range">Top values</button>
     </div>
     <div id="topValues" hidden style="margin:0 0 10px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--canvas);">
       <div class="toolbar" style="margin-bottom:6px;">
@@ -97,7 +97,7 @@
         <input id="topField" list="topFieldList" placeholder="e.g. action" maxlength="60" style="min-width:180px;">
         <datalist id="topFieldList"></datalist>
         <button type="button" id="topShow">Show</button>
-        <button type="button" id="topClose" style="background:#fff;color:var(--ink-soft);border:1px solid var(--line);">Close</button>
+        <button type="button" id="topClose" style="background:var(--panel);color:var(--ink-soft);border:1px solid var(--line);">Close</button>
         <span class="muted" id="topNote" style="align-self:center;font-size:12px;"></span>
       </div>
       <div id="topList" aria-live="polite" style="font-size:12.5px;"></div>
@@ -124,17 +124,19 @@
       <label class="muted" style="align-self:center;">To</label>
       <input type="datetime-local" id="toBox" aria-label="To time" title="Only events at or before this time">
       <button id="refreshBtn">Apply / Refresh</button>
-      <button id="clearBtn" style="background:#fff;color:var(--ink-soft);border:1px solid var(--line);">Clear</button>
+      <button id="clearBtn" style="background:var(--panel);color:var(--ink-soft);border:1px solid var(--line);">Clear</button>
       <select id="exportFmt" title="Export format">
         <option value="csv">CSV</option>
         <option value="json">JSON</option>
       </select>
-      <button id="exportBtn" style="background:#fff;color:var(--accent);border:1px solid var(--accent);">Export filtered</button>
+      <button id="exportBtn" style="background:var(--panel);color:var(--accent);border:1px solid var(--accent);">Export filtered</button>
     </div>
     <div id="drillBanner" style="display:none;align-items:center;gap:10px;margin-bottom:10px;padding:8px 12px;border:1px solid var(--accent);background:var(--accent-soft);border-radius:6px;font-size:12.5px;">
       <span id="drillText"></span>
-      <button id="drillClear" style="padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Show all logs</button>
+      <button id="drillClear" style="padding:3px 10px;font-size:11px;border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:6px;cursor:pointer;font-weight:600;">Show all logs</button>
     </div>
+    <p class="field-ref-legend">Values marked <span class="field-ref-badge" aria-hidden="true">?</span> in an event's fields
+      explain themselves: point at, tab to or click them to see the reference table.</p>
     <div class="table-scroll">
       <table>
         <thead><tr id="logsHead"><th>Time</th><th>Log source</th><th>Source address</th><th>Severity</th><th>Host</th><th>Destination</th><th>App</th><th>Message</th></tr></thead>
@@ -148,7 +150,7 @@
       <textarea id="normPatterns"{% if not is_admin %} readonly{% endif %} style="width:100%;min-height:70px;font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px;" placeholder="Failed password for (?P&lt;user&gt;\S+) from (?P&lt;src&gt;[\d.]+)"></textarea>
       <p class="muted" style="font-size:12px;margin:12px 0 6px;"><strong>Extracted columns:</strong> field names (comma-separated) to show as sortable, filterable columns to the right of Message — from key=value pairs or your patterns' named groups, e.g. <span class="mono">user, action, srcport</span></p>
       <input type="text" id="normColumns"{% if not can_triage %} readonly{% endif %} class="mono" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;" placeholder="user, action">
-      <div style="margin-top:8px;">{% if is_admin %}<button id="savePatternsBtn">Save patterns &amp; columns</button> <button id="reindexBtn" style="background:#fff;color:var(--accent);border:1px solid var(--accent);">Update fields in earlier logs</button>{% elif can_triage %}<button id="savePatternsBtn">Save columns</button>{% endif %}<span class="muted" id="patternsStatus" style="margin-left:10px;"></span></div>
+      <div style="margin-top:8px;">{% if is_admin %}<button id="savePatternsBtn">Save patterns &amp; columns</button> <button id="reindexBtn" style="background:var(--panel);color:var(--accent);border:1px solid var(--accent);">Update fields in earlier logs</button>{% elif can_triage %}<button id="savePatternsBtn">Save columns</button>{% endif %}<span class="muted" id="patternsStatus" style="margin-left:10px;"></span></div>
       {% if not is_admin %}<p class="muted" style="font-size:11.5px;margin:6px 0 0;">Administrators manage extraction patterns. {% if can_triage %}You can change the shared display columns.{% else %}Columns you add from a log row are shown for you until you reload.{% endif %}</p>{% endif %}
       <p class="muted" style="font-size:11.5px;margin:6px 0 0;">New logs use your saved field settings automatically. After changing a pattern, choose <strong>Update fields in earlier logs</strong> to make those fields searchable in older logs too. Original events are kept unchanged.</p>
     </details>
@@ -158,7 +160,7 @@
 
 
 <!-- AI analysis popup -->
-<div id="aiModalOverlay" onclick="if(event.target===this)closeAiModal()" style="display:none;position:fixed;inset:0;background:rgba(22,32,43,.55);z-index:1000;align-items:center;justify-content:center;padding:24px;">
+<div id="aiModalOverlay" data-action="closeAiModal" data-action-self style="display:none;position:fixed;inset:0;background:rgba(22,32,43,.55);z-index:1000;align-items:center;justify-content:center;padding:24px;">
   <div style="background:var(--panel);border-radius:12px;max-width:720px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.3);">
     <div style="padding:18px 22px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
       <div>
@@ -166,12 +168,12 @@
         <div id="aiModalTitle" style="font-size:16px;font-weight:700;"></div>
         <div id="aiModalMeta" style="font-size:12px;color:var(--ink-soft);margin-top:6px;"></div>
       </div>
-      <button onclick="closeAiModal()" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:var(--ink-soft);padding:2px 6px;" title="Close (Esc)">×</button>
+      <button data-action="closeAiModal" style="background:none;border:none;font-size:22px;line-height:1;cursor:pointer;color:var(--ink-soft);padding:2px 6px;" title="Close (Esc)">×</button>
     </div>
     <div id="aiModalBody" style="padding:18px 22px;overflow-y:auto;max-height:60vh;min-height:120px;white-space:pre-wrap;font-size:13px;line-height:1.6;"></div>
     <div style="padding:12px 22px;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:flex-end;">
-      <button id="aiModalLogs" style="padding:8px 14px;border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">View related logs</button>
-      <button onclick="closeAiModal()" style="padding:8px 14px;border:none;background:var(--accent);color:#fff;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">Close</button>
+      <button id="aiModalLogs" style="padding:8px 14px;border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">View related logs</button>
+      <button data-action="closeAiModal" style="padding:8px 14px;border:none;background:var(--accent);color:#fff;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;">Close</button>
     </div>
   </div>
 </div>
@@ -179,7 +181,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 async function loadStats() {
   const d = await MS.read('Overview statistics','/api/stats',undefined,()=>loadStats());
   document.getElementById('statLogs').textContent = d.total_logs == null ? '—'
@@ -438,15 +440,17 @@ async function loadAlerts(opts) {
     const id = sel.dataset.id;
     const prior = sel.dataset.current || 'new';
     const next = sel.value;
-    let note = '';
+    const payload = {status: next, note: ''};
     if (next === 'resolved' || next === 'closed') {
-      const form = await MS.form({title: `Mark alert #${id} ${next}`, submit: `Mark ${next}`,
-        fields: [{name: 'note', label: 'Resolution / closure note (optional)', type: 'textarea'}]});
+      const fields = [{name: 'note', label: 'Resolution / closure note (optional)', type: 'textarea'}];
+      if (next === 'resolved') fields.unshift(MS.outcomeField());
+      const form = await MS.form({title: `Mark alert #${id} ${next}`, submit: `Mark ${next}`, fields});
       if (!form) { sel.value = prior; return; }
-      note = form.note;
+      payload.note = form.note;
+      if (form.outcome) payload.outcome = form.outcome;
     }
     try {
-      const updated = await _updateAlertWorkflow(id, {status: next, note});
+      const updated = await _updateAlertWorkflow(id, payload);
       window._alertCache[id] = updated;
       sel.dataset.current = updated.workflow_status || next;
       MS.toast(`Alert #${id} is now ${updated.workflow_status || next}.`, 'success');
@@ -460,15 +464,17 @@ async function loadAlerts(opts) {
     e.stopPropagation();
     const next = sel.value; if (!next) return;
     const ids = sel.dataset.ids.split(',').map(Number);
-    let note = '';
+    const payload = {status: next, note: ''};
     if (next === 'resolved' || next === 'closed') {
-      const form = await MS.form({title: `Mark ${ids.length} alerts ${MS.label(next).toLowerCase()}`, submit: `Mark all ${MS.label(next).toLowerCase()}`,
-        fields: [{name: 'note', label: 'Resolution / closure note (applies to every alert in the group)', type: 'textarea'}]});
+      const fields = [{name: 'note', label: 'Resolution / closure note (applies to every alert in the group)', type: 'textarea'}];
+      if (next === 'resolved') fields.unshift(MS.outcomeField());
+      const form = await MS.form({title: `Mark ${ids.length} alerts ${MS.label(next).toLowerCase()}`, submit: `Mark all ${MS.label(next).toLowerCase()}`, fields});
       if (!form) { sel.value = ''; return; }
-      note = form.note;
+      payload.note = form.note;
+      if (form.outcome) payload.outcome = form.outcome;
     }
     try {
-      const d = await _bulkWorkflow(ids, {status: next, note});
+      const d = await _bulkWorkflow(ids, payload);
       MS.toast(_bulkSummary(d, MS.label(next).toLowerCase()), d.skipped.length ? 'info' : 'success');
     } catch (err) { MS.toast(err.message, 'error'); }
     loadStats(); loadAlerts();
@@ -878,6 +884,15 @@ function logsHeldReason() {
 }
 let _logsMaxId = 0;
 function _esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// Log source name from the Log sources page; the address stays visible under it.
+function logSourceCell(l) {
+  const addr = _esc(l.peer_ip || l.source_ip) || '—';
+  const p = l.log_source;
+  if (!p || !(p.name || (p.tags || []).length)) return addr;
+  const title = [p.aliases && p.aliases.length ? 'Also known as ' + p.aliases.join(', ') : '',
+                 p.tags && p.tags.length ? 'Tags: ' + p.tags.join(', ') : ''].filter(Boolean).join(' · ');
+  return `<span class="ls-name" title="${_esc(title)}">${_esc(p.name || p.tags.join(', '))}</span><br><span class="ls-addr">${addr}</span>`;
+}
 function _syncUrl() {
   // Bookmarkable/shareable search: mirror the visible filters in the URL.
   const u = new URLSearchParams();
@@ -985,16 +1000,31 @@ async function loadLogs(opts) {
   const body = document.getElementById('logsBody');
   const ncols = 8 + xCols.length;
   if (!rows.length) { body.innerHTML = `<tr><td colspan="${ncols}" class="muted">No matching events.</td></tr>`; return; }
-  const xcells = l => xCols.map(c =>
-    `<td class="mono" style="font-size:12px;">${_esc((l.extracted||{})[c]) || '—'}</td>`).join('');
+  // Extra columns: a value a field reference table explains opens it (? badge),
+  // using the row's context fields (Windows/FortiGate, event ID) to pick the table.
+  const xcells = l => xCols.map(c => {
+    const v = (l.extracted || {})[c];
+    if (v == null || v === '') return '<td class="mono" style="font-size:12px;">—</td>';
+    const fields = Object.assign({}, l.extracted, l.field_context);
+    const cell = typeof MS !== 'undefined' && MS.fieldRef ? MS.fieldRef.trigger(c, v, fields) : _esc(v);
+    return `<td class="mono" style="font-size:12px;">${cell}</td>`;
+  }).join('');
+  // Analyst label tag and entity-profile link for a source/host/destination cell.
+  const entityExtras = (l, column, kind, value) => {
+    if (!value || value === '-') return '';
+    if (kind === 'ip' && !/^[0-9a-fA-F:.]+$/.test(value)) return '';
+    const q = new URLSearchParams({kind, value});
+    return MS.entityTag((l.entity_labels || {})[column])
+      + `<a class="el-profile" href="/entity?${_esc(q.toString())}" title="Entity profile" aria-label="Profile of ${_esc(value)}">◉</a>`;
+  };
   body.innerHTML = rows.map(l => `
     <tr class="log-row" data-id="${l.id}" title="Click to extract fields from this message">
       <td class="msg-cell">${MS.timeHTML(l.received_at)}</td>
-      <td class="msg-cell">${_esc(l.peer_ip || l.source_ip) || '—'}</td>
-      <td class="msg-cell">${l.endpoint_ip ? _esc(l.endpoint_ip) + ' <span style="color:var(--ink-soft);font-size:10px;">(endpoint)</span>' : (_esc(l.source_ip) || '—')}</td>
+      <td class="msg-cell">${logSourceCell(l)}</td>
+      <td class="msg-cell">${l.endpoint_ip ? _esc(l.endpoint_ip) + ' <span style="color:var(--ink-soft);font-size:10px;">(endpoint)</span>' : (_esc(l.source_ip) || '—')}${entityExtras(l, 'source', 'ip', l.endpoint_ip || l.source_ip)}</td>
       <td>${l.severity ? `<span class="badge sev-${_esc(l.severity)}">${_esc(l.severity)}</span>` : '—'}</td>
-      <td>${_esc(l.hostname) || '—'}</td>
-      <td class="msg-cell">${_esc(l.destination) || '—'}</td>
+      <td>${_esc(l.hostname) || '—'}${entityExtras(l, 'host', 'host', l.hostname)}</td>
+      <td class="msg-cell">${_esc(l.destination) || '—'}${entityExtras(l, 'destination', 'ip', l.destination)}</td>
       <td>${_esc(l.app_name) || '—'}</td>
       <td class="msg-cell">${l.summary ? `<span class="event-summary">${_esc(l.summary)}</span><span class="event-raw">${_esc(l.message)}</span>` : _esc(l.message)}</td>
       ${xcells(l)}
@@ -1002,6 +1032,8 @@ async function loadLogs(opts) {
     <tr id="norm-row-${l.id}" style="display:none;"><td colspan="${ncols}" style="background:var(--canvas);">
       <div id="norm-body-${l.id}" style="font-size:12px;padding:8px 4px;border-left:3px solid var(--accent);">extracting…</div>
     </td></tr>`).join('');
+  // Profile links open the profile; they do not expand the row.
+  body.querySelectorAll('a.el-profile').forEach(a => a.addEventListener('click', e => e.stopPropagation()));
   document.querySelectorAll('.log-row').forEach(tr => tr.addEventListener('click', async () => {
     const id = tr.dataset.id;
     const row = document.getElementById('norm-row-' + id);
@@ -1043,7 +1075,7 @@ async function loadLogs(opts) {
               + `<td style="padding:2px 14px 2px 0;"><span class="fieldpick" data-field="${kEsc}" data-value="${vEsc}" title="${active ? 'Already a column' : 'Add as column'}" `
               + `style="font-family:var(--mono);color:${active ? 'var(--ink-soft)' : 'var(--accent)'};cursor:pointer;text-decoration:${active ? 'none' : 'underline dotted'};">`
               + `${kEsc}${active ? ' ✓' : ''}</span></td>`
-              + `<td style="font-family:var(--mono);padding:2px 4px;">${vEsc}</td>`
+              + `<td style="font-family:var(--mono);padding:2px 4px;">${typeof MS !== 'undefined' && MS.fieldRef && typeof map !== 'undefined' ? MS.fieldRef.trigger(k, v, map) : vEsc}</td>`
               + `<td style="padding:2px 4px;"><a href="#" class="fieldtop muted" data-field="${kEsc}" title="Most common values of ${kEsc}" style="font-size:11px;">top values</a></td></tr>`;
       }
       body.querySelectorAll('.fieldpick').forEach(el => el.addEventListener('click', (e) => {
@@ -1255,7 +1287,10 @@ setInterval(() => {
   refreshAll(true);
 }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && autoRefresh) refreshAll(true); });
+MS.registerActions({closeAiModal});
 </script>
 <script src="{{ url_for('static', filename='log_workflow.js') }}"></script>
+{% include "includes/field_reference.html" %}
+<script src="{{ url_for('static', filename='field_reference.js') }}"></script>
 
 {% endblock %}

@@ -23,6 +23,13 @@ BUCKETS = 256
 MAX_MESSAGE_BYTES = 1024 * 1024
 
 
+
+# Fixed counter statements (no interpolation).
+COUNT_REFUSED = "UPDATE journal_stats SET refused=refused+1 WHERE id=1"
+COUNT_ACCEPTED = "UPDATE journal_stats SET queued=queued+1,bytes=bytes+?,accepted=accepted+1 WHERE id=1"
+COUNT_FAILED = "UPDATE journal_stats SET failures=failures+1 WHERE id=1"
+
+
 def source_key(value):
     text = str(value or "unknown").strip()
     try:
@@ -240,13 +247,13 @@ class Journal:
             maximum = conn.execute("SELECT max_bytes FROM journal_settings WHERE id=1").fetchone()[0]
             if used + len(encoded) > maximum:
                 if count_refusal:
-                    conn.execute("UPDATE journal_stats SET refused=refused+1 WHERE id=1")
+                    conn.execute(COUNT_REFUSED)
                 return None
             cur = conn.execute("INSERT INTO receive_queue(receipt_id,source,bucket,payload,sha256,size,accepted_at) VALUES(?,?,?,?,?,?,?)",
                                (receipt, source, bucket(source), payload, hashlib.sha256(encoded).hexdigest(), len(encoded), time.time()))
             conn.execute("INSERT OR IGNORE INTO journal_sources(source,bucket,first_seq) VALUES(?,?,?)",
                          (source, bucket(source), cur.lastrowid))
-            conn.execute("UPDATE journal_stats SET queued=queued+1,bytes=bytes+?,accepted=accepted+1 WHERE id=1", (len(encoded),))
+            conn.execute(COUNT_ACCEPTED, (len(encoded),))
             conn.execute("INSERT INTO source_progress(source,accepted,last_received_at,last_receipt) VALUES(?,1,?,?) "
                          "ON CONFLICT(source) DO UPDATE SET accepted=source_progress.accepted+1,"
                          "last_received_at=excluded.last_received_at,last_receipt=excluded.last_receipt",
@@ -277,10 +284,11 @@ class Journal:
                 if owned:
                     eligible = "(" + eligible + " OR q.source IN (" + ",".join("?" for _ in owned) + "))"
                     params.extend(owned)
-            row = conn.execute("""SELECT q.source FROM journal_sources q
+            source_sql = ("""SELECT q.source FROM journal_sources q
                 LEFT JOIN source_retries r ON r.source=q.source
                 WHERE (r.retry_at IS NULL OR r.retry_at<=?) AND """ + eligible
-                + " ORDER BY q.first_seq LIMIT 1", params).fetchone()
+                + " ORDER BY q.first_seq LIMIT 1")              # placeholders only
+            row = conn.execute(source_sql, params).fetchone()
             if row:
                 batch, size = [], 0
                 for record in conn.execute("SELECT * FROM receive_queue WHERE source=? ORDER BY seq LIMIT ?",
@@ -330,7 +338,7 @@ class Journal:
             conn.execute("INSERT INTO source_retries(source,attempts,retry_at,error) VALUES(?,?,?,?) "
                          "ON CONFLICT(source) DO UPDATE SET attempts=excluded.attempts,retry_at=excluded.retry_at,error=excluded.error",
                          (source, attempts, time.time() + delay, type(exc).__name__))
-            conn.execute("UPDATE journal_stats SET failures=failures+1 WHERE id=1")
+            conn.execute(COUNT_FAILED)
 
     def heartbeat(self, name, error="", telemetry=None):
         with self.connect() as conn:

@@ -593,7 +593,8 @@ def _trigger_entity_ip(conn, alert, linked_rows, log_ids):
         return ""
     field_ph = placeholders(len(_RELATED_IP_FIELDS))
     id_ph = placeholders(len(log_ids))
-    sql = ("SELECT value FROM log_fields WHERE log_id IN (" + id_ph + ") "
+    import field_rows
+    sql = ("SELECT value FROM " + field_rows.relation(conn, _RELATED_IP_FIELDS) + " WHERE log_id IN (" + id_ph + ") "
            "AND LOWER(field) IN (" + field_ph + ") ORDER BY id")
     params = list(log_ids) + list(_RELATED_IP_FIELDS)
     try:
@@ -607,7 +608,7 @@ def _trigger_entity_ip(conn, alert, linked_rows, log_ids):
     return ""
 
 
-def _related_ip_predicate(entity: str):
+def _related_ip_predicate(entity: str, relation: str = "log_fields"):
     """SQL predicate + params matching an IP as source OR destination.
 
     The base columns cover normalized syslog/firewall data. ``log_fields``
@@ -618,7 +619,7 @@ def _related_ip_predicate(entity: str):
     """
     field_ph = placeholders(len(_RELATED_IP_FIELDS))
     sql = ("(l.source_ip=? OR l.destination=? OR l.peer_ip=? OR EXISTS ("
-           "SELECT 1 FROM log_fields lf WHERE lf.log_id=l.id "
+           "SELECT 1 FROM " + _field_relation_name(relation) + " lf WHERE lf.log_id=l.id "
            "AND LOWER(lf.field) IN (" + field_ph + ") AND lf.value=?))")
     params = [entity, entity, entity] + list(_RELATED_IP_FIELDS) + [entity]
     return sql, params
@@ -636,7 +637,20 @@ _ENTITY_EXPANSION_POLICY = {
 _ENTITY_DISCOVERY_ROW_CAP = 500
 
 
-def _related_entities_predicate(entities):
+def _field_relation_name(relation):
+    import field_rows
+    if relation not in {"log_fields", field_rows.FIELD_VIEW}:
+        raise ValueError("Unknown field relation")
+    return relation
+
+
+def related_ip_relation(conn):
+    """Field relation for the related-IP predicates (see field_rows)."""
+    import field_rows
+    return field_rows.relation(conn, _RELATED_IP_FIELDS)
+
+
+def _related_entities_predicate(entities, relation: str = "log_fields"):
     """Return one evidence predicate matching any admitted investigation IP.
 
     Each individual predicate retains the existing source/destination/peer/
@@ -645,7 +659,7 @@ def _related_entities_predicate(entities):
     """
     clauses, params = [], []
     for entity in entities:
-        pred, pred_params = _related_ip_predicate(entity)
+        pred, pred_params = _related_ip_predicate(entity, relation)
         clauses.append(pred)
         params.extend(pred_params)
     if not clauses:
@@ -766,13 +780,22 @@ def investigation_window(start, end):
     return a, b
 
 
+ACCOUNT_FIELDS = ("user.name", "user", "username", "usr", "suser")
+
+
+def related_account_relation(conn):
+    import field_rows
+    return field_rows.relation(conn, ACCOUNT_FIELDS)
+
+
 def gather_named_investigation(conn, entity, kind, time_from, time_to):
     """Bounded host/account evidence using the same receipt clock as IP pivots."""
     if kind not in {"host", "account"} or not isinstance(entity, str) or not 1 <= len(entity.strip()) <= 256:
         raise ValueError("Choose a host or account using 1–256 characters")
     a, b = investigation_window(time_from, time_to)
     predicate = ("LOWER(l.hostname)=?" if kind == "host" else
-        "EXISTS (SELECT 1 FROM log_fields f WHERE f.log_id=l.id AND f.field IN ('user.name','user','username','usr','suser') AND f.value_norm=?)")
+        "EXISTS (SELECT 1 FROM " + related_account_relation(conn) + " f WHERE f.log_id=l.id "
+        "AND f.field IN ('user.name','user','username','usr','suser') AND f.value_norm=?)")
     sql = ("SELECT l.id,l.received_at,l.source_ip,l.peer_ip,l.destination,l.hostname,l.app_name,l.severity,l.message "
            "FROM logs l WHERE " + predicate + " AND l.received_at>=? AND l.received_at<=? ORDER BY l.received_at DESC,l.id DESC LIMIT 201")
     rows = [dict(row) for row in conn.execute(sql, (entity.strip().casefold(), a.isoformat(), b.isoformat()))]
@@ -837,7 +860,7 @@ def gather_ip_investigation(conn, entity_ip: str, stage: str = "medium", max_dep
         max_depth_override=max_depth, max_entities_override=max_entities,
     )
 
-    pred_sql, pred_params = _related_entities_predicate(investigation_entities)
+    pred_sql, pred_params = _related_entities_predicate(investigation_entities, related_ip_relation(conn))
     time_sql = " AND l.received_at >= ? AND l.received_at <= ?"
     time_params = [window_start.isoformat(), window_end.isoformat()]
     # SQL structure comes only from fixed application fragments; entity/time
@@ -1075,7 +1098,7 @@ def gather_alert_context(conn, alert_id: int, stage: str = "short"):
     candidates, related_sevs = [], []
     candidate_count = 0
     if investigation_entities:
-        pred_sql, pred_params = _related_entities_predicate(investigation_entities)
+        pred_sql, pred_params = _related_entities_predicate(investigation_entities, related_ip_relation(conn))
         time_sql = " AND l.received_at >= ? AND l.received_at <= ?"
         time_params = [window_start.isoformat(), window_end.isoformat()]
         count_sql = "SELECT COUNT(*) c FROM logs l WHERE " + pred_sql + time_sql
@@ -1148,7 +1171,44 @@ def gather_alert_context(conn, alert_id: int, stage: str = "short"):
         "candidate_count": candidate_count,
         "evidence_count": len(related_history),
         "pattern_summaries": pattern_summaries,
+        "entity_labels": _alert_entity_labels(conn, alert, related, investigation_entities),
     }
+
+
+ENTITY_LABEL_LIMIT = 10
+
+
+def _entity_profile_lines(conn, ctx):
+    """Short entity profiles (13.4) for the alert's IP, host and account."""
+    import detection
+    import entity_context
+    alert = ctx["alert"]
+    fields = (detection.describe_alert(dict(alert)).get("detection_evidence") or {}).get("fields") or {}
+    pairs = [("ip", ctx.get("entity_ip") or alert["source_ip"]), ("host", fields.get("host.name")),
+             ("account", fields.get("user.name"))]
+    pairs += [("host", r["hostname"]) for r in ctx.get("related", [])[:1] if r["hostname"]]
+    try:
+        return entity_context.ai_lines(conn, [(k, v) for k, v in pairs if v], alert["created_at"])
+    except Exception:  # noqa: BLE001 - profiles are optional context, never block triage
+        conn.rollback()
+        return []
+
+
+def _alert_entity_labels(conn, alert, related, investigation_entities):
+    """Analyst labels (label and importance only) for the alert's entities."""
+    import detection
+    import entity_labels
+    fields = (detection.describe_alert(dict(alert)).get("detection_evidence") or {}).get("fields") or {}
+    pairs = [("ip", ip) for ip in (investigation_entities or [])]
+    pairs += [("ip", alert["source_ip"]), ("host", fields.get("host.name")), ("account", fields.get("user.name"))]
+    pairs += [("host", r["hostname"]) for r in related[:MAX_CONTEXT_EVENTS] if r["hostname"]]
+    try:
+        found = entity_labels.lookup(conn, [(k, v) for k, v in pairs if v])
+    except Exception:  # noqa: BLE001 - labels are optional context, never block triage
+        conn.rollback()
+        return []
+    labels = list({(l["kind"], l["value"]): l for l in found.values()}.values())
+    return sorted(labels, key=lambda l: (l["kind"], l["value"]))[:ENTITY_LABEL_LIMIT]
 
 
 def _keywords(question: str):
@@ -1247,6 +1307,17 @@ def build_triage_messages(ctx: dict, system_prompt: str = None, user_template: s
         f"Source: {a['source_ip'] or '-'}",
         f"Description: {a['description']}",
         "",
+    ]
+    if ctx.get("entity_profile_lines"):
+        lines += ["=== ENTITY CONTEXT (7 DAYS BEFORE THE ALERT) ===",
+                  "Counts and signals from stored events; values seen together are counted, not listed.",
+                  *ctx["entity_profile_lines"], ""]
+    if ctx.get("entity_labels"):
+        import entity_labels
+        lines += ["=== ANALYST ENTITY LABELS ===",
+                  "Context recorded by analysts about these entities; it does not change the alert's severity.",
+                  *entity_labels.ai_lines(ctx["entity_labels"]), ""]
+    lines += [
         "=== EVENTS THAT TRIGGERED THIS ALERT ===",
     ]
     lines += [_fmt_event(r) for r in ctx["related"]] or ["(none linked)"]
@@ -1348,10 +1419,14 @@ def run_progressive_triage(conn, alert_id: int, llm, *, max_tokens=900,
     """Run Short -> Medium -> Long under application-controlled escalation."""
     stage_results = []
     final_ctx = None
+    profile_lines = None
     for stage in inv_profiles.STAGE_ORDER:
         ctx = gather_alert_context(conn, alert_id, stage=stage)
         if not ctx:
             raise RuntimeError("context could not be gathered")
+        if profile_lines is None:                       # once per triage run
+            profile_lines = _entity_profile_lines(conn, ctx)
+        ctx["entity_profile_lines"] = profile_lines
         if stage_results:
             prev = stage_results[-1]
             ctx["escalation_reason"] = f"{prev['stage'].upper()} decision was {prev['decision']}"

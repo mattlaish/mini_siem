@@ -189,3 +189,56 @@ def test_new_sso_account_can_require_site_assignment(web):
             assert auth.upsert_sso_user(conn, "legacy-sso", "oauth")["role"] == "viewer"
         finally:
             conn.close()
+
+
+def test_unknown_role_fails_closed(tmp_path, monkeypatch):
+    """A role this release does not know must not be treated as viewer."""
+    import auth
+    import dashboard
+    import db
+    from datetime import datetime, timezone
+
+    cfg = db.config_from_path(str(tmp_path / "siem.db"))
+    monkeypatch.setattr(dashboard, "DB_CONFIG", cfg)
+    dashboard.init_auth(None)
+    conn = db.connect(cfg)
+    conn.execute("INSERT INTO users(username,password_hash,role,auth_source,must_change_password,created_at) "
+                 "VALUES(?,?,?,?,?,?)", ("future", "x", "auditor", "local", 0, datetime.now(timezone.utc).isoformat()))
+    conn.commit()
+    user = auth.get_user(conn, "future")
+    conn.close()
+    with dashboard.app.app_context():
+        stamp = auth.session_stamp(user)
+    client = dashboard.app.test_client()
+    with client.session_transaction() as sess:
+        sess.update(user="future", auth_source="local", auth_stamp=stamp, role="viewer")
+    response = client.get("/api/alerts")
+    assert response.status_code == 403
+    with client.session_transaction() as sess:
+        assert "user" not in sess
+
+
+def test_probe_provenance_survives_receipt_pruning(config):
+    """Site membership and proof of origin live in log_sites, not in receipts."""
+    import event_work
+
+    store = Storage(db_config=config)
+    journal = Journal(config)
+    try:
+        reg = Registry(store.conn, "fixture", "127.0.0.1")
+        site, probe, token = register(reg, "West")
+        batch = send(reg, config, probe, token, "west event")
+        while rows := journal.next_batch(0, 1):
+            store_batch(store, rows, lambda _: {})
+            journal.acknowledge(rows)
+        key = wire.receipt(probe, batch["events"][0]["event_id"])
+        before = dict(store.conn.execute("SELECT log_id, payload_sha256 FROM ingest_receipts WHERE receipt_id=?",
+                                         (key,)).fetchone())
+        store.conn.execute("UPDATE ingest_receipts SET committed_at='2000-01-01T00:00:00+00:00'")
+        store.conn.commit()
+        assert event_work.prune_receipts(store.conn) >= 1
+        row = store.conn.execute("SELECT site_id, receipt_id, payload_sha256 FROM log_sites WHERE log_id=?",
+                                 (before["log_id"],)).fetchone()
+        assert (row["site_id"], row["receipt_id"], row["payload_sha256"]) == (site, key, before["payload_sha256"])
+    finally:
+        store.close()

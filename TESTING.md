@@ -1,5 +1,40 @@
 # mini-SIEM Testing Handover
 
+## 2026-12-22 — Suite aligned with the source baseline
+
+The full suite passes: 671 passed without PostgreSQL; 699 passed and 1 skipped
+(opt-in live OpenAI test) with `MINISIEM_TEST_PG_HOST` set. The 35 failures
+came from tests written for work dropped when the source baseline was reset
+on 2026-09-10 (5e38b53: "start from the selected source baseline").
+
+Retired (feature removed, no current equivalent):
+
+- `test_performance_phase4.py` (whole file): db-writer micro-batching, hourly
+  rollup tables, `after_cursor` paging and timeline virtualization. Durable
+  ingest (`event_work`, receipts) and snapshot/offset paging replaced them;
+  `test_durable_ingest.py` covers the commit-before-processing contract.
+- `test_timeline_dialog_structure.py` (whole file): the timeline dialog.
+- Phase 3: per-event stdout via `IngestPipeline(stats_interval_seconds=...)`
+  (the live `DurableIngest` path prints no per-event lines) and the
+  incremental log-table renderer.
+- Phase 5: `_domain_suffixes` (unused; IOC domains match exactly by design,
+  helper removed) and the health badge / query-telemetry panels.
+- Text search: PostgreSQL search-mode selection, trigram message `ILIKE` and
+  optional search DDL, replaced by the stored `message_terms` tsvector.
+- Log search: repeated `fc` chips and `source_op`/`host_op`/`destination_op`
+  OR modes, removed from the API.
+
+Rewritten against the current API (same rule, current interface): field
+filters are never ORed with message text; exclusions stay conjunctive in OR
+mode; comma-separated identity terms are ANDed; tsvector search keeps other
+filters conjunctive; background refresh does not overlap, pauses in hidden
+tabs, stops after sign-out and polls Log Search at most every 15 seconds;
+slow forwarding cannot block ingest; log and fields commit together.
+
+Code fixed: SQLite `write_fields` uses one `executemany` per event, and
+`reindex` issues one batched DELETE (and on SQLite one batched INSERT) per
+batch instead of statements per log.
+
 ## 2026-10-15 managed detection / process monitoring
 
 `tests/test_detection_management.py`: 29 passing tests covering provider/channel

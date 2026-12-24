@@ -61,9 +61,9 @@
 
   button { padding: 8px 14px; border: none; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff; }
   button:hover { background: var(--accent-dark); }
-  button.secondary { background: #fff; color: var(--accent); border: 1px solid var(--accent); }
+  button.secondary { background:var(--panel); color: var(--accent); border: 1px solid var(--accent); }
   button.secondary:hover { background: var(--accent-soft); }
-  button.danger { background: #fff; color: var(--warn); border: 1px solid var(--warn); }
+  button.danger { background:var(--panel); color: var(--warn); border: 1px solid var(--warn); }
   button.danger:hover { background: var(--warn-soft); }
   button.small { padding: 5px 10px; font-size: 12px; }
   button:disabled { opacity: 0.6; cursor: default; }
@@ -95,7 +95,8 @@
     ('Log collection', [('sec-listen', 'Receive device logs', True), ('sec-pollers', 'Cloud log connections', True),
                         ('sec-receiver', 'Receive logs by API', True), ('sec-selfmon', 'Monitor this host', True),
                         ('sec-troubleshoot', 'Check log delivery', True)]),
-    ('Search &amp; fields', [('sec-mapping', 'Log field mapping', True), ('sec-aliases', 'Search across log sources', True)]),
+    ('Search &amp; fields', [('sec-mapping', 'Log field mapping', True), ('sec-aliases', 'Search across log sources', True),
+                            ('sec-fieldrows', 'Field storage', True)]),
     ('Integrations', [('sec-ticket', 'Ticketing connection', True), ('sec-forwarding', 'Syslog forwarding', True)]),
     ('Administration', [('sec-users', 'Users &amp; access', True), ('sec-support', 'Support report', True)]),
   ] %}
@@ -324,7 +325,7 @@ sudo systemctl restart auditd</pre>
         <span role="status" id="cloudflarePreviewStatus"></span>
       </form>
     </details>
-    <script>
+    <script nonce="{{ csp_nonce() }}">
     document.getElementById('cloudflarePreview').addEventListener('submit', async event => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -399,7 +400,7 @@ sudo systemctl restart auditd</pre>
     <p class="sub" style="margin-top:0;">Paste a sample JSON log, or use the unidentified event above, to check how its fields will appear before saving.</p>
     <textarea id="profTestRaw" class="mono" style="width:100%;min-height:90px;font-size:12px;" placeholder='{"customer_id":"...","location":"srv-1","name":"...","severity":"low"}'></textarea>
     <div style="margin-top:8px;">
-      <button id="profPreviewBtn" style="background:#fff;border:1px solid var(--accent);color:var(--accent);">Preview mapping</button>
+      <button id="profPreviewBtn" style="background:var(--panel);border:1px solid var(--accent);color:var(--accent);">Preview mapping</button>
       <button id="profSaveBtn">Save profile</button>
       <button id="profClearBtn" style="background:var(--canvas);border:1px solid var(--line);color:var(--ink-soft);">Clear form</button>
       <span class="status-line" id="profStatus"></span>
@@ -451,6 +452,39 @@ sudo systemctl restart auditd</pre>
       <button id="aliasResetBtn" style="background:var(--canvas);border:1px solid var(--line);color:var(--ink-soft);">Reset to defaults</button>
       <span class="status-line" id="aliasStatus"></span>
     </div>
+  </div>
+
+  <div class="panel" data-section="sec-fieldrows">
+    <h2>Field storage</h2>
+    <p class="sub">Each extracted field is also stored as its own indexed row, which keeps
+      starts-with and contains searches fast. On PostgreSQL every event also keeps a complete
+      copy of its fields, so you can store rows only for the fields you search often. Searches
+      still find every event; searching an unlisted field is slower. Off by default.</p>
+    <p class="sub" id="frSqliteNote" hidden>This database is SQLite, which has no complete
+      field copy, so every field is always stored as a row.</p>
+    <label style="display:flex;gap:8px;align-items:center;margin:10px 0;">
+      <input type="checkbox" id="frEnabled"> Store rows only for the fields listed below and the
+      core fields</label>
+    <label for="frFields" style="font-weight:600;">Fields to keep as rows</label>
+    <textarea id="frFields" class="mono" rows="4" style="width:100%;margin-top:4px;"
+              placeholder="action, policy_id, url"></textarea>
+    <p class="sub" style="margin:4px 0 0;font-size:11.5px;">Comma- or line-separated, up to 200.
+      Include the fields you filter with starts-with or contains, and your
+      <strong>Search across log sources</strong> fields.</p>
+    <details style="margin-top:10px;"><summary>Core fields, always kept</summary>
+      <p class="mono" id="frCore" style="font-size:12px;"></p></details>
+    <p class="sub" id="frCopyNote" hidden>Some fields are read from the complete copy, because
+      events stored while the list was on have no rows for them. Running
+      <strong>Update fields in earlier logs</strong> (Log Search → Searchable fields and display columns) with the list off stores every row again.</p>
+    <div style="margin-top:16px;display:flex;align-items:center;gap:10px;">
+      <button id="frSaveBtn">Save</button>
+      <span class="status-line" id="frStatus"></span>
+    </div>
+    <h3 style="font-size:13px;margin:18px 0 8px;">Fields in recent events</h3>
+    <p class="sub" id="frUsageNote"></p>
+    <div style="overflow-x:auto;"><table class="table" id="frUsage"><thead><tr>
+      <th scope="col">Field</th><th scope="col">Events</th><th scope="col">Stored as rows</th><th scope="col"></th>
+    </tr></thead><tbody></tbody></table></div>
   </div>
 
   <div class="panel" data-section="sec-receiver">
@@ -505,7 +539,7 @@ sudo systemctl restart auditd</pre>
         <select id="tkSev"><option>critical</option><option>error</option><option selected>warning</option><option>notice</option></select></div>
       <div class="fld"><label>Authentication headers (JSON) <span class="hint">(auth token etc. — write-only, not echoed back)</span></label>
         <input type="text" id="tkHeaders" class="mono" placeholder='{"Authorization": "Bearer YOUR-TOKEN"}'></div>
-      <div class="fld full"><label>Ticket content template <span class="hint">(JSON sent per alert; placeholders: {% raw %}{{id}} {{rule_name}} {{severity}} {{source_ip}} {{description}} {{created_at}} {{log_ids}} {{ai_analysis}}{% endraw %})</span></label>
+      <div class="fld full"><label>Ticket content template <span class="hint">(JSON sent per alert; placeholders: {% raw %}{{id}} {{rule_name}} {{severity}} {{source_ip}} {{description}} {{created_at}} {{log_ids}} {{ai_analysis}} {{handoff_summary}}{% endraw %}; the last is the alert's hand-off summary: what fired, key fields, entities with labels and event IDs)</span></label>
         <textarea id="tkTemplate" style="min-height:120px;"></textarea></div>
       <div class="fld full">
         <button id="tkSaveBtn">Save</button>
@@ -642,7 +676,7 @@ sudo systemctl restart auditd</pre>
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 document.addEventListener('click', e => {
   const b=e.target.closest && e.target.closest('[data-action]'); if(!b)return;
@@ -668,6 +702,7 @@ async function act(url, opts) {
   const links = Array.from(nav.querySelectorAll('a[data-target]'));
   let _aliasesLoaded = false;
   let _selfmonLoaded = false;
+  let _fieldRowsLoaded = false;
   // Explain read-only sections up front instead of letting a save be rejected.
   if (!IS_ADMIN) {
     document.querySelectorAll('.setup-content .panel[data-section]').forEach(p => {
@@ -703,6 +738,7 @@ async function act(url, opts) {
     }
     if (!IS_ADMIN) return;
     if (target==='sec-aliases' && !_aliasesLoaded){ _aliasesLoaded=true; loadAliases(); }
+    if (target==='sec-fieldrows' && !_fieldRowsLoaded){ _fieldRowsLoaded=true; loadFieldRows(); }
     if (target==='sec-selfmon' && !_selfmonLoaded){ _selfmonLoaded=true; initSelfmon(); }
   }
   links.forEach(a=>{
@@ -771,6 +807,57 @@ async function initSelfmon() {
   _selfmonRender();
 }
 
+let _fieldRowsCore = [];
+function fieldRowNames() {
+  return $('frFields').value.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
+}
+function renderFieldRows(d) {
+  const sqlite = d.backend !== 'postgres';
+  $('frSqliteNote').hidden = !sqlite;
+  $('frEnabled').disabled = sqlite;
+  $('frEnabled').checked = !!d.enabled;
+  $('frFields').value = (d.fields || []).join(', ');
+  _fieldRowsCore = d.core_fields || [];
+  $('frCore').textContent = _fieldRowsCore.join(', ');
+  $('frCopyNote').hidden = !d.reads_from_copy;
+  const usage = d.usage || {}, total = usage.events_sampled;
+  $('frUsageNote').textContent = total ? `Newest ${total} events.` : 'Most frequent fields in the newest stored field rows.';
+  const keep = new Set([..._fieldRowsCore, ...(d.fields || [])].map(n => n.toLowerCase()));
+  const body = $('frUsage').querySelector('tbody');
+  const rows = usage.fields || [];
+  body.innerHTML = rows.length ? rows.map(f => {
+    const stored = !d.enabled || keep.has(String(f.name).toLowerCase());
+    const share = total ? Math.round(100 * f.count / total) + '%' : f.count;
+    return `<tr><td class="mono">${esc(f.name)}</td><td>${esc(share)}</td><td>${stored ? 'Yes' : 'No'}</td>
+      <td>${stored || !d.enabled ? '' : `<button class="secondary small" data-action="addFieldRow" data-args="${MS.args(f.name)}">Keep</button>`}</td></tr>`;
+  }).join('') : '<tr><td colspan="4">No events stored yet.</td></tr>';
+}
+async function loadFieldRows() {
+  try {
+    renderFieldRows(await MS.getJSON('/api/field-rows'));
+  } catch (e) {
+    MS.failed('frStatus', e, loadFieldRows, 'field storage settings');
+  }
+}
+function addFieldRow(name, button) {
+  if (button && button.remove) button.remove();
+  const names = fieldRowNames();
+  if (!names.some(n => n.toLowerCase() === String(name).toLowerCase())) names.push(name);
+  $('frFields').value = names.join(', ');
+  $('frStatus').textContent = 'Added — click Save to apply.'; $('frStatus').className = 'status-line';
+}
+$('frSaveBtn').addEventListener('click', async () => {
+  const st = $('frStatus'); st.textContent = 'Saving…'; st.className = 'status-line';
+  try {
+    const d = await MS.getJSON('/api/field-rows', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: $('frEnabled').checked, fields: fieldRowNames()})});
+    renderFieldRows(d);
+    st.textContent = 'Saved. New events follow this setting within a few seconds.'; st.className = 'status-line ok';
+  } catch (e) {
+    st.textContent = (e && e.message) || 'Settings were not saved. Try again.'; st.className = 'status-line err';
+  }
+});
+
 async function loadAliases() {  try {
     const d = await MS.getJSON('/api/search-aliases');
     $('aliasSource').value = (d.source || []).join(', ');
@@ -825,8 +912,8 @@ async function loadForwarders() {
         <td class="mono-cell">${f.last_forward_at ? esc(f.last_forward_at.replace('T',' ').slice(0,19)) : '—'}</td>
         <td>${f.last_error ? `<span class="err-text">${esc(f.last_error)}</span>` : '—'}</td>
         <td><div class="row-actions">
-          <button class="secondary small" onclick="toggleFw(${f.id}, ${f.enabled ? 0 : 1})">${f.enabled ? 'Disable' : 'Enable'}</button>
-          <button class="secondary small" onclick="testFw(${f.id}, this)">Test</button>
+          <button class="secondary small" data-action="toggleFw" data-args="${MS.args(f.id, f.enabled ? 0 : 1)}">${f.enabled ? 'Disable' : 'Enable'}</button>
+          <button class="secondary small" data-action="testFw" data-args="${MS.args(f.id)}">Test</button>
           <button class="danger small" data-action="forwarder-delete" data-id="${f.id}" data-name="${esc(f.name)}">Delete</button>
         </div></td>
       </tr>`).join('')}</tbody></table>`;
@@ -908,7 +995,7 @@ async function loadApiKeys() {
       <td style="padding:6px;">${k.last_used ? MS.fmtTime(k.last_used) : '<span class="muted">never</span>'}</td>
       <td style="padding:6px;">${k.use_count||0}</td>
       <td style="padding:6px;text-align:right;white-space:nowrap;">
-        <button class="secondary small" onclick="toggleApiKey(${k.id})">${k.enabled?'Disable':'Enable'}</button>
+        <button class="secondary small" data-action="toggleApiKey" data-args="${MS.args(k.id)}">${k.enabled?'Disable':'Enable'}</button>
         <button class="danger small" data-action="api-key-delete" data-id="${k.id}" data-name="${esc(k.name)}">Delete</button>
       </td>
     </tr>`).join('');
@@ -1593,5 +1680,6 @@ document.getElementById('tkTestBtn').addEventListener('click', async () => {
   st.className = 'status-line ' + (d.ok ? 'ok' : 'err');
 });
 loadTicketCfg();
+MS.registerActions({toggleFw, testFw, toggleApiKey, addFieldRow});
 </script>
 {% endblock %}

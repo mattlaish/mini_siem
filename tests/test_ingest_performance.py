@@ -34,7 +34,8 @@ def test_log_and_fields_share_one_batched_transaction():
             finally:
                 observer.close()
 
-            storage.flush()
+            with storage.lock:
+                storage.commit_locked()
             observer = db.connect(cfg)
             try:
                 assert observer.execute("SELECT COUNT(*) AS n FROM logs").fetchone()["n"] == 1
@@ -91,6 +92,8 @@ def test_reindex_batches_deletes_and_inserts():
         class CountingConn:
             def __init__(self, inner):
                 self.inner = inner
+                self.backend = inner.backend
+                self.raw = inner.raw
                 self.executemany_calls = 0
                 self.commits = 0
 
@@ -173,48 +176,35 @@ def test_ingest_queue_reports_udp_overflow_and_drains():
         storage.release.set()
 
 
-def test_forwarder_enqueue_is_non_blocking_when_sender_is_slow():
+def test_slow_forwarding_cannot_block_ingest():
+    """Storing a batch only queues forwarding as event work.
+
+    The forward stage runs later in an EventWorker, so a slow or failing
+    destination delays that stage, never the commit of received logs.
+    """
+    from event_work import store_batch
+    from ingest_journal import Journal
+
     with tempfile.TemporaryDirectory() as td:
         cfg = db.config_from_path(os.path.join(td, "siem.db"))
+        db.initialize(cfg)
+        journal = Journal(cfg)
         storage = Storage(db_config=cfg)
-        manager = ForwarderManager(storage, listen_port=5514, reload_interval=3600, queue_size=4)
-
-        class SlowForwarder:
-            def __init__(self):
-                self.id = 999999
-                self.name = "slow-test"
-                self.origin_mode = "off"
-                self.pending_count = 0
-                self.last_forward_at = None
-                self.last_error = None
-                self.entered = threading.Event()
-                self.release = threading.Event()
-
-            def wants(self, event):
-                return True
-
-            def send(self, raw, udp_sock):
-                self.entered.set()
-                assert self.release.wait(2)
-                self.pending_count += 1
-
-            def _close_tcp(self):
-                return None
-
-        slow = SlowForwarder()
-        with manager._fw_lock:
-            manager._forwarders[slow.id] = slow
+        calls = []
+        original = ForwarderManager.forward
+        ForwarderManager.forward = lambda self, event, require_success=False: calls.append(event) or time.sleep(5)
         try:
+            journal.submit("<134>Sep  3 10:00:00 host app: hello", "192.0.2.10")
+            rows = journal.next_batch(0, 1)
             start = time.perf_counter()
-            assert manager.forward(_event("hello"))
+            store_batch(storage, rows, lambda event: {})
             elapsed = time.perf_counter() - start
-            assert elapsed < 0.05
-            assert slow.entered.wait(1)
-            slow.release.set()
-            manager.stop(drain=True)
-            assert manager.stats()["dropped"] == 0
+            journal.acknowledge(rows)
+            assert calls == [] and elapsed < 2
+            work = storage.conn.execute("SELECT forward_done FROM event_work").fetchall()
+            assert [row["forward_done"] for row in work] == [0]
         finally:
-            slow.release.set()
+            ForwarderManager.forward = original
             storage.close()
 
 

@@ -81,7 +81,7 @@ def _assert_roles_do_not_own_protected_tables(cur, roles):
           JOIN pg_roles r ON r.oid=c.relowner
          WHERE n.nspname='public' AND c.relname IN (
              'logs','schema_migrations','ai_usage_audit','security_events','assets','identities','log_source_last_seen',
-             'ingest_receipts','event_work',
+             'ingest_receipts','event_work','log_sites',
              'dashboard_reader_tokens','dashboard_export_counters','dashboard_export_records',
              'dashboard_export_snapshots','dashboard_export_snapshot_records')
         """
@@ -364,7 +364,7 @@ def _apply_grants(raw, *, runtime_role, ingest_role, dashboard_role, maintenance
                 ).format(table, role))
             cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(table, runtime))
 
-        for table_name in ('ingest_receipts', 'event_work'):
+        for table_name in ('ingest_receipts', 'event_work', 'log_sites'):
             table = sql.Identifier('public', table_name)
             cur.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC").format(table))
             for role in (runtime, ingest, dashboard, maintenance):
@@ -372,6 +372,24 @@ def _apply_grants(raw, *, runtime_role, ingest_role, dashboard_role, maintenance
             cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(table, runtime))
         cur.execute(sql.SQL("GRANT INSERT ON TABLE public.ingest_receipts TO {}").format(ingest))
         cur.execute(sql.SQL("GRANT INSERT, UPDATE, DELETE ON TABLE public.event_work TO {}").format(ingest))
+        # Site ownership of Probe events: appended at ingest, read by the
+        # site viewer workspace, never changed afterwards.
+        cur.execute(sql.SQL("GRANT INSERT ON TABLE public.log_sites TO {}").format(ingest))
+        # Pending PowerShell script-block fragments: the rules stage (listener)
+        # stores, reads and removes them; nobody updates them in place.
+        fragments = sql.Identifier('public', 'script_fragments')
+        cur.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC").format(fragments))
+        for role in (runtime, ingest, dashboard, maintenance):
+            cur.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE {} FROM {}").format(fragments, role))
+        cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(fragments, runtime))
+        cur.execute(sql.SQL("GRANT INSERT, DELETE ON TABLE {} TO {}").format(fragments, ingest))
+        # Analyst entity labels: edited through the dashboard only, read by all.
+        labels = sql.Identifier('public', 'entity_labels')
+        cur.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC").format(labels))
+        for role in (runtime, ingest, dashboard, maintenance):
+            cur.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE {} FROM {}").format(labels, role))
+        cur.execute(sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(labels, runtime))
+        cur.execute(sql.SQL("GRANT INSERT, UPDATE, DELETE ON TABLE {} TO {}").format(labels, dashboard))
 
         # INSERT on logs is already shared across these components. The
         # invoker trigger needs only summary read/append/update, not deletion.
@@ -389,6 +407,14 @@ def _apply_grants(raw, *, runtime_role, ingest_role, dashboard_role, maintenance
         for role in (runtime, ingest, dashboard, maintenance):
             cur.execute(sql.SQL("REVOKE ALL ON FUNCTION {} FROM {}").format(partition_fn, role))
         cur.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {} TO {}").format(partition_fn, maintenance))
+
+        # Removing old senders from the source summary is maintenance-only and
+        # goes through the bounded SECURITY DEFINER function.
+        for prune_fn in (sql.SQL("public.minisiem_prune_log_sources(INTEGER)"),
+                         sql.SQL("public.minisiem_prune_ingest_receipts(INTEGER)")):
+            for role in (runtime, ingest, dashboard, maintenance):
+                cur.execute(sql.SQL("REVOKE ALL ON FUNCTION {} FROM {}").format(prune_fn, role))
+            cur.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {} TO {}").format(prune_fn, maintenance))
 
         # Runtime services may inspect, but never alter, the migration ledger.
         cur.execute(sql.SQL(
@@ -524,6 +550,8 @@ def _apply_grants(raw, *, runtime_role, ingest_role, dashboard_role, maintenance
         cur.execute("REVOKE ALL ON TABLE public.identities FROM PUBLIC")
         cur.execute("REVOKE ALL ON TABLE public.log_source_last_seen FROM PUBLIC")
         cur.execute("REVOKE ALL ON FUNCTION public.minisiem_ensure_security_event_partitions(TIMESTAMPTZ, INTEGER) FROM PUBLIC")
+        cur.execute("REVOKE ALL ON FUNCTION public.minisiem_prune_log_sources(INTEGER) FROM PUBLIC")
+        cur.execute("REVOKE ALL ON FUNCTION public.minisiem_prune_ingest_receipts(INTEGER) FROM PUBLIC")
         raw.commit()
         return passwords
     except Exception:
@@ -572,7 +600,9 @@ def _verify_login(base_cfg: dict, cred_path: Path, identity: str):
                     AND has_table_privilege(current_user,'public.log_source_last_seen','INSERT')
                     AND has_table_privilege(current_user,'public.log_source_last_seen','UPDATE')) AS can_access_source_summary,
                    has_table_privilege(current_user,'public.log_source_last_seen','DELETE,TRUNCATE') AS can_remove_source_summary,
-                   has_function_privilege(current_user,'public.minisiem_ensure_security_event_partitions(timestamptz,integer)','EXECUTE') AS can_manage_event_partitions
+                   has_function_privilege(current_user,'public.minisiem_ensure_security_event_partitions(timestamptz,integer)','EXECUTE') AS can_manage_event_partitions,
+                   has_function_privilege(current_user,'public.minisiem_prune_log_sources(integer)','EXECUTE') AS can_prune_source_summary,
+                   has_function_privilege(current_user,'public.minisiem_prune_ingest_receipts(integer)','EXECUTE') AS can_prune_receipts
             """
         ).fetchone()
         data = dict(row)
@@ -605,6 +635,10 @@ def _verify_login(base_cfg: dict, cred_path: Path, identity: str):
             raise RuntimeError(f"{identity} source summary privilege mismatch: {data}")
         if bool(data["can_manage_event_partitions"]) != (identity == "maintenance"):
             raise RuntimeError(f"{identity} partition-maintenance privilege mismatch: {data}")
+        if bool(data["can_prune_source_summary"]) != (identity == "maintenance"):
+            raise RuntimeError(f"{identity} source-summary pruning privilege mismatch: {data}")
+        if bool(data["can_prune_receipts"]) != (identity == "maintenance"):
+            raise RuntimeError(f"{identity} receipt pruning privilege mismatch: {data}")
         dbmod.ensure_runtime_ready(cfg)
         from event_work import verify_privileges
         data["durable_ingest"] = verify_privileges(conn, identity)

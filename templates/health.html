@@ -88,7 +88,7 @@
       <div class="sub" id="dbIntegrityDetail">Click check to verify the database structure.</div>
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
         <button id="dbCheckBtn" style="padding:6px 12px;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;background:var(--accent);color:#fff;">Check now</button>
-        {% if is_admin %}<button id="dbBackupBtn" style="padding:6px 12px;border:1px solid var(--accent);border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;background:#fff;color:var(--accent);">Backup now</button>{% endif %}
+        {% if is_admin %}<button id="dbBackupBtn" style="padding:6px 12px;border:1px solid var(--accent);border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;background:var(--panel);color:var(--accent);">Backup now</button>{% endif %}
       </div>
       <div class="sub" id="dbBackupResult" style="margin-top:8px;"></div>
     </div>
@@ -102,7 +102,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 let auto = true, lastGood = '';
 // Administrator-only cards explain themselves instead of requesting (and being

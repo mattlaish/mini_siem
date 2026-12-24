@@ -556,3 +556,35 @@ Owner/bootstrap credentials are operator-supplied through protected environment 
 TTY paths only and are not written to the backup manifest. Production recovery
 runbooks must still qualify service cutover, RPO/RTO and representative historical
 backups on real PostgreSQL hosts before release.
+
+### Check a restored Central before restart (database + spool + archive)
+
+A complete recovery restores three things: the database, the ingest spool
+directory (events received but not yet stored) and the archive directory. With
+the listener and dashboard stopped, run:
+
+```bash
+./.venv/bin/python3 tools/recovery_check.py --config ./db-config.json --output recovery-check.json
+```
+
+It is read-only and prints a JSON report and a verdict:
+- **READY**: start the services; the spool replays the events the database
+  lacks, and anything already stored is skipped by its receipt.
+- **READY_AFTER_REBIND**: the spool belongs to the old database (a new host or
+  recovery database name). The listener would refuse it with "Receive journal
+  belongs to another database". Run again with `--rebind-journal`; it rebinds
+  the spool to this database and records the change in the spool's
+  `journal_rebinds` table. **Never delete the spool to get past that error**:
+  its events exist nowhere else.
+- **BLOCKED** (exit code 2): fix the listed problems first, for example a schema
+  that still needs owner setup, archive segments that fail their checksum,
+  spooled records whose receipt conflicts with the database (spool and backup
+  come from different points), or a listener still running.
+
+The report also lists, per registered Probe, the last committed Probe event;
+each Probe resends whatever it has not had acknowledged since. `rpo` gives the
+newest event in the database and in the spool, and `durations_ms` times each
+check, for the E2 recovery measurements. After restart, run the check again:
+`journal.queued` should reach 0. Spooled records older than the receipt
+retention (30 days) are flagged, because their earlier storage can no longer be
+proven and they would be stored again.

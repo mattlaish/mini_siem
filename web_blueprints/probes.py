@@ -205,6 +205,17 @@ def publish_rule_package(probe_id):
     ))
 
 
+@bp.get("/api/sensor-probes/probes/<uuid:probe_id>/rule-packages/ioc-entries")
+def rule_package_ioc_entries(probe_id):
+    """Central IOCs (?ids=1,2,3) in the Probe package format for a profile's iocs."""
+    def parse(text):
+        parts = [part for part in str(text or "").split(",") if part.strip()]
+        if not 1 <= len(parts) <= rule_packages.MAX_IOCS or not all(part.strip().isdigit() for part in parts):
+            raise ValueError("ids must list 1 to 1024 IOC numbers")
+        return [int(part) for part in parts]
+    return execute(lambda r: rule_packages.ioc_entries(r.conn, check(parse, request.args.get("ids"))))
+
+
 @bp.get("/api/sensor-probes/probes/<uuid:probe_id>/runtime-binding")
 def intelligent_runtime_binding(probe_id):
     def read(r):

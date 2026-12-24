@@ -183,6 +183,7 @@ def test_existing_upgrade_uses_ledger_pipeline_not_generic_initialize(monkeypatc
     monkeypatch.setattr(pgue.db, "connect", lambda cfg: FakeConn())
     monkeypatch.setattr(pgue.db, "_migrations", lambda: ["SELECT 1"] * 41)
     monkeypatch.setattr(pgue.db, "ensure_log_fields_normalized_schema", lambda conn: executed.append(("NORMALIZE", ())))
+    monkeypatch.setattr(pgue.db, "ensure_ioc_match_evidence_schema", lambda conn: executed.append(("IOC_EVIDENCE", ())))
     monkeypatch.setattr(pgue, "postgres_schema_statements", lambda: ["SELECT 'EV1'", "SELECT 'EV2'"])
 
     versions = pgue._upgrade_existing_owner_schema({"backend": "postgres"})

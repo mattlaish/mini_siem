@@ -37,8 +37,14 @@ the original receipt ID and checksum, so that journal entry is stored once.
 Each newly received submission gets a new receipt ID. This does not deduplicate
 independent retransmissions or repeated API/poller deliveries.
 
-Receipt rows remain in the main database. They prevent replay after hot evidence
-has moved into an archive. Failed source batches remain in the journal and retry
+Receipt rows stay in the main database for 30 days, long enough to stop any
+journal re-entry or lost-acknowledgement replay from being stored twice. Daily
+maintenance then removes them (PostgreSQL: the maintenance role through
+`minisiem_prune_ingest_receipts`; SQLite: the Dashboard's retention job).
+A Listener left down for more than 30 days with a committed but unacknowledged
+batch could store that batch again. Probe provenance does not depend on
+receipts: `log_sites` keeps each Probe event's site, receipt key and content
+hash permanently. Failed source batches remain in the journal and retry
 with bounded backoff, while other sources can continue. Checksum conflicts also
 retain their input for inspection. The code never discards a failed batch.
 
@@ -126,9 +132,14 @@ Dashboard publishes API and poller input for the listener to consume.
 ## Upgrading and recovery
 
 Migration 45 creates `ingest_receipts` and `event_work` on both backends.
+Owner setup also creates `log_sites` (Probe event site and provenance), the
+receipt time index and the receipt pruner, and fills `log_sites` once from
+earlier Probe receipts. These need no new migration number; re-run the owner
+upgrade and the split-role grant refresh.
 Use the existing owner upgrade workflow for PostgreSQL, refresh split-role
 grants, and re-run service installation before restarting the new source.
-Only the listener identity can append receipts and mutate event work.
+Only the listener identity can append receipts, append `log_sites` rows and
+mutate event work.
 Dashboard and maintenance identities can read those tables. SQLite setup
 creates the tables through its normal initializer.
 
@@ -151,6 +162,38 @@ receive owner and retry information, with links to logs and appropriate checks.
 The source log link selects its original sender/connection name and received
 time for the recent 24-hour window. Changing an assignment saves configuration;
 restart collection and confirm the displayed running owner before relying on it.
+
+### Source names, aliases and tags
+
+Administrators can use **Edit details** on a source row to give the source:
+- a **name** (up to 80 characters), shown in bold above its address;
+- up to 10 **aliases** (other names it is known by, such as a hostname or
+  FQDN);
+- up to 10 **tags** (lower-case; letters, digits, spaces and `. _ : / -`).
+
+The source filter matches the address, name, aliases and tags. A name or alias
+belongs to one source only (case-insensitive), so two sources cannot share
+one; tags may repeat. Clearing all three removes the record. Everyone who can
+open Log sources sees the details. Saving is administrator-only and recorded
+in the audit log (`source_properties_changed` / `source_properties_cleared`).
+
+Where the name appears:
+- **Log Search:** the Log source column shows the name above the address;
+  hover for aliases and tags. A log-source filter (the `peer` link from Log
+  sources) also accepts a name or alias, for example `/?peer=fw01`. The literal
+  value always matches too, so a connection with that name is never hidden.
+- **Alert investigation page:** "Reported by" lists the devices or
+  connections that sent the alert's evidence, with names, and Linked events
+  has a Log source column. The copied hand-off summary includes the
+  "Reported by" line.
+
+The alert list's Source stays the event's network source (often the remote
+address), which is not a log source.
+
+The details only describe a source. They never change how its logs are
+received, stored, owned or detected. They are stored per source in
+`app_config` (`source_properties_v1:<source>`), keyed like the Sources list:
+the sender IP address, or the connection name in lower case.
 
 Settings and Health compare complete saved and running processing settings using
 the live listener generation. An absent/stale listener or a different/unreadable

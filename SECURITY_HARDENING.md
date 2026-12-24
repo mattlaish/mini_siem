@@ -83,8 +83,15 @@ still apply; the default write guard does not weaken them.
 
 CSRF tokens and optional exact browser-origin enforcement remain in place:
 `MINISIEM_ALLOWED_ORIGIN=https://siem.example.com`. HTTPS deployments should set
-`MINISIEM_COOKIE_SECURE=1`. The current compatibility CSP still permits inline
-scripts: escaping is essential, and this recovery does not claim a strict CSP.
+`MINISIEM_COOKIE_SECURE=1`. Scripts run under a strict policy: `script-src
+'self' 'nonce-<per-request>'`, no `unsafe-inline`, no `unsafe-eval`, plus
+`object-src 'none'`, `base-uri 'none'`, `form-action 'self'` and
+`frame-ancestors 'none'`. Page scripts carry `nonce="{{ csp_nonce() }}"`; markup
+uses `data-action`/`data-args` (dispatched by `MS.registerActions` in
+`static/app.js`) instead of inline `on*=` handlers, which the policy blocks.
+`tests/test_strict_csp.py` fails on any new inline handler, un-nonced script or
+weakened header. Styles still allow inline attributes (`style-src 'unsafe-inline'`);
+escaping remains essential.
 
 The stamp is account-bound, not a server-side per-session revocation registry.
 Logging out clears the current cookie; an independently stolen valid cookie

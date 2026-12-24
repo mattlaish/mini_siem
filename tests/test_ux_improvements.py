@@ -97,7 +97,8 @@ def test_alert_queue_filters(app_db):
     c = client(dashboard, user="alice")
     ids = {a["rule_name"]: a["id"] for a in c.get("/api/alerts").get_json()}
     assert len(ids) == 3                                                    # no params: unchanged behaviour
-    assert c.post(f"/api/alerts/{ids['firewall_deny_burst']}/workflow", json={"status": "resolved"}, headers=H).status_code == 200
+    assert c.post(f"/api/alerts/{ids['firewall_deny_burst']}/workflow",
+                  json={"status": "resolved", "outcome": "false_positive"}, headers=H).status_code == 200
     assert c.post(f"/api/alerts/{ids['ssh_bruteforce']}/workflow", json={"assignee": "alice"}, headers=H).status_code == 200
     names = lambda qs: sorted(a["rule_name"] for a in c.get("/api/alerts?" + qs).get_json())
     assert names("status=open") == ["ssh_bruteforce", "web_server_shell"]

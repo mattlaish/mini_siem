@@ -29,6 +29,20 @@ def configure(services):
     _svc = services
 
 
+@bp.app_template_global("field_reference_tables")
+def _field_reference_tables():
+    """Log Search field reference tables (templates/includes/field_reference.html)."""
+    import field_reference
+    return field_reference.tables()
+
+
+@bp.app_context_processor
+def _field_reference_context():
+    import field_reference
+    return {"field_reference_context": {"windows": field_reference.WINDOWS_CONTEXT_FIELDS,
+                                        "fortigate": field_reference.FORTIGATE_CONTEXT_FIELDS}}
+
+
 def collection(conn, config, listener, saved):
     key = (str(collection_status.directory(config)), json.dumps(saved, sort_keys=True),
            collection_status.target_identity(config), listener.get("generation"), listener.get("listener"))
@@ -67,52 +81,52 @@ def sources_page():
     return render_template("sources.html")
 
 
-@bp.get("/api/alerts/<int:alert_id>/context")
-def alert_context(alert_id):
-    import detection
-    from sql_helpers import placeholders
+@bp.get("/api/sources/properties")
+def source_properties_list():
+    """Names, aliases and tags of log sources (everyone who can see Sources)."""
+    import source_properties
     conn = _svc.get_conn()
     try:
-        row = conn.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone()
-        if row is None:
+        return jsonify(properties=source_properties.all_properties(conn))
+    finally:
+        conn.close()
+
+
+@bp.put("/api/sources/properties")
+def source_properties_save():
+    """Administrators only (auth.py default write guard); audited. Empty values clear the source."""
+    import source_properties
+    conn = _svc.get_conn()
+    try:
+        key, stored = source_properties.save(conn, request.get_json(silent=True), auth.current_user() or "unknown")
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+    if stored is None:
+        _svc.audit("source_properties_cleared", target=key, detail="name, aliases and tags removed")
+    else:
+        _svc.audit("source_properties_changed", target=key,
+                   detail=f"name={stored['name']!r}; aliases={len(stored['aliases'])}; tags={','.join(stored['tags'])}")
+    return jsonify(source=key, properties=stored)
+
+
+def alert_context_data(conn, alert_id):
+    """Entities, window and evidence IDs for one alert (see alert_handoff.context)."""
+    import alert_handoff
+    return alert_handoff.context(conn, alert_id)
+
+
+@bp.get("/api/alerts/<int:alert_id>/context")
+def alert_context(alert_id):
+    conn = _svc.get_conn()
+    try:
+        data = alert_context_data(conn, alert_id)
+        if data is None:
             return jsonify(error="Alert not found"), 404
-        alert = detection.describe_alert(dict(row))
-        ids = [int(value) for value in (row["log_ids"] or "").split(",") if value.isdigit()][:500]
-        rows = [dict(r) for r in conn.execute(
-            "SELECT id,received_at,hostname,source_ip,raw FROM logs WHERE id IN ("+placeholders(len(ids))+") ORDER BY received_at LIMIT 50", ids)] if ids else []
-        fields = (alert.get("detection_evidence") or {}).get("fields") or {}
-        entities = []
-        def add(kind, value):
-            if value and value != "-" and len(str(value)) <= 256 and {"kind": kind, "value": str(value)} not in entities:
-                entities.append({"kind": kind, "value": str(value)})
-        for candidate in [fields.get("source.ip"), row["source_ip"], *(r["source_ip"] for r in rows[:3])]:
-            try:
-                add("ip", str(ipaddress.ip_address(candidate)))
-            except (ValueError, TypeError):
-                pass
-        add("host", fields.get("host.name") or (rows[0]["hostname"] if rows else None))
-        add("account", fields.get("user.name"))
-        if rows and not fields.get("user.name"):
-            account = conn.execute("SELECT value FROM log_fields WHERE log_id=? AND field IN ('user.name','user','username') LIMIT 1", (rows[0]["id"],)).fetchone()
-            if account:
-                add("account", account["value"])
-        times = []
-        for value in [*(r["received_at"] for r in rows), row["created_at"]]:
-            try:
-                t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-                times.append((t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t).astimezone(timezone.utc))
-            except (ValueError, TypeError):
-                pass
-        anchor = times[-1] if times else datetime.now(timezone.utc)
-        start, end = min(times or [anchor])-timedelta(minutes=15), max(times or [anchor])+timedelta(minutes=15)
-        if end-start > timedelta(days=31):
-            start, end = anchor-timedelta(minutes=15), anchor+timedelta(minutes=15)
-        sample = rows[0]["raw"] if rows else None
-        if sample and len(sample.encode("utf-8")) > 65536:
-            sample = None
-        return jsonify(alert_id=alert_id, rule_id=row["rule_name"], entities=entities,
-                       window={"from": start.isoformat(), "to": end.isoformat()}, sample=sample,
-                       evidence_ids=ids, note="The preview uses available hot evidence. For events moved out of Log Search, ask an administrator to locate the original IDs in the archive.")
+        return jsonify(data)
     finally:
         conn.close()
 

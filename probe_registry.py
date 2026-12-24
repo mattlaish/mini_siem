@@ -66,7 +66,8 @@ def state(conn, locked=False):
         conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
                      (KEY, json.dumps(empty)))
     suffix = " FOR UPDATE" if locked and conn.backend == "postgres" else ""
-    row = conn.execute("SELECT value FROM app_config WHERE key=?" + suffix, (KEY,)).fetchone()
+    lookup = "SELECT value FROM app_config WHERE key=?" + suffix   # suffix: fixed FOR UPDATE
+    row = conn.execute(lookup, (KEY,)).fetchone()
     return json.loads(row["value"]) if row else empty
 
 

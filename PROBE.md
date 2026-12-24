@@ -40,7 +40,8 @@ control boundary. The Central database remains on migration 45.
 - The Listener records the original syslog body, enrolled site and Probe, trusted
   HTTPS peer, and the origin sender address, port, transport and timestamps as
   reported by that Probe. Searchable provenance uses probe.* fields. For proof of
-  origin, correlate the internal receipt key with the raw log ID. Extracted
+  origin, use the event's `log_sites` row: it binds the raw log ID to the site,
+  the receipt key and the content hash, and is kept after receipts are pruned. Extracted
   fields in arbitrary raw logs are not authentication or authorization evidence.
 - Each batch holds up to 256 events, with an 8 MiB wire limit and 1 MiB per event.
   Polling while pending returns retryable HTTP 503. The success response is sent
@@ -151,17 +152,28 @@ Central-bound finding profile to prevent an evidence rejection in the outbox.
 The kit is delivered as inactive code. The native Linux receiver, local
 activation and sustained end-to-end lifecycle still require qualification.
 
-## Publish B3 built-in rule packages
+## Publish B3 rule packages
 
-An administrator can publish a reviewed rule-only profile through
+An administrator can publish a reviewed profile through
 `PUT /api/sensor-probes/probes/<probe_id>/rule-packages`. Supply
 `expected_revision` (zero for the first package), `central` (the exact HTTPS
 origin configured at the Intelligent Probe), and the R49 `LOCAL_B` `profile`.
 The profile is bound to the same site, Probe, generation and source policy as
 B2. It uses the schema 45 detection configuration validator and accepts enabled
-built-in rules only, with empty hosts, schedules, exceptions, IOCs and
-playbooks. Central rule windows, per-rule exclusions and SAAC are unavailable
-through this endpoint.
+built-in rules only, with empty hosts, schedules and exceptions. Central rule
+windows, per-rule exclusions and SAAC are unavailable through this endpoint.
+
+IOCs and playbooks (2026-12-23) follow the R49 Probe package contract:
+- `iocs`: up to 1,024 entries `{id, kind, value, severity, confidence,
+  expires_at, suppressed_until}`; `id` is a UUID, `kind` one of ip, domain,
+  url, hash, `value` already normalized, times canonical UTC microseconds
+  (`…Z`). `GET /api/sensor-probes/probes/<probe_id>/rule-packages/ioc-entries?ids=1,2,3`
+  exports Central IOCs in this format with a stable UUID per IOC, their
+  confidence, expiry and timed suppression; disabled IOCs and IOCs suppressed
+  with no end date are listed as skipped.
+- `playbooks`: up to 16 sorted IDs from Central's correlation playbooks.
+- The whole package must stay within 32 KB, roughly 100 IOCs; the Probe
+  allows more, but its download limit for the pinned version is unconfirmed.
 
 Central returns the package revision, authority hash and package hash. The
 Intelligent Probe reads a specific package over
@@ -170,7 +182,7 @@ the latest Central revision and advance its detection revision. The Probe
 checks the package hash and controls local activation. A fetch grants no
 execution authority and does not publish or acknowledge any finding.
 
-## Receive evidence-bound B3 findings
+## Receive B3 findings
 
 The B3 machine endpoint `POST /api/v1/intelligent-probes/alerts/summary`
 accepts qualified built-in threshold reports. The package and every evidence
@@ -179,10 +191,30 @@ accepted through B2. A missing B2 reference holds the batch. Exact replay
 returns the original receipt. Administrator inspection is available at
 `GET /api/sensor-probes/probes/<probe_id>/findings`.
 
-These findings stay in the Probe namespace. Central uses the existing alert
-table for its own detections. Other B3 summary types still require Central
-work. Probe-side activation and analytics are shipped in the Linux kit and
-remain unqualified against this Central deployment.
+Summary-only findings (2026-12-23) are also accepted: a built-in
+rule without per-event references, such as a non-threshold rule
+(`summary_only_rules` in the runtime binding) or a threshold rule whose count
+meets its threshold. They must match the package Central issued (rule,
+severity, sources, revisions), but their events cannot be checked, so the
+findings list marks them `"verified": false`. Evidence-bound findings show
+`"verified": true`.
+
+`ioc` findings must name an IOC UUID from the package at its severity (any
+R49 decision, e.g. SUPPRESSED, is kept); `correlation` findings must name a
+playbook from the package at its preset severity, with coverage
+`OBSERVED_SNAPSHOT_NOT_COMPLETE_HISTORY` and decision PROMOTED or
+HISTORY_UNVERIFIED (`new_source_ips` only the latter). Both are kept as
+`"verified": false`. Refused: `detection` findings (packages never enable
+non-built-in rules), evidence references on anything but built-in threshold
+findings, and the correlation publication payload. The summary
+contract was taken from the 2026-12-12 R49 Probe working tree
+(`R49-E01-E02-Closure-Offline-Replica-Working-Tree-Complete-Source-NO-GO.zip`,
+SHA-256 `adb47e73…`) because the pinned 2026-12-13 source (`c3c08b95…`) was not
+available; re-check against it when it is found.
+
+These findings stay in the Probe namespace and never become Central alerts.
+Probe-side activation and analytics are shipped in the Linux kit and remain
+unqualified against this Central deployment.
 
 ## B4 metadata search
 
@@ -303,6 +335,8 @@ Linux acceptance remains open. Use two enrolled hosts to verify systemd
 masking across reboot, a competing reader or writer, interruption during
 receiver import and release, Central commit and explicit resume, and
 end-to-end delivery of the transferred records exactly once.
+[TWO_HOST_QUALIFICATION.md](TWO_HOST_QUALIFICATION.md) and
+`tools/two_host_qualification.py` guide this and record the evidence.
 
 ## B6 recovery checks
 
