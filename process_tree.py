@@ -47,23 +47,25 @@ def _event(conn, log_id):
     return {"log_id": log_id, "time": when, "fields": fields} if when else None
 
 
-def _candidates(conn, field, value, start, end, limit):
-    """Log IDs whose ``field`` equals ``value`` (case-insensitive), newest first."""
+def _candidates(conn, field, value, start, end, limit, ascending=False):
+    """Log IDs whose ``field`` equals ``value`` (case-insensitive), newest or oldest first."""
+    direction = "ASC" if ascending else "DESC"
     if _postgres(conn):
         sql = ("SELECT e.legacy_log_id AS log_id FROM security_events e WHERE e.search_fields @> ?::jsonb "
                "AND e.event_time >= ?::timestamptz AND e.event_time <= ?::timestamptz "
-               "ORDER BY e.event_time DESC LIMIT ?")
+               "ORDER BY e.event_time " + direction + " LIMIT ?")
         params = (json.dumps({field: [str(value).casefold()]}), start.isoformat(), end.isoformat(), limit)
     else:
         sql = ("SELECT DISTINCT f.log_id AS log_id, l.received_at FROM log_fields f JOIN logs l ON l.id=f.log_id "
                "WHERE f.field=? AND f.value_norm=? COLLATE NOCASE AND l.received_at>=? AND l.received_at<=? "
-               "ORDER BY l.received_at DESC LIMIT ?")
+               "ORDER BY l.received_at " + direction + " LIMIT ?")
         params = (field, str(value).casefold(), start.isoformat(), end.isoformat(), limit)
     return [r["log_id"] for r in conn.execute(sql, params).fetchall()]
 
 
 def _same_host(a, b):
-    return (a["fields"].get("host.name") or "").casefold() == (b["fields"].get("host.name") or "").casefold()
+    host_a = (a["fields"].get("host.name") or "").casefold()
+    return bool(host_a) and host_a == (b["fields"].get("host.name") or "").casefold()
 
 
 def _node(event, match):
@@ -100,21 +102,24 @@ def _children(conn, event, seen):
     elif f.get("process.pid"):
         field, value, match = "process.parent.pid", f["process.pid"], "pid"
         # The PID belongs to this process only until another process reuses it.
-        for log_id in reversed(_candidates(conn, "process.pid", value, start, end, 20)):
+        for log_id in _candidates(conn, "process.pid", value, start, end, 20, ascending=True):
             later = _event(conn, log_id)
             if later and log_id != event["log_id"] and _same_host(later, event) and later["time"] > event["time"]:
                 end = later["time"]
                 break
     else:
-        return []
-    out = []
-    for log_id in reversed(_candidates(conn, field, value, start, end, MAX_CHILDREN * 2)):
-        if log_id in seen or len(out) >= MAX_CHILDREN:
+        return [], False
+    out, hit_limit = [], False
+    for log_id in _candidates(conn, field, value, start, end, MAX_CHILDREN * 2, ascending=True):
+        if log_id in seen:
             continue
         child = _event(conn, log_id)
         if child and _same_host(child, event) and child["time"] >= event["time"]:
+            if len(out) >= MAX_CHILDREN:
+                hit_limit = True
+                break
             out.append((child, match))
-    return out
+    return out, hit_limit
 
 
 def tree(conn, log_id):
@@ -138,9 +143,13 @@ def tree(conn, log_id):
     def grow(node, event, depth):
         nonlocal truncated
         if depth >= MAX_DEPTH:
-            truncated = truncated or bool(_children(conn, event, seen))
+            kids, _ = _children(conn, event, seen)
+            truncated = truncated or bool(kids)
             return
-        for child, match in _children(conn, event, seen):
+        kids, hit_limit = _children(conn, event, seen)
+        if hit_limit:
+            truncated = True
+        for child, match in kids:
             if len(seen) >= MAX_NODES:
                 truncated = True
                 return

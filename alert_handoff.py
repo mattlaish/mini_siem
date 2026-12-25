@@ -15,7 +15,7 @@ def context(conn, alert_id):
     if row is None:
         return None
     alert = detection.describe_alert(dict(row))
-    ids = [int(value) for value in (row["log_ids"] or "").split(",") if value.isdigit()][:500]
+    ids = [int(value.strip()) for value in (row["log_ids"] or "").split(",") if value.strip().isdigit()][:500]
     rows = []
     if ids:
         sql = ("SELECT id,received_at,hostname,source_ip,raw FROM logs WHERE id IN ("

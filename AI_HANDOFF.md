@@ -1,5 +1,19 @@
 # AI Handover Prompt - mini-SIEM
 
+## Audit & bug-fix pass — 2026-12-24
+
+Fixed five verified defects found during source audit and added Flask-free regression tests (`tests/test_bugfix_regressions.py`):
+- **`process_tree.py`**: `_same_host()` now requires a non-empty `host.name` so events lacking a hostname are never linked across hosts; `_candidates()` now supports `ascending=True` so `_children()` finds the earliest PID reuse and earliest children (instead of `DESC LIMIT` + `reversed()`); `_children()` now propagates `MAX_CHILDREN` truncation into `tree()["truncated"]`.
+- **`static/field_reference.js`**: Capture `panel.contains(document.activeElement)` before calling `close()` on Escape, because hiding the popover blurs focused descendants before the check runs.
+- **`tools/recovery_check.py`**: `rebind_journal()` now handles a missing `journal_identity` row via upsert instead of crashing on `fetchone()[0]`, and closes already-acquired `FileLock` handles if a later lock raises `BlockingIOError`.
+- **`alert_handoff.py`**: Strip whitespace around `log_ids` entries (`value.strip().isdigit()`), matching `entity_context.py` and `web_blueprints/alert_workspace.py`.
+- **`dashboard.py`**: Wrap `/api/logs` field-lookup query inside `try: ... finally: conn.close()` so a query error or PostgreSQL statement timeout cannot leak the pooled connection. Start-guard proof refreshed in `dashboard-start-compat.json`.
+
+Verification in local sandbox (Python 3.11.2, SQLite only — `flask` and PostgreSQL not installed in this environment):
+- `tests/test_bugfix_regressions.py`, `tests/test_recovery_check.py`, `tests/test_dashboard_start_guard.py`: 19 passed.
+- `tools/check_placeholder_truth.py`: PASS; `security_static_scan.py`: 0 findings; `dashboard-start-compat.json`: PASS; `node --check static/field_reference.js`: PASS.
+- Flask/dashboard route tests (38 modules) and PostgreSQL live tests were `NOT_RUN` in this environment.
+
 ## Log Search field reference popover — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 The user asked to merge two designs: a field reference popover feature brief

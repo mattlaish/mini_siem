@@ -1736,31 +1736,31 @@ def api_logs():
     ids = [r["id"] for r in rows]
     if ids:
         conn = get_conn()
-        ph = placeholders(len(ids))
-        wanted = ("endpoint_ip",) + _SUMMARY_FIELDS
-        # Extra columns that a field reference table explains need the event's
-        # context (Windows/FortiGate, event ID) to pick the table; same query.
-        import field_reference
-        shown = {f.strip().lower() for f in (args.get("fields") or "").split(",") if f.strip()}
-        context_fields = field_reference.CONTEXT_FIELDS if shown & field_reference.reference_fields() else ()
-        wanted += tuple(f for f in context_fields if f not in wanted)
-        field_sql = ("SELECT log_id, field, value FROM " + _field_relation(wanted) + " "
-                     "WHERE field IN (" + placeholders(len(wanted)) + ") AND log_id IN (" + ph + ")")
-        per_log = {}
-        time_sql, time_params = _field_lookup_window(args, pg)
-        query = field_sql + time_sql                # placeholders and fixed fragments only
-        for f in conn.execute(query, list(wanted) + ids + time_params).fetchall():
-            per_log.setdefault(f["log_id"], {})[f["field"]] = f["value"]
-        for r in rows:
-            fields = per_log.get(r["id"], {})
-            if fields.get("endpoint_ip"):
-                r["endpoint_ip"] = fields["endpoint_ip"]
-            if context_fields:
-                r["field_context"] = {k: fields[k] for k in context_fields if fields.get(k)}
-            summary = _event_summary(fields)
-            if summary:
-                r["summary"] = summary
         try:
+            ph = placeholders(len(ids))
+            wanted = ("endpoint_ip",) + _SUMMARY_FIELDS
+            # Extra columns that a field reference table explains need the event's
+            # context (Windows/FortiGate, event ID) to pick the table; same query.
+            import field_reference
+            shown = {f.strip().lower() for f in (args.get("fields") or "").split(",") if f.strip()}
+            context_fields = field_reference.CONTEXT_FIELDS if shown & field_reference.reference_fields() else ()
+            wanted += tuple(f for f in context_fields if f not in wanted)
+            field_sql = ("SELECT log_id, field, value FROM " + _field_relation(wanted) + " "
+                         "WHERE field IN (" + placeholders(len(wanted)) + ") AND log_id IN (" + ph + ")")
+            per_log = {}
+            time_sql, time_params = _field_lookup_window(args, pg)
+            query = field_sql + time_sql                # placeholders and fixed fragments only
+            for f in conn.execute(query, list(wanted) + ids + time_params).fetchall():
+                per_log.setdefault(f["log_id"], {})[f["field"]] = f["value"]
+            for r in rows:
+                fields = per_log.get(r["id"], {})
+                if fields.get("endpoint_ip"):
+                    r["endpoint_ip"] = fields["endpoint_ip"]
+                if context_fields:
+                    r["field_context"] = {k: fields[k] for k in context_fields if fields.get(k)}
+                summary = _event_summary(fields)
+                if summary:
+                    r["summary"] = summary
             _attach_log_entity_labels(conn, rows)
             _attach_log_source_names(conn, rows)
         finally:
