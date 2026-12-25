@@ -7,9 +7,10 @@ are marked ``match: "pid"`` and limited to the nearest event in time.
 
 Bounded: 10 ancestors, 3 levels of children, 50 children per process, 200
 processes in all, events within WINDOW_HOURS of the process they link to.
-Lookups are exact field matches (field rows on SQLite, the JSONB search
-index on PostgreSQL), so the optional field-row allow-list does not affect
-them. Nothing is stored.
+Lookups are exact field matches on the same host (field rows on SQLite, the
+JSONB search index on PostgreSQL), so the optional field-row allow-list does
+not affect them, and same-PID processes on other machines never crowd out
+this host's events. Nothing is stored.
 """
 from datetime import datetime, timedelta, timezone
 import json
@@ -47,19 +48,35 @@ def _event(conn, log_id):
     return {"log_id": log_id, "time": when, "fields": fields} if when else None
 
 
-def _candidates(conn, field, value, start, end, limit, ascending=False):
-    """Log IDs whose ``field`` equals ``value`` (case-insensitive), newest or oldest first."""
+def _norm(field, value):
+    """The stored, indexed form of a field value (normalize.normalized_field_rows)."""
+    from normalize import normalized_field_rows
+    return next(normalized_field_rows({field: value}))[2]
+
+
+def _candidates(conn, field, value, host, start, end, limit, ascending=False):
+    """Log IDs on ``host`` whose ``field`` equals ``value`` (case-insensitive), newest or oldest first.
+
+    The host is part of the query: Windows reuses process IDs on every machine,
+    so without it other hosts' events would use up ``limit`` before this
+    host's are reached.
+    """
+    if not host:
+        return []                          # never link events without a host (see _same_host)
     direction = "ASC" if ascending else "DESC"
     if _postgres(conn):
         sql = ("SELECT e.legacy_log_id AS log_id FROM security_events e WHERE e.search_fields @> ?::jsonb "
                "AND e.event_time >= ?::timestamptz AND e.event_time <= ?::timestamptz "
                "ORDER BY e.event_time " + direction + " LIMIT ?")
-        params = (json.dumps({field: [str(value).casefold()]}), start.isoformat(), end.isoformat(), limit)
+        match = {field: [_norm(field, value)], "host.name": [_norm("host.name", host)]}
+        params = (json.dumps(match), start.isoformat(), end.isoformat(), limit)
     else:
-        sql = ("SELECT DISTINCT f.log_id AS log_id, l.received_at FROM log_fields f JOIN logs l ON l.id=f.log_id "
+        sql = ("SELECT DISTINCT f.log_id AS log_id, l.received_at FROM log_fields f "
+               "JOIN log_fields h ON h.log_id=f.log_id AND h.field='host.name' AND h.value_norm=? COLLATE NOCASE "
+               "JOIN logs l ON l.id=f.log_id "
                "WHERE f.field=? AND f.value_norm=? COLLATE NOCASE AND l.received_at>=? AND l.received_at<=? "
                "ORDER BY l.received_at " + direction + " LIMIT ?")
-        params = (field, str(value).casefold(), start.isoformat(), end.isoformat(), limit)
+        params = (_norm("host.name", host), field, _norm(field, value), start.isoformat(), end.isoformat(), limit)
     return [r["log_id"] for r in conn.execute(sql, params).fetchall()]
 
 
@@ -83,7 +100,7 @@ def _parent(conn, event, seen):
                               ("process.pid", "process.parent.pid", "pid")):
         if not f.get(key):
             continue
-        for log_id in _candidates(conn, field, f[key], start, end, 20):
+        for log_id in _candidates(conn, field, f[key], f.get("host.name"), start, end, 20):
             if log_id in seen:
                 continue
             parent = _event(conn, log_id)
@@ -102,15 +119,18 @@ def _children(conn, event, seen):
     elif f.get("process.pid"):
         field, value, match = "process.parent.pid", f["process.pid"], "pid"
         # The PID belongs to this process only until another process reuses it.
-        for log_id in _candidates(conn, "process.pid", value, start, end, 20, ascending=True):
+        for log_id in _candidates(conn, "process.pid", value, f.get("host.name"), start, end, 20, ascending=True):
             later = _event(conn, log_id)
             if later and log_id != event["log_id"] and _same_host(later, event) and later["time"] > event["time"]:
                 end = later["time"]
                 break
     else:
         return [], False
-    out, hit_limit = [], False
-    for log_id in _candidates(conn, field, value, start, end, MAX_CHILDREN * 2, ascending=True):
+    out = []
+    found = _candidates(conn, field, value, f.get("host.name"), start, end, MAX_CHILDREN * 2, ascending=True)
+    # A full candidate page may hide more children beyond it: report truncation.
+    hit_limit = len(found) >= MAX_CHILDREN * 2
+    for log_id in found:
         if log_id in seen:
             continue
         child = _event(conn, log_id)

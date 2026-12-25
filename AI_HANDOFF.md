@@ -1,5 +1,26 @@
 # AI Handover Prompt - mini-SIEM
 
+## Audit patch follow-up — 2026-12-25 (cloud session, branch claude/test-onxon1)
+
+The 2026-12-24 patch was applied unchanged (previous commit). Follow-up:
+- **`process_tree.py`**: every parent/child/PID-reuse lookup now filters by
+  `host.name` inside the query (SQLite: join on the host field row, using
+  `idx_lf_field_value_norm` and `idx_lf_log_id`; PostgreSQL: `host.name` added to
+  the `search_fields @>` match). Without it, the same PID on other Windows hosts
+  filled the 20/100-row limits first, so PID reuse on the event's own host was
+  missed and a later process's children were attached. A full candidate page now
+  also reports `truncated`. Events without a host never match (as `_same_host`).
+- **Correction to the patch notes:** `/api/logs` could not leak a connection.
+  Inside a request `get_conn()` returns `_RequestConnectionProxy`, whose
+  `close()` is a no-op; `teardown_appcontext` closes the real connection even when
+  the route raises. The patch's try/finally is harmless and was kept. A test now
+  pins the actual guarantee (teardown closes the connection after a failing
+  field lookup; it fails if the teardown is removed).
+- Tests added to `tests/test_bugfix_regressions.py`: other-host PID reuse,
+  other-host children, connection release, and the lock release in
+  `--rebind-journal` (fails on pre-patch code).
+- Full suite with local PostgreSQL: 812 passed, 1 skipped.
+
 ## Audit & bug-fix pass — 2026-12-24
 
 Fixed five verified defects found during source audit and added Flask-free regression tests (`tests/test_bugfix_regressions.py`):
