@@ -50,6 +50,8 @@ class ThresholdRule(Rule):
         self.description = description or f"{name}: {threshold}+ matches in {window_seconds}s"
         self.key_from_message = key_from_message
         self._hits = defaultdict(deque)  # key -> deque[(timestamp, log_id)]
+        self._prune_at = 1024            # next size at which stale keys are swept
+        self._swept_at = None            # event time of the last sweep
 
     def evaluate(self, log_id: int, event: dict, storage):
         text = event.get("message", "")
@@ -78,10 +80,17 @@ class ThresholdRule(Rule):
         cutoff = latest - self.window_seconds
         while dq and dq[0][0] < cutoff:
             dq.popleft()
-        if len(self._hits) > 1024:
+        # Sweep stale keys when the set doubles, or at most once per window once
+        # it is above 1024: amortised O(1) per event even with thousands of
+        # active sources, while keys that went quiet are still dropped promptly.
+        size = len(self._hits)
+        if size > self._prune_at or (size > 1024 and (self._swept_at is None
+                                                      or latest - self._swept_at >= self.window_seconds)):
             stale = [k for k, v in self._hits.items() if k != key and (not v or v[-1][0] < cutoff)]
             for k in stale:
                 del self._hits[k]
+            self._prune_at = max(1024, 2 * len(self._hits))
+            self._swept_at = latest
 
         if len(dq) >= self.threshold:
             log_ids = [i for _, i in dq]

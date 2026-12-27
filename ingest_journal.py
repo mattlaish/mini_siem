@@ -134,7 +134,10 @@ class FileLock:
             self._unlock()
             self._acquire(True)
         else:
-            # POSIX flock atomically downgrades LOCK_EX to LOCK_SH without releasing.
+            # flock converts LOCK_EX to LOCK_SH in one call. Linux does not
+            # guarantee the conversion is atomic (a waiting locker may get in
+            # between), so this behaves like the unlock + lock above; callers
+            # must still handle BlockingIOError.
             self._acquire(True)
 
     def close(self):

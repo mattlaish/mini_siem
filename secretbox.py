@@ -1,12 +1,20 @@
 """secretbox — authenticated encryption for secrets at rest.
 
-Uses standard AES-256-GCM (`SB2` token format) when the `cryptography`
-package is installed, and falls back to the stdlib-only encrypt-then-MAC
-scheme (`SB1` token format) so the project continues to run with zero
-mandatory external dependencies.
+Two token formats; ``decrypt()`` reads both:
 
-`decrypt()` accepts both `SB2` and legacy `SB1` tokens transparently so
-existing encrypted database rows remain readable during migration.
+* ``SB1`` (default): stdlib-only encrypt-then-MAC (PBKDF2-HMAC-SHA256 keys,
+  SHA-256 keystream, HMAC-SHA256 tag). Readable on every host, so secrets
+  and encrypted repair backups survive a restore onto a host without
+  optional packages.
+* ``SB2``: AES-256-GCM, written only when ``MINISIEM_SECRETBOX_FORMAT=sb2``
+  is set. Needs the optional ``cryptography`` package on every host and in
+  every process that reads these secrets, including any host a backup may
+  be restored to. Requesting SB2 without the package raises instead of
+  silently writing SB1.
+
+The format is an explicit setting rather than "whatever is installed",
+because ``cryptography`` often arrives indirectly (for example with authlib)
+and one process could otherwise write tokens another cannot read.
 
 This protects stored credentials (like a Sophos CLIENT_SECRET or AI API
 key) against someone who reads the database file — NOT against a full
@@ -16,6 +24,7 @@ compromise of the host if the master key lives on the same box.
 import base64
 import hashlib
 import hmac
+import os
 import secrets
 import struct
 
@@ -34,9 +43,22 @@ _MAGIC_V2 = b"SB2"  # standard AES-256-GCM (cryptography)
 _MAGIC = _MAGIC_V1  # kept for callers/tests inspecting module attribute
 
 
+FORMAT_ENV = "MINISIEM_SECRETBOX_FORMAT"
+
+
+def _write_format() -> str:
+    """'sb1' (default) or 'sb2', from MINISIEM_SECRETBOX_FORMAT."""
+    value = (os.environ.get(FORMAT_ENV) or "sb1").strip().lower()
+    if value in {"sb2", "aes-256-gcm", "aes-gcm"}:
+        return "sb2"
+    if value in {"sb1", "stdlib", ""}:
+        return "sb1"
+    raise ValueError(f"{FORMAT_ENV} must be sb1 or sb2, not {value!r}")
+
+
 def backend_name() -> str:
-    """Return the active encryption backend used by encrypt()."""
-    return "aes-256-gcm" if _HAS_CRYPTOGRAPHY else "stdlib-sb1"
+    """The format encrypt() writes: 'aes-256-gcm' (SB2) or 'stdlib-sb1'."""
+    return "aes-256-gcm" if _write_format() == "sb2" else "stdlib-sb1"
 
 
 def generate_master() -> str:
@@ -89,7 +111,9 @@ def encrypt(plaintext: str, master_b64: str) -> str:
     if plaintext is None:
         plaintext = ""
     master = base64.b64decode(master_b64)
-    if _HAS_CRYPTOGRAPHY:
+    if _write_format() == "sb2":
+        if not _HAS_CRYPTOGRAPHY:
+            raise RuntimeError(f"{FORMAT_ENV}=sb2 needs the cryptography package; install it or use sb1")
         return _encrypt_v2(plaintext, master)
     return _encrypt_v1(plaintext, master)
 

@@ -253,11 +253,13 @@ def collect(conn, db_config):
         "runtime": runtime_health_mod.listener_snapshot_from_db(conn),
         "has_psutil": _HAS_PSUTIL,
     }
-    archive_cfg = db_config.get("archive") if isinstance(db_config.get("archive"), dict) else {}
-    archive_path = archive_cfg.get("dir") or archive_cfg.get("path")
-    if archive_path and result["disk"].get("available"):
+    # Archive segments may live on another filesystem (archive.directory,
+    # resolved exactly as archive.py does); show it only when it differs.
+    if result["disk"].get("available"):
         try:
-            a_target = archive_path if os.path.exists(archive_path) else os.path.dirname(os.path.abspath(archive_path)) or "/"
+            import archive
+            archive_path = str(archive._archive_dir(db_config))
+            a_target = archive_path if os.path.exists(archive_path) else os.path.dirname(archive_path) or "/"
             if os.stat(a_target).st_dev != os.stat(result["disk"]["path"]).st_dev:
                 result["archive_disk"] = disk_usage(archive_path)
         except Exception:

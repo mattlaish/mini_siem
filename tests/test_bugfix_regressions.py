@@ -412,7 +412,7 @@ def test_process_ingest_child_rolls_back_and_closes_on_exit(monkeypatch):
     assert calls["close"] == 1
 
 
-def test_file_lock_share_is_atomic_on_posix(tmp_path, monkeypatch):
+def test_file_lock_share_downgrades_to_shared_on_posix(tmp_path, monkeypatch):
     import os
     if os.name == "nt":
         pytest.skip("POSIX-only flock downgrade check")
@@ -650,10 +650,14 @@ def test_rules_threshold_prunes_stale_keys_and_replay_handles_out_of_order():
     assert ssh["top"][0]["peak"] == 2
 
 
-def test_secretbox_v2_aes_gcm_and_v1_backward_compat():
+def test_secretbox_v2_aes_gcm_and_v1_backward_compat(monkeypatch):
     import base64
     import pytest
     import secretbox
+
+    if not secretbox._HAS_CRYPTOGRAPHY:
+        pytest.skip("cryptography is not installed")
+    monkeypatch.setenv("MINISIEM_SECRETBOX_FORMAT", "sb2")
 
     master = secretbox.generate_master()
     plaintext = "s3cr3t-api-token-中文-測試"
@@ -663,11 +667,11 @@ def test_secretbox_v2_aes_gcm_and_v1_backward_compat():
     assert base64.b64decode(v1_tok)[:3] == b"SB1"
     assert secretbox.decrypt(v1_tok, master) == plaintext
 
-    # Current encrypt() uses AES-256-GCM (SB2) when cryptography is installed
+    # With MINISIEM_SECRETBOX_FORMAT=sb2, encrypt() writes AES-256-GCM (SB2)
     tok = secretbox.encrypt(plaintext, master)
     raw = bytearray(base64.b64decode(tok))
-    if secretbox.backend_name() == "aes-256-gcm":
-        assert raw[:3] == b"SB2"
+    assert secretbox.backend_name() == "aes-256-gcm"
+    assert raw[:3] == b"SB2"
     assert secretbox.decrypt(tok, master) == plaintext
 
     # Tampering with header/salt (AAD) or ciphertext must fail authentication
@@ -713,3 +717,51 @@ def test_attack_coverage_tactic_summary_groups_statuses():
         "tactic": "persistence", "total": 1,
         "mapped_unverified": 0, "disabled_or_drifted": 0, "unmapped": 1,
     }
+
+
+def test_secretbox_format_is_explicit_not_whatever_is_installed(monkeypatch):
+    import base64
+    import secretbox
+
+    master = secretbox.generate_master()
+    monkeypatch.delenv("MINISIEM_SECRETBOX_FORMAT", raising=False)
+    token = secretbox.encrypt("x", master)
+    assert base64.b64decode(token)[:3] == b"SB1"             # default: readable on every host
+    monkeypatch.setenv("MINISIEM_SECRETBOX_FORMAT", "sb2")
+    monkeypatch.setattr(secretbox, "_HAS_CRYPTOGRAPHY", False)
+    with pytest.raises(RuntimeError, match="cryptography"):
+        secretbox.encrypt("x", master)                       # never silently falls back
+    monkeypatch.setenv("MINISIEM_SECRETBOX_FORMAT", "sb3")
+    with pytest.raises(ValueError):
+        secretbox.encrypt("x", master)
+    assert secretbox.decrypt(token, master) == "x"
+
+
+def test_threshold_rule_prunes_stale_keys_without_rescanning_every_event(monkeypatch):
+    import rules
+    rule = rules.ThresholdRule("burst", "fail", threshold=100, window_seconds=60)
+    base = datetime(2026, 12, 27, tzinfo=timezone.utc)
+
+    def hit(ip, second):
+        when = (base + timedelta(seconds=second)).isoformat()
+        rule.evaluate(1, {"message": "fail", "source_ip": ip, "received_at": when}, None)
+
+    for i in range(1100):                         # all live in one window
+        hit(f"10.0.{i // 250}.{i % 250}", 0)
+    assert len(rule._hits) == 1100 and rule._prune_at >= 2048     # swept once, nothing stale
+    from collections import defaultdict, deque
+    sweeps = []
+
+    class Counting(defaultdict):
+        def items(self):
+            sweeps.append(1)
+            return super().items()
+
+    counting = Counting(deque)
+    counting.update(rule._hits)
+    rule._hits = counting
+    for i in range(200):                          # same window, set has not doubled
+        hit(f"10.9.{i // 250}.{i % 250}", 1)
+    assert sweeps == []                           # no full scan per event
+    hit("192.0.2.1", 3600)                        # a window later: one sweep drops the stale keys
+    assert sweeps == [1] and list(rule._hits) == ["192.0.2.1"]

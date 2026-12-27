@@ -29,7 +29,6 @@ def _source_identity(finding, source_ip=None):
         fields.get("observer.name"),
         fields.get("event.collector"),
         fields.get("source.name"),
-        fields.get("event.provider"),
         source_ip,
         fields.get("source.ip"),
     ):
@@ -60,7 +59,8 @@ def validate_policy(policy):
     required_roles = set(IDENTITIES) - ({"session"} if allow_missing_session else set())
     if (not isinstance(fields, dict) or not required_roles <= set(fields)
             or set(fields) - set(IDENTITIES)):
-        raise ValueError("Correlation requires actor, target, session, and operation")
+        raise ValueError("Correlation requires actor, target and operation fields, and session "
+                         "unless missing sessions are allowed")
     names = []
     for role, name in fields.items():
         if allow_missing_session and role == "session" and name in (None, ""):

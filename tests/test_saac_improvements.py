@@ -153,3 +153,46 @@ def test_out_of_order_events_within_window_merge(tmp_path):
         assert a3 != a1
     finally:
         store.close()
+
+
+def test_include_source_ignores_event_provider(tmp_path):
+    """event.provider names the Windows log provider, the same on every host:
+    it must not hide the sender's address."""
+    cfg = db.config_from_path(str(tmp_path / "saac_provider.db"))
+    store = Storage(db_config=cfg)
+    try:
+        a = _base_finding(include_source=True)
+        b = _base_finding(include_source=True)
+        for f in (a, b):
+            f["fields"]["event.provider"] = "Microsoft-Windows-Security-Auditing"
+        assert detection.emit(store.conn, a, 1, "10.0.1.5") != detection.emit(store.conn, b, 2, "10.0.2.5")
+    finally:
+        store.close()
+
+
+def test_identity_rows_are_pruned_to_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(detection, "SAAC_MAX_IDENTITIES", 5)
+    cfg = db.config_from_path(str(tmp_path / "saac_prune.db"))
+    store = Storage(db_config=cfg)
+    conn = store.conn
+    try:
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        for i in range(3):        # expired identities from earlier activity
+            conn.execute("INSERT INTO app_config(key,value) VALUES(?,?)",
+                         (detection.SAAC_FP_PREFIX + f"old{i}", '{"seen_at": "%s"}' % stale))
+        conn.commit()
+        alerts = []
+        for i in range(8):
+            f = _base_finding()
+            f["fields"]["field.actor"] = f"user-{i}"
+            alerts.append(detection.emit(conn, f, 100 + i, "192.0.2.10"))
+        keys = [r["key"] for r in conn.execute(
+            "SELECT key FROM app_config WHERE key>=? AND key<? ORDER BY key",
+            (detection.SAAC_FP_PREFIX, "saac_fp_v1;")).fetchall()]
+        assert len(keys) == 5
+        assert not any(k.endswith(("old0", "old1", "old2")) for k in keys)
+        newest = _base_finding()
+        newest["fields"]["field.actor"] = "user-7"
+        assert detection.emit(conn, newest, 200, "192.0.2.10") == alerts[7]   # newest kept
+    finally:
+        store.close()

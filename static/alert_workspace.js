@@ -66,6 +66,9 @@
       $('awTree').innerHTML = `<ul class="aw-tree">${html}</ul>`
         + (t.pid_links ? '<p class="sub">⚠ Some links use process IDs (Security 4688), which Windows reuses: treat them as likely, not certain.</p>' : '')
         + (t.truncated ? '<p class="sub">The tree is longer than shown (limits: 10 parents, 3 levels and 50 children each).</p>' : '');
+      // Opened from the queue's "View process tree" link: the panel was hidden
+      // when the browser handled #awTreePanel, so scroll to it now.
+      if (location.hash === '#awTreePanel') $('awTreePanel').scrollIntoView({block: 'start'});
     } catch (err) { /* not a process event: keep the panel hidden */ }
   }
 

@@ -21,6 +21,52 @@ The 2026-12-24 patch was applied unchanged (previous commit). Follow-up:
   `--rebind-journal` (fails on pre-patch code).
 - Full suite with local PostgreSQL: 812 passed, 1 skipped.
 
+## Review fixes for the 2026-12-27 source update (cloud session, branch claude/test-onxon1)
+
+The supplied source was committed unchanged first; this follow-up fixes what
+review found (owner asked to fix, not remove, the installer tuning):
+- **SAAC duplicate suppression (`detection.py`)**: per-identity rows are now
+  created and locked before they are read (`INSERT ... ON CONFLICT DO NOTHING`,
+  then `SELECT ... FOR UPDATE` on PostgreSQL), restoring the serialization the
+  single state row gave. The supplied version read them unlocked, so two
+  ingest processes opened two alerts for one identity
+  (`test_detection_config_and_concurrent_duplicate_evidence` failed). Prune
+  runs only above `SAAC_MAX_IDENTITIES` (index range count), skips rows other
+  transactions hold (`SKIP LOCKED`, no deadlock between pruners), and the legacy
+  `detection_replay_v1` row is read without locking. Out-of-order events within
+  the window joining the open alert is kept (author's intended change, tested).
+- **`saac.py`**: `include_source` no longer prefers `event.provider` (the same
+  Windows provider name on every host) over the sender address.
+- **Installer PostgreSQL tuning** moved to `tools/postgres_write_tuning.py`
+  (still on by default). Fixed: systemd mode passed psql arguments to `su`, so
+  wal_compression, the config backup and the restart note silently failed;
+  values could be lowered; memory ignored container/unit limits; the database
+  name was pasted into SQL; container superuser assumed `postgres`. Now: only
+  raises (also counts values pending restart via `pg_file_settings`), honours
+  `MINISIEM_PG_CONTAINER` / `MINISIEM_PG_SUPERUSER`, reports exact changes and
+  the restart command, never fails the install. Tested live against
+  PostgreSQL 16 (apply, re-run is a no-op, reset). ROADMAP P11 records the
+  owner decision.
+- **ATT&CK catalog**: the env lines were computed after the listener unit was
+  written and never added to the dashboard unit; the download now runs before
+  both units and both get them.
+- **Health archive gauge** read `archive.dir`/`archive.path`; it now uses
+  `archive._archive_dir` (`archive.directory`).
+- **`secretbox.py`**: SB2 (AES-256-GCM) only with
+  `MINISIEM_SECRETBOX_FORMAT=sb2` (fails loudly without `cryptography`);
+  default SB1 is readable on every host and restore target. Both still decrypt.
+- **`workflow.js`**: removed the catch-all that marked every field in a panel
+  clean after any successful request there.
+- **`rules.py`**: stale-key sweep runs when the key set doubles or once per
+  window, not on every event above 1024 keys.
+- **`alert_workspace.js`**: scrolls to the process tree when opened from the
+  queue's link (the panel was hidden when the browser handled the anchor).
+- **Corrections to the 2026-12-25 notes below**: Linux `flock` LOCK_EX→LOCK_SH
+  conversion is not atomic (comment and test name corrected; behaviour
+  unchanged). On PostgreSQL the `prefix_clause` `LIKE` cannot use the
+  `app_config` key index under a non-C collation; it is index-friendly on SQLite only.
+- Docs: INSTALLATION.md (tuning, ATT&CK download), SECURITY.md (secret format).
+
 ## Deep ingest/journal audit merge — 2026-12-25
 
 Merged the 2026-12-25 deep module audit fixes on top of the `claude/test-onxon1` follow-up (keeping all `process_tree.py` host-scoped query improvements and `/api/logs` teardown test intact):

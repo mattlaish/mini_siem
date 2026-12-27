@@ -576,33 +576,62 @@ def _fingerprint(finding, *, source_ip=None):
     return saac.fingerprint(finding, source_ip=source_ip)
 
 
-def _saac_read_fp(conn, fp_key):
-    row = conn.execute("SELECT value FROM app_config WHERE key=?", (SAAC_FP_PREFIX + fp_key,)).fetchone()
-    if not row or not row["value"]:
-        return None
+def _saac_prefix_clause(conn):
+    """Predicate for ``app_config`` keys under SAAC_FP_PREFIX (``_`` is literal)."""
+    if getattr(conn, "backend", "sqlite") == "postgres":
+        return "key LIKE ? ESCAPE '\\'", (SAAC_FP_PREFIX.replace("_", "\\_") + "%",)
+    return "key>=? AND key<?", (SAAC_FP_PREFIX, SAAC_FP_PREFIX[:-1] + chr(ord(SAAC_FP_PREFIX[-1]) + 1))
+
+
+def _saac_lock_fp(conn, fp_key):
+    """Create (if absent) and lock this identity's row, then return its state.
+
+    Same serialization as the former single-row state, but per identity: on
+    SQLite the insert takes the writer lock before the read; on PostgreSQL the
+    row lock makes a concurrent emit of the same identity wait for this
+    transaction, so two processes cannot both open an alert for it.
+    """
+    full_key = SAAC_FP_PREFIX + fp_key
+    conn.execute("INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", (full_key, "{}"))
+    lock = " FOR UPDATE" if getattr(conn, "backend", "sqlite") == "postgres" else ""
+    select_sql = "SELECT value FROM app_config WHERE key=?" + lock      # fixed fragments only
+    row = conn.execute(select_sql, (full_key,)).fetchone()
     try:
-        parsed = json.loads(row["value"])
+        parsed = json.loads(row["value"]) if row and row["value"] else None
     except (TypeError, ValueError):
         return None
-    return parsed if isinstance(parsed, dict) else None
+    return parsed if isinstance(parsed, dict) and parsed.get("seen_at") else None
+
+
+def _saac_legacy_fp(conn, fp_key):
+    """Read-only fallback for identities recorded under the former STATE_KEY row."""
+    row = conn.execute("SELECT value FROM app_config WHERE key=?", (STATE_KEY,)).fetchone()
+    try:
+        legacy = json.loads(row["value"]) if row and row["value"] else {}
+    except (TypeError, ValueError):
+        return None
+    entry = legacy.get(fp_key) if isinstance(legacy, dict) else None
+    return entry if isinstance(entry, dict) else None
 
 
 def _saac_write_fp(conn, fp_key, entry, now):
-    full_key = SAAC_FP_PREFIX + fp_key
-    payload = json.dumps(entry)
-    cur = conn.execute("UPDATE app_config SET value=? WHERE key=?", (payload, full_key))
-    if not getattr(cur, "rowcount", 0):
-        conn.execute("INSERT INTO app_config(key,value) VALUES(?,?)", (full_key, payload))
-    # Prune expired rows and enforce SAAC_MAX_IDENTITIES when rows exceed threshold
-    rows = conn.execute(
-        "SELECT key, value FROM app_config WHERE key LIKE ?",
-        (SAAC_FP_PREFIX + "%",),
-    ).fetchall()
-    if len(rows) <= SAAC_MAX_IDENTITIES:
+    """Store this identity (its row is locked by _saac_lock_fp) and bound the total."""
+    conn.execute("UPDATE app_config SET value=? WHERE key=?", (json.dumps(entry), SAAC_FP_PREFIX + fp_key))
+    clause, params = _saac_prefix_clause(conn)
+    count_sql = "SELECT COUNT(*) AS n FROM app_config WHERE " + clause   # fixed fragments only
+    total = conn.execute(count_sql, params).fetchone()["n"]
+    if total <= SAAC_MAX_IDENTITIES:
         return
-    expired = []
-    live = []
+    # Rows locked by other in-flight emits are skipped, never waited on, so
+    # two pruning writers cannot deadlock; they are pruned on a later pass.
+    skip = " FOR UPDATE SKIP LOCKED" if getattr(conn, "backend", "sqlite") == "postgres" else ""
+    candidates_sql = "SELECT key, value FROM app_config WHERE " + clause + skip   # fixed fragments only
+    rows = conn.execute(candidates_sql, params).fetchall()
+    own = SAAC_FP_PREFIX + fp_key
+    expired, live = [], []
     for row in rows:
+        if row["key"] == own:
+            continue
         try:
             item = json.loads(row["value"])
             seen = timestamp(item.get("seen_at")) if isinstance(item, dict) else None
@@ -612,13 +641,10 @@ def _saac_write_fp(conn, fp_key, entry, now):
             expired.append(row["key"])
         else:
             live.append((seen, row["key"]))
-    for k in expired:
+    live.sort(key=lambda pair: pair[0])
+    overflow = max(0, total - len(expired) - SAAC_MAX_IDENTITIES)
+    for k in expired + [k for _, k in live[:overflow]]:
         conn.execute("DELETE FROM app_config WHERE key=?", (k,))
-    overflow = len(live) - SAAC_MAX_IDENTITIES
-    if overflow > 0:
-        live.sort(key=lambda pair: pair[0])
-        for _, k in live[:overflow]:
-            conn.execute("DELETE FROM app_config WHERE key=?", (k,))
 
 
 def emit(conn, finding, log_id, source_ip, *, commit=True):
@@ -633,13 +659,10 @@ def emit(conn, finding, log_id, source_ip, *, commit=True):
     key, mode = _fingerprint(finding, source_ip=source_ip)
     previous = None
     if key:
-        previous = _saac_read_fp(conn, key)
+        previous = _saac_lock_fp(conn, key)
         if previous is None:
             # One-way read fallback for in-flight alerts recorded under legacy STATE_KEY.
-            legacy = _locked_json(conn, STATE_KEY, {})
-            candidate_prev = legacy.get(key) if isinstance(legacy, dict) else None
-            if isinstance(candidate_prev, dict):
-                previous = candidate_prev
+            previous = _saac_legacy_fp(conn, key)
         if previous is not None:
             seen_at = timestamp(previous.get("seen_at"))
             if seen_at is None or (now - seen_at).total_seconds() >= 300:

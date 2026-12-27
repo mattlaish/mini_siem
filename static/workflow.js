@@ -73,7 +73,9 @@
         let body;try{body=await response.clone().json();}catch{return response;}
         if(!response.ok||body.error||body.ok===false){MS.markSettingsError(panel,String(body.error||'Settings could not be saved.'));return response;}
         if(!body.error&&body.ok!==false){const matchesGroup=panel&&(groups[panel.dataset.section]||[]).some(prefix=>url.pathname===prefix||url.pathname.startsWith(prefix+'/'));
-          const fieldPattern=saveFields[intent]||(matchesGroup?/.*/:null);
+          // Only the fields the clicked save button owns become clean; an unknown
+          // request (background save, other form) leaves unsaved edits flagged.
+          const fieldPattern=saveFields[intent];
           if(matchesGroup&&fieldPattern){
             setTimeout(()=>{const old=before.get(panel)||[];for(const item of old){if(fieldPattern.test(item.el.id)){const sent=submitted.find(s=>s.el===item.el);if(sent&&(item.el.value===sent.value||item.el.value==='')){item.value=item.el.value;item.checked=item.el.checked;}}}paint();},0);
           }}
