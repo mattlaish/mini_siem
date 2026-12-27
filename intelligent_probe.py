@@ -67,6 +67,14 @@ def prefix(probe_id):
     return "probe_metadata_v1:" + probe_id + ":"
 
 
+def prefix_clause(conn, key_prefix):
+    """Index-friendly SQL predicate matching ``app_config.key`` starting with ``key_prefix``."""
+    if conn.backend == "postgres":
+        escaped = key_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return "key LIKE ? ESCAPE '\\'", (escaped + "%",)
+    return "key>=? AND key<?", (key_prefix, key_prefix[:-1] + chr(ord(key_prefix[-1]) + 1))
+
+
 def load(conn, key):
     row = conn.execute("SELECT value FROM app_config WHERE key=?", (key,)).fetchone()
     return json.loads(row["value"]) if row else None
@@ -186,7 +194,8 @@ def entries(registry, probe_id, after=None):
         check(wire.uid, event_id)
         check(b2.revision, revision)
         cursor += after
-    rows = conn.execute("SELECT key,value FROM app_config WHERE SUBSTR(key,1,?)=? AND key>? ORDER BY key LIMIT ?",
-                        (len(base), base, cursor, 101)).fetchall()
+    clause, params = prefix_clause(conn, base)
+    query_sql = "SELECT key,value FROM app_config WHERE " + clause + " AND key>? ORDER BY key LIMIT ?"
+    rows = conn.execute(query_sql, (*params, cursor, 101)).fetchall()
     return {"probe_id": probe_id, "entries": [json.loads(row["value"]) for row in rows[:100]],
             "next_after": rows[99]["key"][len(base):] if len(rows) > 100 else None}

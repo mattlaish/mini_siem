@@ -7,6 +7,7 @@ import copy
 import fnmatch
 import hashlib
 import json
+import os
 import logging
 import ntpath
 import re
@@ -567,22 +568,82 @@ def evaluate(config, fields, now=None):
             "host_profile": host.get("hostname") or "none: no exact or short-name host profile matched"}
 
 
-def _fingerprint(finding):
-    return saac.fingerprint(finding)
+SAAC_FP_PREFIX = "saac_fp_v1:"
+SAAC_MAX_IDENTITIES = max(512, int(os.environ.get("MINISIEM_SAAC_MAX_IDENTITIES", "4096") or 4096))
+
+
+def _fingerprint(finding, *, source_ip=None):
+    return saac.fingerprint(finding, source_ip=source_ip)
+
+
+def _saac_read_fp(conn, fp_key):
+    row = conn.execute("SELECT value FROM app_config WHERE key=?", (SAAC_FP_PREFIX + fp_key,)).fetchone()
+    if not row or not row["value"]:
+        return None
+    try:
+        parsed = json.loads(row["value"])
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _saac_write_fp(conn, fp_key, entry, now):
+    full_key = SAAC_FP_PREFIX + fp_key
+    payload = json.dumps(entry)
+    cur = conn.execute("UPDATE app_config SET value=? WHERE key=?", (payload, full_key))
+    if not getattr(cur, "rowcount", 0):
+        conn.execute("INSERT INTO app_config(key,value) VALUES(?,?)", (full_key, payload))
+    # Prune expired rows and enforce SAAC_MAX_IDENTITIES when rows exceed threshold
+    rows = conn.execute(
+        "SELECT key, value FROM app_config WHERE key LIKE ?",
+        (SAAC_FP_PREFIX + "%",),
+    ).fetchall()
+    if len(rows) <= SAAC_MAX_IDENTITIES:
+        return
+    expired = []
+    live = []
+    for row in rows:
+        try:
+            item = json.loads(row["value"])
+            seen = timestamp(item.get("seen_at")) if isinstance(item, dict) else None
+        except (TypeError, ValueError):
+            seen = None
+        if seen is None or (now - seen).total_seconds() >= 300:
+            expired.append(row["key"])
+        else:
+            live.append((seen, row["key"]))
+    for k in expired:
+        conn.execute("DELETE FROM app_config WHERE key=?", (k,))
+    overflow = len(live) - SAAC_MAX_IDENTITIES
+    if overflow > 0:
+        live.sort(key=lambda pair: pair[0])
+        for _, k in live[:overflow]:
+            conn.execute("DELETE FROM app_config WHERE key=?", (k,))
 
 
 def emit(conn, finding, log_id, source_ip, *, commit=True):
     """Serialize duplicate suppression and evidence linking in one transaction.
 
-    Caller owns the Storage lock. Bound references to 500 per alert and 512
-    recent identities; all original events remain in logs/archive.
+    Caller owns the Storage lock. Stores each active identity under its own
+    ``saac_fp_v1:<hash>`` row (up to SAAC_MAX_IDENTITIES, default 4096) and
+    bounds evidence references to 500 per alert; all original events remain in
+    logs/archive.
     """
-    state = _locked_json(conn, STATE_KEY, {})
     now = datetime.now(timezone.utc)
-    state = {k: v for k, v in state.items() if isinstance(v, dict) and timestamp(v.get("seen_at"))
-             and (now - timestamp(v["seen_at"])).total_seconds() < 300}
-    key, mode = _fingerprint(finding)
-    previous = state.get(key) if key else None
+    key, mode = _fingerprint(finding, source_ip=source_ip)
+    previous = None
+    if key:
+        previous = _saac_read_fp(conn, key)
+        if previous is None:
+            # One-way read fallback for in-flight alerts recorded under legacy STATE_KEY.
+            legacy = _locked_json(conn, STATE_KEY, {})
+            candidate_prev = legacy.get(key) if isinstance(legacy, dict) else None
+            if isinstance(candidate_prev, dict):
+                previous = candidate_prev
+        if previous is not None:
+            seen_at = timestamp(previous.get("seen_at"))
+            if seen_at is None or (now - seen_at).total_seconds() >= 300:
+                previous = None
     old = None
     event_at = timestamp(finding.get("event_time_utc"))
     first_event = timestamp(previous.get("event_time")) if previous else None
@@ -590,7 +651,7 @@ def emit(conn, finding, log_id, source_ip, *, commit=True):
     if previous and first_event and event_at and opened:
         elapsed = (event_at - first_event).total_seconds()
         window = finding["correlation"]["window_seconds"]
-        if 0 <= elapsed <= window and 0 <= (now - opened).total_seconds() <= window:
+        if abs(elapsed) <= window and 0 <= (now - opened).total_seconds() <= window:
             candidate = saac.lock_alert(conn, previous["alert_id"])
             if candidate and candidate["workflow_status"] not in {"resolved", "closed"}:
                 _, prior = saac.evidence(candidate["description"])
@@ -654,10 +715,16 @@ def emit(conn, finding, log_id, source_ip, *, commit=True):
                   json.dumps({"decision": evidence["correlation_decision"], "log_id": log_id,
                               "revision": evidence["evidence_revision"], "fingerprint": key})))
     if key:
-        state[key] = {"alert_id": alert_id, "event_time": previous["event_time"] if old else finding["event_time_utc"],
-                      "opened_at": previous["opened_at"] if old else now.isoformat(), "seen_at": now.isoformat()}
-    state = dict(sorted(state.items(), key=lambda kv: kv[1]["seen_at"])[-512:])
-    conn.execute("UPDATE app_config SET value=? WHERE key=?", (json.dumps(state), STATE_KEY))
+        _saac_write_fp(
+            conn,
+            key,
+            {"alert_id": alert_id,
+             "event_time": (min(first_event, event_at).isoformat() if (old and first_event and event_at)
+                            else (previous["event_time"] if old else finding["event_time_utc"])),
+             "opened_at": previous["opened_at"] if old else now.isoformat(),
+             "seen_at": now.isoformat()},
+            now,
+        )
     if commit:
         conn.commit()
     return alert_id

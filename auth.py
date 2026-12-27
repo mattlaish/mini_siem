@@ -288,6 +288,7 @@ def make_guard(app):
             conn = _CONN_FACTORY()
             try:
                 user = get_user(conn, current_user())
+                idle_limit = _idle_timeout_seconds(conn)
             finally:
                 conn.close()
             valid = (user is not None and user["auth_source"] == session.get("auth_source")
@@ -315,7 +316,6 @@ def make_guard(app):
         # Idle-session timeout: if configured (> 0 minutes) and the gap since
         # the last request exceeds it, log the user out. Value is read from
         # app_config so it's changeable from the UI without a restart.
-        idle_limit = _idle_timeout_seconds()
         if idle_limit > 0:
             now = _time.time()
             last = session.get("last_activity")
@@ -368,21 +368,28 @@ def make_guard(app):
         return None
 
 
-def _idle_timeout_seconds() -> int:
+def _idle_timeout_seconds(conn=None) -> int:
     """Configured idle-session timeout in seconds (0 = disabled). Stored as
     minutes in app_config key 'idle_timeout_minutes'."""
-    if _CONN_FACTORY is None:
+    owns = conn is None
+    if owns and _CONN_FACTORY is None:
         return 0
     try:
-        conn = _CONN_FACTORY()
+        if owns:
+            conn = _CONN_FACTORY()
         row = conn.execute(
             "SELECT value FROM app_config WHERE key='idle_timeout_minutes'").fetchone()
-        conn.close()
         if row and str(row[0]).strip():
             mins = int(float(row[0]))
             return max(0, mins) * 60
     except Exception:
         pass
+    finally:
+        if owns and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
     return 0
 
 

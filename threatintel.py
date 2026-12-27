@@ -177,16 +177,19 @@ class IOCMatcher:
         self._urls = {}
         self._hashes = {}
         self._count = 0
+        self._stop = threading.Event()
         self._reload()
         if background:
             t = threading.Thread(target=self._loop, daemon=True)
             t.start()
 
+    def close(self):
+        self._stop.set()
+
     # -- reload ------------------------------------------------------------
 
     def _loop(self):
-        while True:
-            time.sleep(self.reload_interval)
+        while not self._stop.wait(self.reload_interval):
             try:
                 self._reload()
             except Exception as exc:
@@ -238,10 +241,17 @@ class IOCMatcher:
             if not matches:
                 return 0
             conn = self.storage.conn
-            policy = ioc_quality.policy(ioc_quality.get(conn, ioc_quality.POLICY_KEY))
-            count = sum(self._record(log_id, event, ioc, policy) for ioc in matches)
-            conn.commit()
-            return count
+            try:
+                policy = ioc_quality.policy(ioc_quality.get(conn, ioc_quality.POLICY_KEY))
+                count = sum(self._record(log_id, event, ioc, policy) for ioc in matches)
+                conn.commit()
+                return count
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
 
     def _record(self, log_id, event, ioc, policy):
         conn = self.storage.conn

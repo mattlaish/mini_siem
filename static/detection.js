@@ -122,6 +122,8 @@
     if(r.kind!=='builtin'){
       input(p,'correlationWindow','Correlation seconds (blank for separate alerts)',r.correlation?.window_seconds ?? '', 'number');
       input(p,'correlationNewOnly','Create a separate alert after review',r.correlation?.new_only, 'checkbox');
+      input(p,'correlationAllowMissingSession','Allow missing session (relaxed syslog deduplication)',r.correlation?.allow_missing_session, 'checkbox');
+      input(p,'correlationIncludeSource','Include source/collector identity in deduplication',r.correlation?.include_source, 'checkbox');
       for(const role of ['actor','target','session','operation']){
         const field=input(p,'correlation_'+role,MS.label(role)+' identity field',r.correlation?.fields?.[role] || '');
         field.setAttribute('list','conditionFieldList');
@@ -227,14 +229,21 @@
       }
       if(r.kind!=='builtin'){
         const rawWindow=value(f,'correlationWindow'), windowSeconds=Number(rawWindow);
+        const allowMissingSession=f.elements.namedItem('correlationAllowMissingSession').checked;
+        const includeSource=f.elements.namedItem('correlationIncludeSource').checked;
         const fields=Object.fromEntries(['actor','target','session','operation'].map(role=>[role,value(f,'correlation_'+role).trim()]));
+        if(allowMissingSession && !fields.session)delete fields.session;
+        const fieldVals=Object.values(fields);
+        const missingRequired=fieldVals.some(key=>!key)||(allowMissingSession?['actor','target','operation'].some(role=>!fields[role]):fieldVals.length!==4);
         if(rawWindow && (!Number.isInteger(windowSeconds)||windowSeconds<1||windowSeconds>300||
-            Object.values(fields).some(key=>!key)||new Set(Object.values(fields)).size!==4)){
-          MS.toast('Provide 1–300 seconds and four distinct identity fields.', 'error');return;
+            missingRequired||new Set(fieldVals).size!==fieldVals.length)){
+          MS.toast(allowMissingSession?'Provide 1–300 seconds and distinct actor, target, and operation fields (session optional).':'Provide 1–300 seconds and four distinct identity fields.', 'error');return;
         }
         if(rawWindow){
           r.correlation={window_seconds:windowSeconds,fields};
           if(f.elements.namedItem('correlationNewOnly').checked)r.correlation.new_only=true;
+          if(allowMissingSession)r.correlation.allow_missing_session=true;
+          if(includeSource)r.correlation.include_source=true;
         }else delete r.correlation;
       }
       r.name=value(f,'name');r.severity=value(f,'severity');

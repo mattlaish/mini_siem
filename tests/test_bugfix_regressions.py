@@ -221,3 +221,495 @@ def test_recovery_rebind_releases_first_lock_when_second_is_busy(tmp_path):
         ingest_journal.FileLock(root / "supervisor.lock").close()    # was released, not leaked
     finally:
         busy.close()
+
+def test_process_ingest_supervise_swaps_queue_before_close_and_joins_dead_proc(tmp_path, monkeypatch):
+    import ingest_workers
+
+    cfg = db.config_from_path(str(tmp_path / "pi.db"))
+    pi = ingest_workers.ProcessIngest(cfg, processes=2, queue_size=4, start=False)
+    try:
+        events = []
+
+        class DeadProc:
+            exitcode = -9
+
+            def is_alive(self):
+                return False
+
+            def join(self, timeout=None):
+                events.append(("join", timeout))
+
+        class OldQueue:
+            def qsize(self):
+                return 2
+
+            def cancel_join_thread(self):
+                events.append(("cancel", pi.queues[0] is not self))
+
+            def close(self):
+                events.append(("close", pi.queues[0] is not self))
+
+        old_q = OldQueue()
+        pi.queues[0] = old_q
+        pi.procs[0] = DeadProc()
+        monkeypatch.setattr(pi, "_start", lambda idx: events.append(("start", idx)))
+
+        restarted = pi.supervise()
+        assert restarted == 1
+        assert ("join", 0.1) in events
+        assert ("cancel", True) in events
+        assert ("close", True) in events
+        assert ("start", 0) in events
+        assert pi.queues[0] is not old_q
+    finally:
+        for q in pi.queues:
+            if hasattr(q, "cancel_join_thread"):
+                try:
+                    q.cancel_join_thread()
+                    q.close()
+                except Exception:
+                    pass
+
+
+def test_process_ingest_submit_recovers_from_closed_queue_swap(tmp_path):
+    import queue as pyqueue
+    import ingest_workers
+
+    cfg = db.config_from_path(str(tmp_path / "pi_submit.db"))
+    pi = ingest_workers.ProcessIngest(cfg, processes=2, queue_size=4, start=False)
+    try:
+        fresh = pyqueue.Queue(maxsize=4)
+
+        class ClosingQueue:
+            def __init__(self, idx):
+                self.idx = idx
+
+            def put_nowait(self, item):
+                pi.queues[self.idx] = fresh
+                raise ValueError("Queue is closed")
+
+        for i in range(pi.count):
+            pi.queues[i].cancel_join_thread()
+            pi.queues[i].close()
+            pi.queues[i] = ClosingQueue(i)
+
+        ok = pi.submit("<14>1 2026-12-24T10:00:00Z host app - - - hello", "192.0.2.10", transport="udp")
+        assert ok is True
+        assert fresh.qsize() == 1
+
+        # When stopping and queue is closed, submit returns False and counts as dropped rather than raising.
+        class AlwaysClosed:
+            def put_nowait(self, item):
+                raise ValueError("Queue is closed")
+
+            def qsize(self):
+                raise ValueError("Queue is closed")
+
+        pi._stopping = True
+        for i in range(pi.count):
+            pi.queues[i] = AlwaysClosed()
+        ok2 = pi.submit("<14>1 2026-12-24T10:00:00Z host app - - - hello", "192.0.2.10", transport="udp")
+        assert ok2 is False
+        assert pi.stats()["dropped_udp"] == 1
+    finally:
+        pass
+
+
+def test_process_ingest_child_rolls_back_and_closes_on_exit(monkeypatch):
+    import queue as pyqueue
+    import signal
+    import ingest_workers
+    import listener
+    import forwarder
+    import normalize
+    import rules
+    import threatintel
+
+    calls = {"rollback": 0, "commit": 0, "close": 0, "stop_monitor": 0}
+
+    class FakeConn:
+        def rollback(self):
+            calls["rollback"] += 1
+
+        def commit(self):
+            calls["commit"] += 1
+
+    class FakeStorage:
+        def __init__(self, db_config=None):
+            self.conn = FakeConn()
+
+        def insert_log(self, event, fields=None):
+            raise RuntimeError("simulated SQL failure")
+
+        def close(self):
+            calls["close"] += 1
+
+    class FakeEngine:
+        def __init__(self, storage):
+            pass
+
+        def start_monitor(self):
+            pass
+
+        def stop_monitor(self):
+            calls["stop_monitor"] += 1
+
+        def process(self, *args, **kwargs):
+            pass
+
+    class FakeNoop:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def extract(self, event):
+            return {}
+
+        def _maybe_capture_unidentified(self, *args, **kwargs):
+            pass
+
+        def process(self, *args, **kwargs):
+            pass
+
+        def forward(self, *args, **kwargs):
+            pass
+
+    class FakeArray:
+        def __init__(self):
+            self.data = [0, 0]
+
+        class _Lock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def get_lock(self):
+            return self._Lock()
+
+        def __getitem__(self, idx):
+            return self.data[idx]
+
+        def __setitem__(self, idx, val):
+            self.data[idx] = val
+
+    monkeypatch.setattr(signal, "signal", lambda *a, **kw: None)
+    monkeypatch.setattr(listener, "Storage", FakeStorage)
+    monkeypatch.setattr(rules, "RuleEngine", FakeEngine)
+    monkeypatch.setattr(forwarder, "ForwarderManager", FakeNoop)
+    monkeypatch.setattr(threatintel, "IOCMatcher", FakeNoop)
+    monkeypatch.setattr(normalize, "FieldIndexer", FakeNoop)
+
+    work = pyqueue.Queue()
+    work.put({"received_at": T0.isoformat(), "source_ip": "192.0.2.5", "message": "boom"})
+    work.put(None)
+    counters = FakeArray()
+
+    ingest_workers._child_main(0, {}, work, counters, 514)
+    assert calls["rollback"] == 1
+    assert counters[1] == 1
+    assert calls["stop_monitor"] == 1
+    assert calls["close"] == 1
+
+
+def test_file_lock_share_is_atomic_on_posix(tmp_path, monkeypatch):
+    import os
+    if os.name == "nt":
+        pytest.skip("POSIX-only flock downgrade check")
+    from ingest_journal import FileLock
+
+    lock_path = tmp_path / "generation.lock"
+    lock = FileLock(lock_path, shared=False)
+    unlocked = []
+    orig_unlock = lock._unlock
+    monkeypatch.setattr(lock, "_unlock", lambda: (unlocked.append(True), orig_unlock()))
+    try:
+        lock.share()
+        assert unlocked == []
+        # Another shared lock must succeed while exclusive lock must fail.
+        shared_peer = FileLock(lock_path, shared=True)
+        try:
+            with pytest.raises(BlockingIOError):
+                FileLock(lock_path, shared=False)
+        finally:
+            shared_peer.close()
+    finally:
+        lock.close()
+
+
+def test_durable_ingest_worker_survives_broken_rollback_and_reconnects(tmp_path, monkeypatch):
+    import os
+    import durable_ingest
+    import event_work
+    from ingest_journal import FileLock
+
+    cfg = db.config_from_path(str(tmp_path / "durable_rb.db"))
+    cfg["ingest"] = {"spool_directory": str(tmp_path / "spool")}
+    db.initialize(cfg)
+    journal = Journal(cfg)
+    gen = "testgen123"
+    lock = FileLock(journal.root / "generation.lock", shared=False)
+    os.ftruncate(lock.fd, 0)
+    os.write(lock.fd, gen.encode())
+    os.fsync(lock.fd)
+    lock.share()
+
+    stop = durable_ingest.StopToken(journal.root / (gen + ".stop"))
+    created = {"count": 0, "closed": 0}
+
+    class BrokenEventWorker:
+        def __init__(self, config, index, count, listen_port):
+            created["count"] += 1
+            self.telemetry = {}
+            self.real = self
+
+        def run_once(self, stage):
+            if created["count"] == 1:
+                raise RuntimeError("db connection lost")
+            stop.set()
+            return False
+
+        def rollback(self):
+            raise RuntimeError("connection already closed")
+
+        def close(self):
+            created["closed"] += 1
+
+    monkeypatch.setattr(event_work, "EventWorker", BrokenEventWorker)
+    orig_wait = stop.wait
+    monkeypatch.setattr(stop, "wait", lambda seconds: orig_wait(0.01))
+    try:
+        durable_ingest._worker(cfg, gen, 0, 1, "event", stop, 514, {})
+        assert created["count"] >= 2
+        assert created["closed"] >= 2
+    finally:
+        lock.close()
+
+
+def test_intelligent_probe_prefix_clause_uses_sqlite_index_and_matches_exact_prefix(store):
+    import intelligent_probe
+
+    base = intelligent_probe.prefix("probe-a") + "entry:"
+    keys = [
+        base + "1",
+        base + "2",
+        intelligent_probe.prefix("probe-a") + "entry;other",   # chr(ord(':') + 1) == ';'
+        intelligent_probe.prefix("probe-b") + "entry:1",
+    ]
+    for k in keys:
+        store.conn.execute("INSERT INTO app_config(key,value) VALUES(?,?)", (k, "{}"))
+    store.conn.commit()
+
+    clause, params = intelligent_probe.prefix_clause(store.conn, base)
+    rows = store.conn.execute(
+        "SELECT key FROM app_config WHERE " + clause + " ORDER BY key", params
+    ).fetchall()
+    assert [r["key"] for r in rows] == [base + "1", base + "2"]
+
+    plan = store.conn.execute(
+        "EXPLAIN QUERY PLAN SELECT key FROM app_config WHERE " + clause + " ORDER BY key", params
+    ).fetchall()
+    plan_text = " ".join(str(row["detail"]) for row in plan)
+    assert "sqlite_autoindex_app_config_1" in plan_text and "SEARCH app_config" in plan_text, plan_text
+
+    # Verify PostgreSQL branch escapes LIKE wildcards safely.
+    class FakePgConn:
+        backend = "postgres"
+
+    pg_clause, pg_params = intelligent_probe.prefix_clause(FakePgConn(), r"a_b%c\d:")
+    assert pg_clause == "key LIKE ? ESCAPE '\\'"
+    assert pg_params == (r"a\_b\%c\\d:%",)
+
+
+def test_forwarder_bad_regex_does_not_break_reload_and_self_loop_closes_tcp(store):
+    import forwarder
+
+    store.conn.execute(
+        "INSERT INTO forwarders(name,host,port,protocol,enabled,filter_pattern) VALUES(?,?,?,?,?,?)",
+        ("bad_regex", "192.0.2.50", 5140, "udp", 1, "[unclosed("),
+    )
+    store.conn.execute(
+        "INSERT INTO forwarders(name,host,port,protocol,enabled,filter_pattern) VALUES(?,?,?,?,?,?)",
+        ("good_fw", "192.0.2.51", 5140, "tcp", 1, ""),
+    )
+    store.conn.commit()
+    mgr = forwarder.ForwarderManager(store, listen_port=514, background=False)
+    try:
+        assert len(mgr._forwarders) == 2
+        bad = next(fw for fw in mgr._forwarders.values() if fw.name == "bad_regex")
+        good = next(fw for fw in mgr._forwarders.values() if fw.name == "good_fw")
+        assert bad._regex_error is not None
+        assert bad.wants({"raw": "hello"}) is False
+        assert good.wants({"raw": "hello"}) is True
+
+        # Removing a forwarder converted into a self-loop must close its TCP socket.
+        closed = []
+
+        class FakeSock:
+            def close(self):
+                closed.append(True)
+
+        good._tcp_sock = FakeSock()
+        store.conn.execute("UPDATE forwarders SET host='127.0.0.1', port=514 WHERE name='good_fw'")
+        store.conn.commit()
+        mgr._reload()
+        assert closed == [True]
+        assert good.id not in mgr._forwarders
+    finally:
+        mgr.close()
+
+
+def test_forwarder_flush_stats_preserves_pending_count_on_db_failure(store, monkeypatch):
+    import forwarder
+
+    store.conn.execute(
+        "INSERT INTO forwarders(name,host,port,protocol,enabled) VALUES(?,?,?,?,?)",
+        ("fw1", "192.0.2.52", 5140, "udp", 1),
+    )
+    store.conn.commit()
+    mgr = forwarder.ForwarderManager(store, listen_port=514, background=False)
+    try:
+        fw = next(iter(mgr._forwarders.values()))
+        fw.pending_count = 7
+        fw.last_forward_at = T0.isoformat()
+
+        real_conn = store.conn
+
+        class FailingConn:
+            def execute(self, *args, **kwargs):
+                raise RuntimeError("simulated DB lock timeout")
+
+            def commit(self):
+                pass
+
+        store.conn = FailingConn()
+        with pytest.raises(RuntimeError):
+            mgr._flush_stats()
+        assert fw.pending_count == 7
+
+        store.conn = real_conn
+        mgr._flush_stats()
+        assert fw.pending_count == 0
+        row = store.conn.execute("SELECT forwarded_count FROM forwarders WHERE id=?", (fw.id,)).fetchone()
+        assert row["forwarded_count"] == 7
+    finally:
+        mgr.close()
+
+
+def test_threatintel_process_rolls_back_on_error(store, monkeypatch):
+    import threatintel
+
+    store.conn.execute(
+        "INSERT INTO iocs(ioc_type,value,value_norm,threat,source,severity,enabled) VALUES(?,?,?,?,?,?,?)",
+        ("ip", "198.51.100.99", "198.51.100.99", "test", "manual", "warning", 1),
+    )
+    store.conn.commit()
+    matcher = threatintel.IOCMatcher(store, background=False)
+    try:
+        rolled_back = []
+        orig_conn = store.conn
+
+        class ProxyConn:
+            def __getattr__(self, name):
+                return getattr(orig_conn, name)
+
+            def rollback(self):
+                rolled_back.append(True)
+                return orig_conn.rollback()
+
+        store.conn = ProxyConn()
+        monkeypatch.setattr(matcher, "_record", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+        with pytest.raises(RuntimeError, match="boom"):
+            matcher.process(1, {"source_ip": "198.51.100.99", "message": "hit"})
+        assert rolled_back == [True]
+        store.conn = orig_conn
+    finally:
+        matcher.close()
+
+
+def test_rules_threshold_prunes_stale_keys_and_replay_handles_out_of_order():
+    import rules
+
+    rule = rules.ThresholdRule("t", r"fail", threshold=5, window_seconds=60)
+    # Seed > 1024 stale source IPs from an earlier window.
+    for i in range(1030):
+        rule.evaluate(i, {"received_at": "2026-12-25T00:00:00+00:00", "source_ip": f"10.0.{i // 250}.{i % 250}", "message": "fail"}, None)
+    assert len(rule._hits) == 1030
+    rule.evaluate(9999, {"received_at": "2026-12-25T00:10:00+00:00", "source_ip": "192.0.2.1", "message": "fail"}, None)
+    assert list(rule._hits.keys()) == ["192.0.2.1"]
+
+    # Replay must ignore an old out-of-order event outside the latest window (matching ThresholdRule).
+    rows = [
+        {"received_at": "2026-12-25T00:05:00+00:00", "source_ip": "192.0.2.5", "message": "failed password"},
+        {"received_at": "2026-12-25T00:01:00+00:00", "source_ip": "192.0.2.5", "message": "failed password"},  # too old
+        {"received_at": "2026-12-25T00:05:10+00:00", "source_ip": "192.0.2.5", "message": "failed password"},
+    ]
+    res = rules.replay_threshold_rules(rows, [{"id": "ssh_bruteforce", "threshold": 3, "window_seconds": 60, "enabled": True}])
+    ssh = next(r for r in res if r["id"] == "ssh_bruteforce")
+    assert ssh["fires"] == 0
+    assert ssh["top"][0]["peak"] == 2
+
+
+def test_secretbox_v2_aes_gcm_and_v1_backward_compat():
+    import base64
+    import pytest
+    import secretbox
+
+    master = secretbox.generate_master()
+    plaintext = "s3cr3t-api-token-中文-測試"
+
+    # Legacy SB1 encrypt/decrypt always works
+    v1_tok = secretbox._encrypt_v1(plaintext, base64.b64decode(master))
+    assert base64.b64decode(v1_tok)[:3] == b"SB1"
+    assert secretbox.decrypt(v1_tok, master) == plaintext
+
+    # Current encrypt() uses AES-256-GCM (SB2) when cryptography is installed
+    tok = secretbox.encrypt(plaintext, master)
+    raw = bytearray(base64.b64decode(tok))
+    if secretbox.backend_name() == "aes-256-gcm":
+        assert raw[:3] == b"SB2"
+    assert secretbox.decrypt(tok, master) == plaintext
+
+    # Tampering with header/salt (AAD) or ciphertext must fail authentication
+    raw[-1] ^= 0x01
+    with pytest.raises(ValueError):
+        secretbox.decrypt(base64.b64encode(bytes(raw)).decode("ascii"), master)
+
+    raw_salt = bytearray(base64.b64decode(tok))
+    raw_salt[5] ^= 0x01
+    with pytest.raises(ValueError):
+        secretbox.decrypt(base64.b64encode(bytes(raw_salt)).decode("ascii"), master)
+
+
+def test_health_disk_usage_reports_status_thresholds():
+    import health
+
+    assert health._disk_status(50.0) == "ok"
+    assert health._disk_status(80.0) == "warning"
+    assert health._disk_status(90.0) == "critical"
+    info = health.disk_usage(".")
+    assert info["available"] is True
+    assert info["status"] in ("ok", "warning", "critical")
+    assert info["warn_percent"] == 80
+    assert info["crit_percent"] == 90
+    assert isinstance(info["free_gb"], float)
+
+
+def test_attack_coverage_tactic_summary_groups_statuses():
+    import attack_coverage
+
+    rows = [
+        {"technique": "T1059", "tactics": ["execution"], "status": "MAPPED_UNVERIFIED"},
+        {"technique": "T1059.001", "tactics": ["execution"], "status": "DISABLED_OR_DRIFTED"},
+        {"technique": "T1078", "tactics": ["execution", "persistence"], "status": "UNMAPPED"},
+    ]
+    summary = attack_coverage.tactic_summary(rows)
+    by_tactic = {item["tactic"]: item for item in summary}
+    assert by_tactic["execution"] == {
+        "tactic": "execution", "total": 3,
+        "mapped_unverified": 1, "disabled_or_drifted": 1, "unmapped": 1,
+    }
+    assert by_tactic["persistence"] == {
+        "tactic": "persistence", "total": 1,
+        "mapped_unverified": 0, "disabled_or_drifted": 0, "unmapped": 1,
+    }

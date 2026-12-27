@@ -24,6 +24,21 @@
     </form>
     {% endif %}
     <p>{{ mapped }} of {{ coverage.techniques|length }} techniques mapped by {{ mapped_rules }} rules.</p>
+    {% if coverage.tactics %}
+    <details open>
+      <summary>Coverage by tactic</summary>
+      <table>
+        <thead><tr><th>Tactic</th><th>Mapped</th><th>Disabled / drifted</th><th>Unmapped</th><th>Total</th></tr></thead>
+        <tbody>{% for t in coverage.tactics %}<tr>
+          <td>{{ t.tactic|replace('-', ' ')|title }}</td>
+          <td>{{ t.mapped_unverified }}</td>
+          <td>{{ t.disabled_or_drifted }}</td>
+          <td>{{ t.unmapped }}</td>
+          <td>{{ t.total }}</td>
+        </tr>{% endfor %}</tbody>
+      </table>
+    </details>
+    {% endif %}
     <table>
       <thead><tr><th>Technique</th><th>Tactics</th><th>Status</th><th>Reviewed rules</th></tr></thead>
       <tbody>{% for item in visible %}<tr>
@@ -36,7 +51,7 @@
           </li>{% endfor %}</ul></details>{% endif %}
         </td>
         <td>{{ item.tactics|join(', ') }}</td><td>{{ item.status|replace('_', ' ')|capitalize }}</td>
-        <td>{% for mapping in item.mappings %}<div>{{ mapping.rule_id }} · revision {{ mapping.revision }} · {{ mapping.reason }}</div>{% endfor %}</td>
+        <td>{% for mapping in item.mappings %}<div>{{ mapping.rule_id }} · revision {{ mapping.revision }} · {{ 'Active' if mapping.active else 'Disabled / drifted' }} · {{ mapping.reason }}</div>{% endfor %}</td>
       </tr>{% endfor %}</tbody>
     </table>
     {% endif %}

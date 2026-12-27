@@ -96,13 +96,29 @@ def memory_info():
 # Disk usage (stdlib, cross-platform) for the filesystem holding the DB
 # --------------------------------------------------------------------------
 
+DISK_WARN_PERCENT = 80
+DISK_CRIT_PERCENT = 90
+
+
+def _disk_status(pct, warn=DISK_WARN_PERCENT, crit=DISK_CRIT_PERCENT):
+    if pct >= crit:
+        return "critical"
+    if pct >= warn:
+        return "warning"
+    return "ok"
+
+
 def disk_usage(path):
     try:
         target = path if os.path.exists(path) else os.path.dirname(os.path.abspath(path)) or "/"
         total, used, free = shutil.disk_usage(target)
         pct = (used / total * 100) if total else 0
+        rounded = round(pct, 1)
         return {"available": True, "total": total, "used": used, "free": free,
-                "percent": round(pct, 1), "path": target}
+                "free_gb": round(free / (1024 ** 3), 1),
+                "percent": rounded, "path": target,
+                "status": _disk_status(rounded),
+                "warn_percent": DISK_WARN_PERCENT, "crit_percent": DISK_CRIT_PERCENT}
     except Exception:
         return {"available": False}
 
@@ -237,6 +253,15 @@ def collect(conn, db_config):
         "runtime": runtime_health_mod.listener_snapshot_from_db(conn),
         "has_psutil": _HAS_PSUTIL,
     }
+    archive_cfg = db_config.get("archive") if isinstance(db_config.get("archive"), dict) else {}
+    archive_path = archive_cfg.get("dir") or archive_cfg.get("path")
+    if archive_path and result["disk"].get("available"):
+        try:
+            a_target = archive_path if os.path.exists(archive_path) else os.path.dirname(os.path.abspath(archive_path)) or "/"
+            if os.stat(a_target).st_dev != os.stat(result["disk"]["path"]).st_dev:
+                result["archive_disk"] = disk_usage(archive_path)
+        except Exception:
+            pass
     if db_config.get("backend") == "postgres":
         event_row = conn.execute(
             "SELECT EXISTS (SELECT 1 FROM public.security_events_default) AS present").fetchone()

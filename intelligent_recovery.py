@@ -49,8 +49,9 @@ def identity(registry, probe_id, data):
 def rows(conn, namespace):
     result = {}
     used = 0
-    cursor = conn.execute("SELECT key,value FROM app_config WHERE SUBSTR(key,1,?)=? ORDER BY key LIMIT ?",
-                          (len(namespace), namespace, MAX_ROWS + 1))
+    clause, params = metadata.prefix_clause(conn, namespace)
+    query_sql = "SELECT key,value FROM app_config WHERE " + clause + " ORDER BY key LIMIT ?"
+    cursor = conn.execute(query_sql, (*params, MAX_ROWS + 1))
     while chunk := cursor.fetchmany(64):
         for row in chunk:
             suffix = row["key"][len(namespace):]

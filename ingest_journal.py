@@ -130,8 +130,12 @@ class FileLock:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
 
     def share(self):
-        self._unlock()
-        self._acquire(True)
+        if os.name == "nt":
+            self._unlock()
+            self._acquire(True)
+        else:
+            # POSIX flock atomically downgrades LOCK_EX to LOCK_SH without releasing.
+            self._acquire(True)
 
     def close(self):
         if self.fd is not None:

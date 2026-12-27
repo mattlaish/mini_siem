@@ -78,6 +78,10 @@ class ThresholdRule(Rule):
         cutoff = latest - self.window_seconds
         while dq and dq[0][0] < cutoff:
             dq.popleft()
+        if len(self._hits) > 1024:
+            stale = [k for k, v in self._hits.items() if k != key and (not v or v[-1][0] < cutoff)]
+            for k in stale:
+                del self._hits[k]
 
         if len(dq) >= self.threshold:
             log_ids = [i for _, i in dq]
@@ -129,8 +133,13 @@ def replay_threshold_rules(rows, config_rules, top=10):
                 continue
             key = extract_ip(text) or row.get("source_ip") or "unknown"
             dq = spec["hits"][key]
+            latest = max(ts, dq[-1] if dq else ts)
+            if ts < latest - spec["window"]:
+                continue
             dq.append(ts)
-            while dq and dq[0] < ts - spec["window"]:
+            if len(dq) > 1 and dq[-2] > ts:
+                dq = spec["hits"][key] = deque(sorted(dq))
+            while dq and dq[0] < latest - spec["window"]:
                 dq.popleft()
             stat = spec["keys"].setdefault(key, {"key": key, "matches": 0, "peak": 0, "fires": 0, "last_at": None})
             stat["matches"] += 1
@@ -352,15 +361,16 @@ class RuleEngine:
                 try:
                     if finding.get("execution_mode"):
                         from detection_windows import observe
-                        changed_window = True
                         finding = observe(self.storage.conn, self.config, mode_rules[finding["rule_id"]],
                                           finding, log_id, event)
+                        changed_window = True
                         if finding is None:
                             continue
                     detection.emit(self.storage.conn, finding, log_id, event.get("source_ip", "unknown"))
                     completed.append(finding)
                 except Exception as exc:  # noqa: BLE001 - keep emitting the other findings
                     self.storage.conn.rollback()
+                    changed_window = False
                     self._report(f"alert write for {finding['rule_id']}", exc)
         if changed_window:
             self.storage.conn.commit()

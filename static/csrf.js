@@ -6,7 +6,7 @@
 
   window.fetch = function (input, init) {
     const options = Object.assign({}, init || {});
-    const method = String(options.method || 'GET').toUpperCase();
+    const method = String(options.method || (typeof input !== 'string' && input && input.method) || 'GET').toUpperCase();
     const target = new URL(
       typeof input === 'string' ? input : input.url,
       window.location.href

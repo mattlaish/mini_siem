@@ -49,6 +49,7 @@
     const originalFetch=window.fetch;
     let lastButton='';
     document.addEventListener('click',e=>{const b=e.target.closest('button');if(b){lastButton=b.id;setTimeout(paint,0);}},true);
+    document.addEventListener('submit',e=>{if(e.submitter?.id)lastButton=e.submitter.id;},true);
     const saveFields={savePortsBtn:/^listenPorts$/,ingSave:/^ing(Processes|Threads|Buffer|Detection|Assignments)$/,
       addPollerBtn:/^p/,addBtn:/^f/,profSaveBtn:/^prof/,aliasSaveBtn:/^alias/,frSaveBtn:/^fr/,tkSaveBtn:/^tk/,
       akCreateBtn:/^ak/,addUserBtn:/^u/,saveIdleBtn:/^idle/,pwBtn:/^pw/};
@@ -62,6 +63,7 @@
     };
     window.fetch=async function(input,options){
       const intent=lastButton, panel=panels.find(p=>p.classList.contains('shown'));
+      lastButton='';
       const submitted=panel?state(panel):[];
       const response=await originalFetch.apply(this,arguments);
       const method=String(options?.method||input?.method||'GET').toUpperCase();
@@ -70,9 +72,11 @@
       if(url.origin===location.origin&&['POST','PUT','DELETE','PATCH'].includes(method)&&!url.pathname.endsWith('/test')){
         let body;try{body=await response.clone().json();}catch{return response;}
         if(!response.ok||body.error||body.ok===false){MS.markSettingsError(panel,String(body.error||'Settings could not be saved.'));return response;}
-        if(!body.error&&body.ok!==false){if(panel&&saveFields[intent]&&(groups[panel.dataset.section]||[]).some(prefix=>url.pathname===prefix||url.pathname.startsWith(prefix+'/'))){
-          setTimeout(()=>{const old=before.get(panel)||[];for(const item of old){if(saveFields[intent].test(item.el.id)){const sent=submitted.find(s=>s.el===item.el);if(sent&&(item.el.value===sent.value||item.el.value==='')){item.value=item.el.value;item.checked=item.el.checked;}}}paint();},0);
-        }}
+        if(!body.error&&body.ok!==false){const matchesGroup=panel&&(groups[panel.dataset.section]||[]).some(prefix=>url.pathname===prefix||url.pathname.startsWith(prefix+'/'));
+          const fieldPattern=saveFields[intent]||(matchesGroup?/.*/:null);
+          if(matchesGroup&&fieldPattern){
+            setTimeout(()=>{const old=before.get(panel)||[];for(const item of old){if(fieldPattern.test(item.el.id)){const sent=submitted.find(s=>s.el===item.el);if(sent&&(item.el.value===sent.value||item.el.value==='')){item.value=item.el.value;item.checked=item.el.checked;}}}paint();},0);
+          }}
       }
       return response;
     };

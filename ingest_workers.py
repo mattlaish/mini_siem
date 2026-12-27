@@ -50,37 +50,51 @@ def _child_main(index, db_config, work, counters, listen_port):
     parent = mp.parent_process()
     slot = index * 2
     print(f"[ingest-{index}] ready (pid {os.getpid()})")
-    while True:
-        try:
-            event = work.get(timeout=1.0)
-        except queue.Empty:
-            if parent is not None and not parent.is_alive():
-                break                      # receiving process is gone
-            continue
-        if event is None:
-            break
-        try:
-            extracted = fields.extract(event)
-            log_id = storage.insert_log(event, fields=extracted)
-            try:
-                fields._maybe_capture_unidentified(log_id, event, len(extracted))
-            except Exception:  # noqa: BLE001 - diagnostics only
-                pass
-            engine.process(log_id, event, fields=extracted)
-            ioc.process(log_id, event)
-            forwarders.forward(event)
-            with counters.get_lock():
-                counters[slot] += 1
-            print(f"[{event['received_at']}] {event.get('source_ip')} [{event.get('severity') or '-'}] "
-                  f"{(event.get('message') or '')[:120]}")
-        except Exception as exc:  # noqa: BLE001 - one bad event must not stop the child
-            with counters.get_lock():
-                counters[slot + 1] += 1
-            print(f"[ingest-{index}] event failed: {type(exc).__name__}: {exc}")
     try:
-        storage.conn.commit()
-    except Exception:  # noqa: BLE001
-        pass
+        while True:
+            try:
+                event = work.get(timeout=1.0)
+            except queue.Empty:
+                if parent is not None and not parent.is_alive():
+                    break                      # receiving process is gone
+                continue
+            if event is None:
+                break
+            try:
+                extracted = fields.extract(event)
+                log_id = storage.insert_log(event, fields=extracted)
+                try:
+                    fields._maybe_capture_unidentified(log_id, event, len(extracted))
+                except Exception:  # noqa: BLE001 - diagnostics only
+                    pass
+                engine.process(log_id, event, fields=extracted)
+                ioc.process(log_id, event)
+                forwarders.forward(event)
+                with counters.get_lock():
+                    counters[slot] += 1
+                print(f"[{event['received_at']}] {event.get('source_ip')} [{event.get('severity') or '-'}] "
+                      f"{(event.get('message') or '')[:120]}")
+            except Exception as exc:  # noqa: BLE001 - one bad event must not stop the child
+                try:
+                    storage.conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                with counters.get_lock():
+                    counters[slot + 1] += 1
+                print(f"[ingest-{index}] event failed: {type(exc).__name__}: {exc}")
+        try:
+            storage.conn.commit()
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        try:
+            engine.stop_monitor()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            storage.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class ProcessIngest:
@@ -129,17 +143,24 @@ class ProcessIngest:
         if received_at:
             event["received_at"] = received_at
         index = zlib.crc32(route_key(event).encode("utf-8")) % self.count
-        try:
-            if transport == "tcp" and self.tcp_wait:
-                self.queues[index].put(event, timeout=self.tcp_wait)
-            else:
-                self.queues[index].put_nowait(event)
-            return True
-        except queue.Full:
-            with self._lock:
-                self._stats["dropped"] += 1
-                self._stats["dropped_tcp" if transport == "tcp" else "dropped_udp"] += 1
-            return False
+        for attempt in range(2):
+            target = self.queues[index]
+            try:
+                if transport == "tcp" and self.tcp_wait:
+                    target.put(event, timeout=self.tcp_wait)
+                else:
+                    target.put_nowait(event)
+                return True
+            except queue.Full:
+                break
+            except (ValueError, OSError):
+                # Queue may have been swapped during supervise() or closed during stop().
+                if self._stopping or attempt == 1:
+                    break
+        with self._lock:
+            self._stats["dropped"] += 1
+            self._stats["dropped_tcp" if transport == "tcp" else "dropped_udp"] += 1
+        return False
 
     def supervise(self):
         """Restart any child that exited unexpectedly. Call periodically."""
@@ -149,18 +170,20 @@ class ProcessIngest:
         for i, proc in enumerate(self.procs):
             if proc is not None and not proc.is_alive():
                 print(f"[ingest] process {i} exited (code {proc.exitcode}); restarting")
+                proc.join(timeout=0.1)
                 # A process that dies inside Queue.get can leave the queue's
                 # reader lock held, which would block its replacement forever.
-                # Start the replacement on a fresh queue; messages still
-                # waiting in the old one are lost and counted as failed.
+                # Swap in a fresh queue before closing the old one so concurrent
+                # submit() calls do not race into a closed queue.
                 old = self.queues[i]
+                fresh = self._ctx.Queue(maxsize=self.queue_size)
+                self.queues[i] = fresh
                 try:
                     lost = old.qsize()
-                except NotImplementedError:
+                except (NotImplementedError, ValueError, OSError):
                     lost = 0
                 old.cancel_join_thread()
                 old.close()
-                self.queues[i] = self._ctx.Queue(maxsize=self.queue_size)
                 with self.counters.get_lock():
                     self.counters[i * 2 + 1] += 1 + lost  # the event it held, if any, plus the backlog
                 self._start(i)
@@ -180,6 +203,8 @@ class ProcessIngest:
             except NotImplementedError:   # macOS: qsize is unavailable
                 depth = None
                 break
+            except (ValueError, OSError):
+                continue
         out.update(mode="processes", workers=self.count,
                    workers_alive=sum(1 for p in self.procs if p is not None and p.is_alive()),
                    processed=sum(values[0::2]), failed=sum(values[1::2]) + out["parse_failed"],

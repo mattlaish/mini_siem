@@ -21,6 +21,23 @@ The 2026-12-24 patch was applied unchanged (previous commit). Follow-up:
   `--rebind-journal` (fails on pre-patch code).
 - Full suite with local PostgreSQL: 812 passed, 1 skipped.
 
+## Deep ingest/journal audit merge — 2026-12-25
+
+Merged the 2026-12-25 deep module audit fixes on top of the `claude/test-onxon1` follow-up (keeping all `process_tree.py` host-scoped query improvements and `/api/logs` teardown test intact):
+- **`ingest_workers.py`**: `ProcessIngest.supervise()` joins exited children (`proc.join(timeout=0.1)`) and swaps in the fresh queue before closing `old`; `submit()` retries once on `(ValueError, OSError)` during queue swap and counts drops instead of crashing receive threads; `stats()` handles closed-queue `qsize()` errors; `_child_main()` rolls back `storage.conn` on event exception (preventing PostgreSQL `InFailedSqlTransaction` poisoning) and calls `engine.stop_monitor()` / `storage.close()` in `finally`.
+- **`ingest_journal.py`**: `FileLock.share()` uses atomic POSIX `flock(LOCK_SH | LOCK_NB)` downgrade instead of `_unlock()` + `_acquire(True)` (Windows keeps unlock + lock).
+- **`durable_ingest.py`**: `_worker()` guards `rollback()` so a dropped DB connection during rollback closes and resets `store = None` to reconnect cleanly.
+- **`tests/test_bugfix_regressions.py`**: Added 5 Flask-free regression tests covering queue swap ordering + `join()`, `submit()` closed-queue recovery, `_child_main()` rollback/cleanup, POSIX `FileLock.share()` atomic downgrade, and `durable_ingest._worker()` broken-rollback reconnect. Updated prefix lookups in `intelligent_probe.py`, `intelligent_recovery.py`, `intelligent_search.py`, and `probe_findings.py` to use `intelligent_probe.prefix_clause()` (`key>=? AND key<?` covering-index scan on SQLite; escaped `key LIKE ? ESCAPE '\\'` on PostgreSQL) instead of `SUBSTR(key,1,?)=?`. Refreshed the 4 guarded SHA-256 entries in `dashboard-start-compat.json`.
+
+## Core non-Probe code review fixes — 2026-12-25
+
+- **`forwarder.py`**: Added `_stat_lock` around `pending_count` / `last_forward_at` / `last_error` updates in `send()`; updated `_flush_stats()` to subtract `pending_count` only after DB `commit()` succeeds (preventing lost counts on DB failure); guarded `re.compile(filter_pattern)` so one malformed regex does not break `_reload()` for all destinations; closed TCP socket before deleting self-loop forwarders; added IPv6 support via `socket.create_connection()` and lazy IPv6 UDP socket; added `close()` with `threading.Event` stop flag.
+- **`auth.py`**: Updated `_idle_timeout_seconds(conn=None)` to wrap owned connections in `try/finally: conn.close()` and reused the session-verification DB connection in `_guard()` (cutting per-request DB checkouts in half). Refreshed `auth.py` SHA-256 in `dashboard-start-compat.json`.
+- **`threatintel.py`**: Added `conn.rollback()` on exception in `IOCMatcher.process()` and added `close()` with `threading.Event` stop flag.
+- **`rules.py`**: Added stale-key pruning in `ThresholdRule._hits` when `len(_hits) > 1024`; aligned `replay_threshold_rules()` out-of-order timestamp handling with `ThresholdRule.evaluate()`; cleared `changed_window = False` on rollback in `_process()`.
+- **`normalize.py`**: Added `close()` with `threading.Event` stop flag to `FieldIndexer`.
+- **Verification**: Added 4 Flask-free regression tests in `tests/test_bugfix_regressions.py` (35 passed, 1 deselected across regression/crash-recovery/start-guard/recovery-check; `check_placeholder_truth.py`: PASS; `security_static_scan.py`: 0 findings; `dashboard-start-compat.json`: PASS).
+
 ## Audit & bug-fix pass — 2026-12-24
 
 Fixed five verified defects found during source audit and added Flask-free regression tests (`tests/test_bugfix_regressions.py`):

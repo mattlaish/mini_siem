@@ -1,23 +1,16 @@
-"""secretbox — stdlib-only authenticated encryption for secrets at rest.
+"""secretbox — authenticated encryption for secrets at rest.
 
-Zero external dependencies (project constraint): uses hashlib/hmac/secrets
-from the standard library. This protects stored credentials (like a Sophos
-CLIENT_SECRET) against someone who reads the database file — NOT against a
-full compromise of the host, since the master key lives on the same box.
+Uses standard AES-256-GCM (`SB2` token format) when the `cryptography`
+package is installed, and falls back to the stdlib-only encrypt-then-MAC
+scheme (`SB1` token format) so the project continues to run with zero
+mandatory external dependencies.
 
-Scheme (encrypt-then-MAC, authenticated):
-  * A master key is persisted once in app_config ('secretbox_master'), 32
-    random bytes, base64. Treat the DB and that row as sensitive.
-  * Per-secret: random 16-byte salt + 16-byte nonce.
-  * enc_key, mac_key = HKDF-ish split of PBKDF2-HMAC-SHA256(master, salt).
-  * Keystream = SHA256(enc_key || nonce || counter) blocks, XORed with the
-    plaintext (a stdlib stream cipher construction).
-  * Tag = HMAC-SHA256(mac_key, salt || nonce || ciphertext); verified on
-    decrypt before returning (authenticated — tampering is detected).
+`decrypt()` accepts both `SB2` and legacy `SB1` tokens transparently so
+existing encrypted database rows remain readable during migration.
 
-This is deliberately conservative and simple. If the `cryptography` package
-ever becomes acceptable, swap this for Fernet/AES-GCM; the call sites use
-encrypt()/decrypt() and won't change.
+This protects stored credentials (like a Sophos CLIENT_SECRET or AI API
+key) against someone who reads the database file — NOT against a full
+compromise of the host if the master key lives on the same box.
 """
 
 import base64
@@ -26,8 +19,24 @@ import hmac
 import secrets
 import struct
 
+try:
+    from cryptography.exceptions import InvalidTag as _InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM
+    _HAS_CRYPTOGRAPHY = True
+except Exception:  # pragma: no cover - depends on environment
+    _InvalidTag = Exception
+    _AESGCM = None
+    _HAS_CRYPTOGRAPHY = False
+
 _PBKDF2_ROUNDS = 200_000
-_MAGIC = b"SB1"  # format version marker
+_MAGIC_V1 = b"SB1"  # legacy stdlib stream + HMAC-SHA256
+_MAGIC_V2 = b"SB2"  # standard AES-256-GCM (cryptography)
+_MAGIC = _MAGIC_V1  # kept for callers/tests inspecting module attribute
+
+
+def backend_name() -> str:
+    """Return the active encryption backend used by encrypt()."""
+    return "aes-256-gcm" if _HAS_CRYPTOGRAPHY else "stdlib-sb1"
 
 
 def generate_master() -> str:
@@ -40,6 +49,10 @@ def _derive(master: bytes, salt: bytes):
     return dk[:32], dk[32:]  # enc_key, mac_key
 
 
+def _derive_v2(master: bytes, salt: bytes) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", master, salt, _PBKDF2_ROUNDS, dklen=32)
+
+
 def _keystream(enc_key: bytes, nonce: bytes, n: int) -> bytes:
     out = bytearray()
     counter = 0
@@ -50,28 +63,41 @@ def _keystream(enc_key: bytes, nonce: bytes, n: int) -> bytes:
     return bytes(out[:n])
 
 
-def encrypt(plaintext: str, master_b64: str) -> str:
-    """Return a base64 token embedding salt, nonce, ciphertext, and tag."""
-    if plaintext is None:
-        plaintext = ""
-    master = base64.b64decode(master_b64)
+def _encrypt_v1(plaintext: str, master: bytes) -> str:
     salt = secrets.token_bytes(16)
     nonce = secrets.token_bytes(16)
     enc_key, mac_key = _derive(master, salt)
     pt = plaintext.encode("utf-8")
     ct = bytes(a ^ b for a, b in zip(pt, _keystream(enc_key, nonce, len(pt))))
     tag = hmac.new(mac_key, salt + nonce + ct, hashlib.sha256).digest()
-    blob = _MAGIC + salt + nonce + tag + ct
+    blob = _MAGIC_V1 + salt + nonce + tag + ct
     return base64.b64encode(blob).decode("ascii")
 
 
-def decrypt(token: str, master_b64: str) -> str:
-    """Reverse encrypt(). Raises ValueError if the tag doesn't verify."""
+def _encrypt_v2(plaintext: str, master: bytes) -> str:
+    salt = secrets.token_bytes(16)
+    nonce = secrets.token_bytes(12)
+    key = _derive_v2(master, salt)
+    aad = _MAGIC_V2 + salt
+    ct = _AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), aad)
+    blob = _MAGIC_V2 + salt + nonce + ct
+    return base64.b64encode(blob).decode("ascii")
+
+
+def encrypt(plaintext: str, master_b64: str) -> str:
+    """Return a base64 token embedding salt, nonce, ciphertext, and tag."""
+    if plaintext is None:
+        plaintext = ""
     master = base64.b64decode(master_b64)
-    blob = base64.b64decode(token)
-    if blob[:3] != _MAGIC:
-        raise ValueError("unrecognized secret format")
+    if _HAS_CRYPTOGRAPHY:
+        return _encrypt_v2(plaintext, master)
+    return _encrypt_v1(plaintext, master)
+
+
+def _decrypt_v1(blob: bytes, master: bytes) -> str:
     off = 3
+    if len(blob) < off + 16 + 16 + 32:
+        raise ValueError("truncated secret token")
     salt = blob[off:off + 16]; off += 16
     nonce = blob[off:off + 16]; off += 16
     tag = blob[off:off + 32]; off += 32
@@ -82,3 +108,33 @@ def decrypt(token: str, master_b64: str) -> str:
         raise ValueError("authentication failed — secret was tampered or wrong key")
     pt = bytes(a ^ b for a, b in zip(ct, _keystream(enc_key, nonce, len(ct))))
     return pt.decode("utf-8")
+
+
+def _decrypt_v2(blob: bytes, master: bytes) -> str:
+    if not _HAS_CRYPTOGRAPHY:
+        raise ValueError("SB2 AES-256-GCM secret requires the cryptography package")
+    off = 3
+    if len(blob) < off + 16 + 12 + 16:
+        raise ValueError("truncated secret token")
+    salt = blob[off:off + 16]; off += 16
+    nonce = blob[off:off + 12]; off += 12
+    ct = blob[off:]
+    key = _derive_v2(master, salt)
+    aad = _MAGIC_V2 + salt
+    try:
+        pt = _AESGCM(key).decrypt(nonce, ct, aad)
+    except _InvalidTag:
+        raise ValueError("authentication failed — secret was tampered or wrong key") from None
+    return pt.decode("utf-8")
+
+
+def decrypt(token: str, master_b64: str) -> str:
+    """Reverse encrypt(). Supports both SB2 (AES-256-GCM) and legacy SB1."""
+    master = base64.b64decode(master_b64)
+    blob = base64.b64decode(token)
+    magic = blob[:3]
+    if magic == _MAGIC_V2:
+        return _decrypt_v2(blob, master)
+    if magic == _MAGIC_V1:
+        return _decrypt_v1(blob, master)
+    raise ValueError("unrecognized secret format")

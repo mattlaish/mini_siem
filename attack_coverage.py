@@ -10,7 +10,7 @@ from threading import Lock
 import detection
 
 MAPPING_KEY = "attack_reviewed_mappings"
-MAX_CATALOG_BYTES = 64 * 1024 * 1024
+MAX_CATALOG_BYTES = 128 * 1024 * 1024
 _CATALOG_LOCK = Lock()
 ID = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?\Z")
 
@@ -154,8 +154,28 @@ def projection(conn, pinned):
     return {"version": version, "catalog_sha256": digest, "revision": config["revision"],
             "rules": [{"id": row["id"], "name": row["name"], "enabled": row["enabled"]}
                       for row in rules.values()],
-            "warning": warning, "techniques": rows,
+            "warning": warning, "techniques": rows, "tactics": tactic_summary(rows),
             "other_catalog_mappings": sum(row["catalog_sha256"] != digest for row in mappings.values())}
+
+
+def tactic_summary(rows):
+    """Aggregate mapped/drifted/unmapped technique counts per ATT&CK tactic."""
+    buckets = {}
+    for row in rows:
+        status = row.get("status", "UNMAPPED")
+        for tactic in (row.get("tactics") or []):
+            entry = buckets.setdefault(tactic, {
+                "tactic": tactic, "total": 0,
+                "mapped_unverified": 0, "disabled_or_drifted": 0, "unmapped": 0,
+            })
+            entry["total"] += 1
+            if status == "MAPPED_UNVERIFIED":
+                entry["mapped_unverified"] += 1
+            elif status == "DISABLED_OR_DRIFTED":
+                entry["disabled_or_drifted"] += 1
+            else:
+                entry["unmapped"] += 1
+    return [buckets[key] for key in sorted(buckets)]
 
 
 def save_mapping(conn, pinned, body, actor, source_ip):

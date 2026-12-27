@@ -135,14 +135,17 @@ class FieldIndexer:
         self._patterns = []
         import detection
         self._detection_config = detection.defaults()
+        self._stop = threading.Event()
         self._reload()
         if background:
             t = threading.Thread(target=self._loop, daemon=True)
             t.start()
 
+    def close(self):
+        self._stop.set()
+
     def _loop(self):
-        while True:
-            time.sleep(self.reload_interval)
+        while not self._stop.wait(self.reload_interval):
             try:
                 self._reload()
             except Exception as exc:

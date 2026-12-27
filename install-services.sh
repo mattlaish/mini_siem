@@ -81,6 +81,15 @@ FRESH_RESUME_SECRET_PATH="${MINISIEM_FRESH_RESUME_SECRET_PATH:-}"
 INSTALL_RESUME="${MINISIEM_INSTALL_RESUME:-0}"
 AI_SECRET_MASTER="${SERVICE_HOME}/ai-secret-master.key"
 INGEST_SPOOL="${SERVICE_HOME}/ingest-spool"
+ATTACK_VERSION="${MINISIEM_ATTACK_VERSION:-20.2}"
+ATTACK_CATALOG_DIR="${SERVICE_HOME}/attack-catalog"
+ATTACK_CATALOG_PATH="${MINISIEM_ATTACK_CATALOG:-${ATTACK_CATALOG_DIR}/enterprise-attack-${ATTACK_VERSION}.json}"
+ATTACK_CATALOG_URL="${MINISIEM_ATTACK_URL:-https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-${ATTACK_VERSION}.json}"
+ATTACK_CATALOG_SHA256="${MINISIEM_ATTACK_SHA256:-}"
+ATTACK_CATALOG_FETCH="${MINISIEM_ATTACK_FETCH:-1}"
+ATTACK_ENV_LINES=""
+PG_TUNE_ENABLED="${MINISIEM_PG_TUNE:-1}"
+PG_SUPERUSER="${MINISIEM_PG_SUPERUSER:-postgres}"
 CAPTURE_HELPER="/usr/local/libexec/mini-siem-syslog-capture"
 CAPTURE_CONFIG_DIR="/etc/mini-siem"
 CAPTURE_CONFIG="${CAPTURE_CONFIG_DIR}/syslog-capture.json"
@@ -674,6 +683,7 @@ UMask=0002
 Environment=HOME=${SERVICE_HOME}
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=MINISIEM_INGEST_SPOOL=${INGEST_SPOOL}
+${ATTACK_ENV_LINES}
 WorkingDirectory=${SCRIPT_DIR}
 ExecStart=${PYTHON_BIN} ${SCRIPT_DIR}/listener.py --db ${SCRIPT_DIR}/siem.db --db-config ${SCRIPT_DIR}/db-config.json --port ${SYSLOG_PORT} ${LISTENER_DB_EXTRA}
 Restart=on-failure
@@ -696,6 +706,51 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# Download and pin the external Enterprise ATT&CK STIX bundle (e.g. v20.2)
+if [[ "${ATTACK_CATALOG_FETCH}" == "1" && ! -s "${ATTACK_CATALOG_PATH}" ]]; then
+    install -d -m 0750 -o "${SERVICE_USER}" -g "${DASHBOARD_GROUP}" "$(dirname "${ATTACK_CATALOG_PATH}")"
+    if command -v curl >/dev/null 2>&1; then
+        attack_tmp="${ATTACK_CATALOG_PATH}.tmp.$$"
+        echo "Fetching ATT&CK Enterprise v${ATTACK_VERSION} catalog from ${ATTACK_CATALOG_URL} ..."
+        if curl -fsSL --retry 3 --max-time 180 -o "${attack_tmp}" "${ATTACK_CATALOG_URL}"; then
+            if "${BASE_PYTHON}" - "${attack_tmp}" "${ATTACK_VERSION}" <<'PYEOF'
+import json, sys
+path, expected = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as fh:
+    bundle = json.load(fh)
+if not isinstance(bundle, dict) or bundle.get("type") != "bundle" or not isinstance(bundle.get("objects"), list):
+    raise SystemExit("not a STIX bundle")
+cols = [o for o in bundle["objects"] if isinstance(o, dict) and o.get("type") == "x-mitre-collection"]
+if cols and (len(cols) != 1 or cols[0].get("x_mitre_version") != expected):
+    raise SystemExit(f"version mismatch: expected {expected}")
+PYEOF
+            then
+                mv -f "${attack_tmp}" "${ATTACK_CATALOG_PATH}"
+                chown "${SERVICE_USER}:${DASHBOARD_GROUP}" "${ATTACK_CATALOG_PATH}"
+                chmod 0640 "${ATTACK_CATALOG_PATH}"
+            else
+                echo "WARNING: Downloaded ATT&CK catalog failed STIX validation; skipping ATT&CK env wiring." >&2
+                rm -f "${attack_tmp}"
+            fi
+        else
+            echo "WARNING: Failed to download ATT&CK catalog from ${ATTACK_CATALOG_URL}; skipping ATT&CK env wiring." >&2
+            rm -f "${attack_tmp}"
+        fi
+    else
+        echo "WARNING: curl not found; skipping ATT&CK catalog download." >&2
+    fi
+fi
+
+if [[ -s "${ATTACK_CATALOG_PATH}" ]]; then
+    computed_attack_sha="$(sha256sum "${ATTACK_CATALOG_PATH}" | awk '{print tolower($1)}')"
+    if [[ -n "${ATTACK_CATALOG_SHA256}" && "${computed_attack_sha}" != "${ATTACK_CATALOG_SHA256,,}" ]]; then
+        echo "ERROR: ATT&CK catalog SHA-256 mismatch for ${ATTACK_CATALOG_PATH} (got ${computed_attack_sha}, expected ${ATTACK_CATALOG_SHA256})." >&2
+        exit 1
+    fi
+    ATTACK_CATALOG_SHA256="${computed_attack_sha}"
+    ATTACK_ENV_LINES=$'Environment=MINISIEM_ATTACK_CATALOG='"${ATTACK_CATALOG_PATH}"$'\nEnvironment=MINISIEM_ATTACK_VERSION='"${ATTACK_VERSION}"$'\nEnvironment=MINISIEM_ATTACK_SHA256='"${ATTACK_CATALOG_SHA256}"
+fi
 
 cat > "${DASHBOARD_UNIT}" <<EOF
 [Unit]
@@ -871,6 +926,107 @@ if [[ "${VERIFY_FAILED}" -ne 0 ]]; then
 fi
 
 fresh_phase OPERATIONAL
+
+# Optional, idempotent PostgreSQL write-amplification tuning (RAM-aware, non-destructive).
+# Matches the exact Docker container or local systemd unit hosting the configured dbname.
+# Never restarts a shared PostgreSQL instance automatically; prints the restart command if needed.
+if [[ "${DB_BACKEND}" == "postgres" && "${PG_TUNE_ENABLED}" == "1" ]]; then
+    pg_dbname="$("${BASE_PYTHON}" - "${SCRIPT_DIR}/db-config.json" <<'PYEOF'
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    print((cfg.get("postgres") or {}).get("dbname") or "")
+except Exception:
+    print("")
+PYEOF
+)"
+    pg_mode=""
+    pg_target=""
+    if [[ -n "${pg_dbname}" ]] && command -v docker >/dev/null 2>&1; then
+        while IFS=$'\t' read -r cname cimg; do
+            [[ -z "${cname}" ]] && continue
+            if [[ "${cimg,,}" == *postgres* ]]; then
+                found_db="$(docker exec "${cname}" psql -U "${PG_SUPERUSER}" -tAc "SELECT 1 FROM pg_database WHERE datname='${pg_dbname}';" 2>/dev/null || true)"
+                if [[ "${found_db}" == "1" ]]; then
+                    pg_mode="docker"
+                    pg_target="${cname}"
+                    break
+                fi
+            fi
+        done < <(docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null || true)
+    fi
+    if [[ -z "${pg_mode}" ]] && command -v systemctl >/dev/null 2>&1; then
+        pg_svc="$(systemctl list-units --type=service --state=running --no-legend 2>/dev/null | awk '$1 ~ /^postgresql/ {print $1; exit}')"
+        if [[ -n "${pg_svc}" ]]; then
+            found_db="$(su - postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='${pg_dbname}';\"" 2>/dev/null || true)"
+            if [[ "${found_db}" == "1" ]]; then
+                pg_mode="systemd"
+                pg_target="${pg_svc}"
+            fi
+        fi
+    fi
+
+    if [[ -n "${pg_mode}" ]]; then
+        mem_gb="$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)"
+        if [[ "${mem_gb}" -ge 30 ]]; then
+            pg_sb="4GB"; pg_wb="64MB"; pg_max_wal="8GB"
+        elif [[ "${mem_gb}" -ge 12 ]]; then
+            pg_sb="2GB"; pg_wb="32MB"; pg_max_wal="8GB"
+        elif [[ "${mem_gb}" -ge 6 ]]; then
+            pg_sb="1GB"; pg_wb="16MB"; pg_max_wal="4GB"
+        else
+            pg_sb="512MB"; pg_wb="16MB"; pg_max_wal="2GB"
+        fi
+
+        _pg_psql() {
+            if [[ "${pg_mode}" == "docker" ]]; then
+                docker exec -i "${pg_target}" psql -U "${PG_SUPERUSER}" -v ON_ERROR_STOP=1 "$@"
+            else
+                su - postgres -c "psql -v ON_ERROR_STOP=1" "$@"
+            fi
+        }
+
+        pg_data_dir="$(_pg_psql -tAc "SHOW data_directory;" 2>/dev/null || true)"
+        if [[ -n "${pg_data_dir}" ]]; then
+            pg_bak="${pg_data_dir}/postgresql.auto.conf.bak.$(date +%Y%m%d_%H%M%S)"
+            if [[ "${pg_mode}" == "docker" ]]; then
+                docker exec "${pg_target}" sh -c "cp -a '${pg_data_dir}/postgresql.auto.conf' '${pg_bak}'" 2>/dev/null || true
+            else
+                cp -a "${pg_data_dir}/postgresql.auto.conf" "${pg_bak}" 2>/dev/null || true
+            fi
+        fi
+
+        pg_wal_comp="lz4"
+        if ! _pg_psql -c "ALTER SYSTEM SET wal_compression = 'lz4';" >/dev/null 2>&1; then
+            pg_wal_comp="pglz"
+            _pg_psql -c "ALTER SYSTEM SET wal_compression = 'pglz';" >/dev/null 2>&1 || true
+        fi
+
+        if _pg_psql >/dev/null 2>&1 <<SQL
+ALTER SYSTEM SET shared_buffers = '${pg_sb}';
+ALTER SYSTEM SET wal_buffers = '${pg_wb}';
+ALTER SYSTEM SET checkpoint_timeout = '30min';
+ALTER SYSTEM SET max_wal_size = '${pg_max_wal}';
+ALTER SYSTEM SET min_wal_size = '1GB';
+SELECT pg_reload_conf();
+SQL
+        then
+            echo "PostgreSQL write tuning applied (${pg_mode}:${pg_target}, RAM=${mem_gb}GiB): shared_buffers=${pg_sb}, wal_buffers=${pg_wb}, wal_compression=${pg_wal_comp}, checkpoint_timeout=30min, max_wal_size=${pg_max_wal}, min_wal_size=1GB"
+            pending="$(_pg_psql -tAc "SELECT count(*) FROM pg_settings WHERE pending_restart;" 2>/dev/null || echo 0)"
+            if [[ "${pending}" != "0" ]]; then
+                if [[ "${pg_mode}" == "docker" ]]; then
+                    echo "NOTE: Restart PostgreSQL to activate shared_buffers/wal_buffers: docker restart -t 120 ${pg_target}"
+                else
+                    echo "NOTE: Restart PostgreSQL to activate shared_buffers/wal_buffers: systemctl restart ${pg_target}"
+                fi
+            fi
+        else
+            echo "WARNING: Failed to apply PostgreSQL write tuning automatically (skipped)." >&2
+        fi
+    else
+        echo "NOTE: Could not locate local PostgreSQL hosting '${pg_dbname:-minisiem}'; skipping automatic write tuning."
+    fi
+fi
 if [[ "${MINISIEM_INSTALL_ENTRYPOINT:-}" == "fresh" && -n "${FRESH_RESUME_SECRET_PATH}" ]]; then
     rm -f "${FRESH_RESUME_SECRET_PATH}"
 fi
