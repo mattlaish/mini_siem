@@ -402,11 +402,41 @@ def _valid_exclusion_field(name):
     )
 
 
-def _hot_event_fields(conn, log_row, *, det_config=None, patterns=None):
+# One fixed column list for both the draft and the preview: the event columns
+# detection.generic_fields reads, plus raw for the re-parse fallback.
+_HOT_LOG_COLUMNS = ("id, received_at, source_ip, hostname, destination, app_name, proc_id, msg_id, "
+                    "facility, severity, format, message, raw")
+
+
+def _stored_fields_by_log(conn, log_ids):
+    """Fields extracted and stored at ingest, as {log_id: {field: value}}.
+
+    ``field_rows.relation`` names the source for this backend: ``log_fields``
+    on SQLite, and on PostgreSQL either ``log_fields`` or the view over the
+    complete JSONB copy when the field-row allow-list means rows may be missing.
+    """
+    import field_rows
+    from sql_helpers import placeholders
+    ids = sorted({int(i) for i in log_ids})
+    if not ids:
+        return {}
+    # Fixed fragments only: the relation name comes from field_rows, ids are bound.
+    fields_sql = ("SELECT log_id, field, value FROM " + field_rows.relation(conn)
+                  + " WHERE log_id IN (" + placeholders(len(ids)) + ")")
+    out = {}
+    for row in conn.execute(fields_sql, ids).fetchall():
+        out.setdefault(int(row["log_id"]), {})[row["field"]] = row["value"]
+    return out
+
+
+def _hot_event_fields(conn, log_row, *, det_config=None, patterns=None, stored_fields=None):
     """Normalize one hot `logs` row into detection predicate fields.
 
-    Uses stored event fields when present, re-parsing `raw` only when none are stored.
-    Accepts preloaded `det_config` and `patterns` so preview loops do not re-query per row.
+    Uses the fields stored at ingest (``stored_fields``, from
+    ``_stored_fields_by_log``) when there are any, so JSON and poller sources
+    are judged on the same fields detection saw; re-parses `raw` only when none
+    are stored. Accepts preloaded `det_config` and `patterns` so preview loops
+    do not re-query per row.
     """
     import normalize
     from listener import parse_syslog
@@ -414,18 +444,8 @@ def _hot_event_fields(conn, log_row, *, det_config=None, patterns=None):
         det_config = detection.load_config_or_fallback(conn)[0]
     if patterns is None:
         patterns = normalize.load_patterns_from_conn(conn)
-
-    stored_fields = None
-    raw_fields = log_row.get("fields_json")
-    if isinstance(raw_fields, str) and raw_fields.strip():
-        try:
-            parsed = json.loads(raw_fields)
-            if isinstance(parsed, dict) and parsed:
-                stored_fields = parsed
-        except ValueError:
-            stored_fields = None
-    elif isinstance(raw_fields, dict) and raw_fields:
-        stored_fields = raw_fields
+    if not stored_fields:
+        stored_fields = None
 
     if stored_fields is not None:
         event = {
@@ -498,13 +518,13 @@ def exclusion_draft(alert_id):
         fields = {}
         if ids:
             from sql_helpers import placeholders
-            raw_rows = [dict(r) for r in conn.execute(
-                "SELECT id, received_at, source_ip, hostname, message, raw FROM logs "
-                "WHERE id IN (" + placeholders(len(ids)) + ") ORDER BY id DESC LIMIT 1",
-                ids,
-            ).fetchall()]
+            # Fixed fragments only: a constant column list and bound ids.
+            draft_sql = ("SELECT " + _HOT_LOG_COLUMNS + " FROM logs WHERE id IN ("
+                         + placeholders(len(ids)) + ") ORDER BY id DESC LIMIT 1")
+            raw_rows = [dict(r) for r in conn.execute(draft_sql, ids).fetchall()]
             if raw_rows:
-                fields = _hot_event_fields(conn, raw_rows[0])
+                stored = _stored_fields_by_log(conn, [raw_rows[0]["id"]])
+                fields = _hot_event_fields(conn, raw_rows[0], stored_fields=stored.get(int(raw_rows[0]["id"])))
         if not fields and alert_row.get("source_ip"):
             fields = {"source.ip": alert_row["source_ip"]}
         suggested = _suggest_exclusion_conditions(fields)
@@ -554,42 +574,31 @@ def exclusion_preview(alert_id):
         import normalize
         det_config = _config if isinstance(_config, dict) else detection.load_config_or_fallback(conn)[0]
         patterns = normalize.load_patterns_from_conn(conn)
-        has_fields_json = False
-        try:
-            conn.execute("SELECT fields_json FROM logs LIMIT 0")
-            has_fields_json = True
-        except Exception:
-            has_fields_json = False
-        sel_cols = (
-            "id, received_at, source_ip, hostname, destination, app_name, proc_id, msg_id, "
-            "facility, severity, format, message, raw"
-            + (", fields_json" if has_fields_json else "")
-        )
         # Bounded check: alert evidence + at most 200 recent hot log rows in [since, now]
         ev_ids = [int(i) for i in (alert_row.get("log_ids") or "").split(",") if i.isdigit()][:50]
         evidence_matched = 0
         evidence_checked = 0
         if ev_ids:
             from sql_helpers import placeholders
-            ev_rows = [dict(r) for r in conn.execute(
-                f"SELECT {sel_cols} FROM logs "
-                "WHERE id IN (" + placeholders(len(ev_ids)) + ") ORDER BY id DESC LIMIT 50",
-                ev_ids,
-            ).fetchall()]
+            # Fixed fragments only: a constant column list and bound ids.
+            evidence_sql = ("SELECT " + _HOT_LOG_COLUMNS + " FROM logs WHERE id IN ("
+                            + placeholders(len(ev_ids)) + ") ORDER BY id DESC LIMIT 50")
+            ev_rows = [dict(r) for r in conn.execute(evidence_sql, ev_ids).fetchall()]
+            ev_stored = _stored_fields_by_log(conn, [r["id"] for r in ev_rows])
             for r in ev_rows:
                 evidence_checked += 1
-                f = _hot_event_fields(conn, r, det_config=det_config, patterns=patterns)
+                f = _hot_event_fields(conn, r, det_config=det_config, patterns=patterns,
+                                      stored_fields=ev_stored.get(int(r["id"])))
                 if detection_predicate.evaluate(body["predicate"], f) is True:
                     evidence_matched += 1
-        recent_rows = [dict(r) for r in conn.execute(
-            f"SELECT {sel_cols} FROM logs "
-            "WHERE received_at >= ? ORDER BY id DESC LIMIT ?",
-            (since, _EXCLUSION_PREVIEW_MAX_ROWS),
-        ).fetchall()]
+        recent_sql = "SELECT " + _HOT_LOG_COLUMNS + " FROM logs WHERE received_at >= ? ORDER BY id DESC LIMIT ?"
+        recent_rows = [dict(r) for r in conn.execute(recent_sql, (since, _EXCLUSION_PREVIEW_MAX_ROWS)).fetchall()]
+        recent_stored = _stored_fields_by_log(conn, [r["id"] for r in recent_rows])
         recent_matched = 0
         samples = []
         for r in recent_rows:
-            f = _hot_event_fields(conn, r, det_config=det_config, patterns=patterns)
+            f = _hot_event_fields(conn, r, det_config=det_config, patterns=patterns,
+                                  stored_fields=recent_stored.get(int(r["id"])))
             if detection_predicate.evaluate(body["predicate"], f) is True:
                 recent_matched += 1
                 if len(samples) < 5:

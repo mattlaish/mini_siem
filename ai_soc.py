@@ -52,6 +52,29 @@ REDACTION_POLICIES = {"none", "identifiers", "strict"}
 
 import outbound
 
+EGRESS_APPROVED_KEY = "ai_egress_approved"
+
+
+def external_egress_approved(conn, has_saved_key):
+    """Whether alert data may be sent to an external AI provider.
+
+    Fails closed: only an explicit 'true' row allows it. Installs that were
+    already sending externally before the approval existed (an external
+    provider with a saved key and no row yet) are recorded as approved once,
+    so upgrading does not silently stop their triage. The caller commits.
+    """
+    row = conn.execute("SELECT value FROM app_config WHERE key=?", (EGRESS_APPROVED_KEY,)).fetchone()
+    value = (row["value"] if hasattr(row, "keys") else row[0]) if row else None
+    if value is not None:
+        return value == "true"
+    if not has_saved_key:
+        return False
+    conn.execute(
+        "INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+        (EGRESS_APPROVED_KEY, "true"),
+    )
+    return True
+
 
 def _is_loopback_host(host: str) -> bool:
     host = (host or "").strip().lower().strip("[]")

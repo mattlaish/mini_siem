@@ -147,20 +147,11 @@ def egress_allowed(conn, cfg=None):
         cfg = _svc.get_ai_config()
     if cfg.get("ai_mode", "local") != "external":
         return True
-    raw = _read_app_kv(conn, AI_EGRESS_APPROVED_KEY, "")
-    if raw == "true":
-        return True
-    if raw == "false":
-        return False
-    # One-time migration for existing installs already sending externally
-    if cfg.get("ai_api_key"):
-        _write_app_kv(conn, AI_EGRESS_APPROVED_KEY, "true")
-        try:
-            conn.commit()
-        except Exception:
-            pass
-        return True
-    return False
+    # Same check the background triage worker uses (ai_soc), so the routes and
+    # the worker can never disagree about whether data may leave.
+    allowed = ai_soc.external_egress_approved(conn, bool(cfg.get("ai_api_key")))
+    conn.commit()
+    return allowed
 
 
 @bp.get("/api/ai/config")

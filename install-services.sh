@@ -932,7 +932,8 @@ fi
 
 fresh_phase OPERATIONAL
 
-# PostgreSQL write tuning (on by default; MINISIEM_PG_TUNE=0 disables it).
+# PostgreSQL write tuning: asks HDD / SSD / Skip (default Skip); MINISIEM_PG_STORAGE=hdd|ssd
+# answers it without a terminal, and MINISIEM_PG_TUNE=0 disables the step.
 # tools/postgres_write_tuning.py finds the server holding the configured
 # database (MINISIEM_PG_CONTAINER names a Docker container; otherwise a
 # postgres container or local postgresql systemd unit is detected), sizes
