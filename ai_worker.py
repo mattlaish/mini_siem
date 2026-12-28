@@ -81,6 +81,13 @@ class TriageWorker:
         conn = self.get_conn()
         processed = 0
         try:
+            llm_check = settings.get("llm")
+            mode = settings.get("mode") or getattr(llm_check, "mode", None)
+            if mode == "external":
+                eg_row = conn.execute("SELECT value FROM app_config WHERE key='ai_egress_approved'").fetchone()
+                eg_val = (eg_row["value"] if hasattr(eg_row, "keys") else eg_row[0]) if eg_row else ""
+                if eg_val != "true":
+                    return 0
             pending = conn.execute(
                 """SELECT id, created_at, rule_name, severity, source_ip,
                           description, log_ids, ai_attempts

@@ -59,6 +59,42 @@
         <h2>Update</h2>
         <div id="awUpdate"><p class="muted">Loading…</p></div>
       </div>
+      <div class="panel" id="awExclusionPanel" hidden>
+        <h2>Create rule exclusion</h2>
+        <p class="sub">Suppress future alerts matching these conditions on <strong id="awExcRuleName"></strong>. Original logs are always kept.</p>
+        <div id="awExcBody" class="aw-form">
+          <div id="awExcConditions" style="display:grid;gap:6px;"></div>
+          <label>Reason<input id="awExcReason" type="text" maxlength="256" placeholder="Why this pattern is expected / benign"></label>
+          <label>Ticket (optional)<input id="awExcTicket" type="text" maxlength="120" placeholder="CHG-1234"></label>
+          <label>Expires at (ISO-8601 with timezone)<input id="awExcExpires" type="text" placeholder="2027-01-27T00:00:00+00:00"></label>
+          <label>Preview window<select id="awExcHours"><option value="1">Last 1 hour (max 200 rows)</option><option value="6" selected>Last 6 hours (max 200 rows)</option><option value="24">Last 24 hours (max 200 rows)</option></select></label>
+          <div class="aw-actions">
+            <button type="button" class="secondary" id="awExcPreview">Preview impact</button>
+            <button type="button" class="btn-primary" id="awExcCreate">Create exclusion</button>
+            <span class="status-line" id="awExcStatus"></span>
+          </div>
+          <div id="awExcPreviewResult" class="sub"></div>
+        </div>
+      </div>
+      <div class="panel" id="awReputationPanel">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <h2 style="margin:0;">External reputation lookup</h2>
+          <a href="/threatintel#iocReputationPanel" class="sub" style="margin:0;">Configure providers</a>
+        </div>
+        <p class="sub">Check an unfamiliar IP, domain, or hash from this alert against VirusTotal / AbuseIPDB / OTX / MISP.</p>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;">
+          <input id="awRepInput" type="text" maxlength="253" placeholder="IP, domain, or MD5/SHA1/SHA256" style="flex:1;min-width:180px;">
+          <button type="button" class="btn-primary" id="awRepCheck">Check</button>
+        </div>
+        <div id="awRepQuick" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;"></div>
+        <div id="awRepProviders" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;font-size:13px;"></div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
+          <input id="awRepConfirm" type="checkbox">
+          Confirm sending this indicator to selected public provider(s).
+        </label>
+        <div id="awRepStatus" class="status-line" aria-live="polite"></div>
+        <div id="awRepResult" style="margin-top:6px;" aria-live="polite"></div>
+      </div>
       <div class="panel">
         <h2>Entities</h2>
         <p class="sub">What else each entity did in this alert's time window.</p>

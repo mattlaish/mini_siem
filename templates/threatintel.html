@@ -46,9 +46,98 @@
 
   <div class="stats">
     <div class="stat-card"><div class="num" id="stTotal">–</div><div class="label">Indicators</div></div>
-    <div class="stat-card"><div class="num" id="stEnabled">–</div><div class="label">Enabled</div></div>
+    <div class="stat-card"><div class="num" id="stEnabled">–</div><div class="label">Active / Enabled</div></div>
+    <div class="stat-card"><div class="num" id="stSuppressed">–</div><div class="label">Active suppressions</div></div>
+    <div class="stat-card"><div class="num" id="stMatches7d">–</div><div class="label">Matches (7 days)</div></div>
+    <div class="stat-card"><div class="num" id="stFeeds">–</div><div class="label">Feeds enabled</div></div>
     <div class="stat-card"><div class="num" id="stMatches">–</div><div class="label">Total matches</div></div>
     <div class="stat-card"><div class="num" id="stTypes">–</div><div class="label">By type</div></div>
+  </div>
+  <div class="panel" id="iocOverviewPolicy" style="padding:12px 16px;">
+    <span class="muted"><strong>Alert policy:</strong> <span id="ovPolicyText">Loading…</span></span>
+  </div>
+
+  <div class="panel" id="iocSearchPanel">
+    <h2>IOC Explorer (multi-filter search)</h2>
+    <p class="sub">Search stored indicators by value/threat substring, type, source, status, or severity. Click <strong>Inspect</strong> to view match history, CSV export, or suppression controls.</p>
+    <form id="iocMultiSearch" class="form-grid" style="grid-template-columns:2fr 1fr 1.2fr 1fr 1fr auto;align-items:end;margin-bottom:10px;">
+      <div class="fld"><label>Value / threat</label><input name="q" maxlength="512" placeholder="IP, domain, hash, or threat"></div>
+      <div class="fld"><label>Type</label><select name="type"><option value="">All</option><option>ip</option><option>domain</option><option>url</option><option>hash</option></select></div>
+      <div class="fld"><label>Source</label><input name="source" maxlength="120" placeholder="Exact source"></div>
+      <div class="fld"><label>Status</label><select name="status"><option value="">All</option><option value="active">Active</option><option value="disabled">Disabled</option><option value="suppressed">Alert suppressed</option></select></div>
+      <div class="fld"><label>Severity</label><select name="severity"><option value="">All</option><option>critical</option><option>error</option><option>warning</option><option>notice</option><option>informational</option></select></div>
+      <div class="fld"><button type="submit">Search</button></div>
+    </form>
+    <div id="iocMultiSearchResult" class="table-scroll" style="max-height:300px;" aria-live="polite"></div>
+    <div id="iocMultiSearchPager" style="margin-top:8px;"></div>
+  </div>
+
+  <div class="panel" id="iocSuppressionsPanel">
+    <h2>Active suppressions</h2>
+    <p class="sub">Indicators currently suppressed from creating alerts (matches are still recorded).</p>
+    <div id="iocSuppressionsList" class="table-scroll" style="max-height:240px;" aria-live="polite"><p class="muted">Loading…</p></div>
+  </div>
+
+  <div class="panel" id="iocImportHistoryPanel">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      <h2 style="margin:0;">IOC import history</h2>
+      <button type="button" class="secondary" id="iocImportHistoryRefresh">Refresh</button>
+    </div>
+    <p class="sub" id="iocImportHistorySummary">Loading…</p>
+    <div class="table-scroll" style="max-height:260px;">
+      <table>
+        <thead><tr><th>Feed</th><th>Last status</th><th>Added</th><th>Last fetch</th><th>Cadence</th><th>URL</th></tr></thead>
+        <tbody id="iocImportHistoryBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel" id="iocReputationPanel" data-admin="{{ '1' if is_admin else '0' }}">
+    <h2>External reputation lookup</h2>
+    <p class="sub">Manually check a single unfamiliar IP, domain, or hash (MD5 / SHA1 / SHA256) against configured external providers. Results are cached and never auto-imported as IOCs.</p>
+    <form id="iocRepForm" style="display:flex;flex-direction:column;gap:8px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;">
+        <label style="flex:1;min-width:240px;">Indicator
+          <input id="iocRepInput" type="text" required maxlength="253" placeholder="e.g. 8.8.8.8, example.com, or SHA256 hash">
+        </label>
+        <label>Type
+          <select id="iocRepType">
+            <option value="auto">Auto-detect</option>
+            <option value="ip">IP</option>
+            <option value="domain">Domain</option>
+            <option value="md5">MD5</option>
+            <option value="sha1">SHA1</option>
+            <option value="sha256">SHA256</option>
+          </select>
+        </label>
+        <button type="submit">Check reputation</button>
+      </div>
+      <div id="iocRepProviderChecks" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;">
+        <input id="iocRepConfirm" type="checkbox">
+        Confirm sending this indicator to the selected public provider(s) (private/internal IPs and domains are blocked for public services).
+      </label>
+      <div id="iocRepStatus" class="status-line" aria-live="polite"></div>
+    </form>
+    <div id="iocRepResult" aria-live="polite"></div>
+
+    {% if is_admin %}
+    <details style="margin-top:12px;">
+      <summary style="cursor:pointer;font-weight:600;">Provider API settings (VirusTotal / AbuseIPDB / OTX / MISP)</summary>
+      <p class="sub" style="margin-top:6px;">API keys are encrypted at rest and never sent back to the browser. Default rate limits match free tiers.</p>
+      <div id="iocRepCfgList" style="margin-top:8px;"><p class="muted">Loading…</p></div>
+    </details>
+    {% endif %}
+
+    <details style="margin-top:12px;">
+      <summary style="cursor:pointer;font-weight:600;">Recent lookups</summary>
+      <div class="table-scroll" style="max-height:220px;margin-top:6px;">
+        <table>
+          <thead><tr><th>Time</th><th>Type</th><th>Indicator</th><th>Results</th></tr></thead>
+          <tbody id="iocRepHistoryBody"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </details>
   </div>
 
   <div class="panel">
@@ -217,6 +306,8 @@ badsite.example.net,domain,Phishing kit
 
 {% block scripts %}
 <script defer src="{{ url_for('static', filename='ioc-explorer.js') }}"></script>
+<script defer src="{{ url_for('static', filename='ioc-reputation.js') }}"></script>
+<script defer src="{{ url_for('static', filename='ioc-import-history.js') }}"></script>
 <script nonce="{{ csp_nonce() }}">
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');

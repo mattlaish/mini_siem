@@ -98,21 +98,43 @@
     </div>
     <div class="settings-body">
       <div class="row" style="margin-bottom:12px;align-items:center;">
-        <div class="fld" style="max-width:340px;">
+        <div class="fld" style="max-width:260px;">
+          <label>Provider profile <span class="hint">(kept separately)</span></label>
+          <select id="aiProfile">
+            <option value="local">Local LLM</option>
+            <option value="openai">OpenAI</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="custom">Custom / Compatible</option>
+          </select>
+        </div>
+        <div class="fld" style="max-width:260px;">
+          <label>Quick preset</label>
+          <select id="aiPreset">
+            <option value="">— choose preset to fill —</option>
+          </select>
+        </div>
+        <div class="fld" style="max-width:260px;">
           <label>AI location</label>
           <select id="aiMode">
             <option value="local">Local LLM — data stays on your network</option>
             <option value="external">External AI provider — uses an API token</option>
           </select>
         </div>
-        <div class="fld" style="max-width:330px;">
+        <div class="fld" style="max-width:280px;">
           <label>API protocol <span class="hint">(auto recommended)</span></label>
           <select id="apiStyle">
-            <option value="auto">Auto — OpenAI Responses; compatible servers Chat Completions</option>
+            <option value="auto">Auto — OpenAI Responses / Gemini native / Chat Completions</option>
             <option value="responses">Responses API (/responses)</option>
             <option value="chat_completions">Chat Completions (/chat/completions)</option>
+            <option value="gemini">Google Gemini (generateContent)</option>
           </select>
         </div>
+      </div>
+      <div class="row" id="egressApprovalRow" style="display:none;margin-bottom:10px;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;">
+          <input type="checkbox" id="egressApproved" style="width:auto;">
+          I approve sending redacted alert evidence to this external AI provider
+        </label>
       </div>
 
       <div id="egressWarn" class="disclaimer" style="display:none;background:var(--warn-soft);border-color:var(--warn);color:var(--warn);">
@@ -205,6 +227,8 @@
       <div class="row" style="margin-top:12px;">
         <button id="saveCfg">Save</button>
         <button class="secondary" id="testCfg">Test connection</button>
+        <button class="secondary" type="button" id="clearKeyCfg">Clear API key</button>
+        <button class="secondary" type="button" id="clearProfileCfg" style="color:var(--warn);border-color:var(--warn);">Clear &amp; disable profile</button>
         <span class="status-line" id="cfgStatus"></span>
       </div>
     </div>
@@ -278,9 +302,23 @@ function lockConfig(busy){configBusy=busy;document.querySelectorAll('#settingsPa
 async function configRequest(url,body){const r=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let d;try{d=await r.json();}catch{throw new Error('The server did not return a usable response. Try again.');}if(!r.ok||d.ok===false)throw new Error(d.error||`Request failed (${r.status})`);return d;}
 function configError(e){$('cfgStatus').textContent=e.message;$('cfgStatus').className='status-line err';}
 
+let aiProfiles = {}, aiPresets = [];
+function applyProfileToForm(pid){
+  const p = aiProfiles[pid];
+  if (!p) return;
+  $('aiMode').value = p.mode || 'local';
+  $('baseUrl').value = p.base_url || '';
+  $('model').value = p.model || '';
+  $('apiStyle').value = p.api_style || 'auto';
+  $('egressApproved').checked = Boolean(p.egress_approved);
+  $('apiKey').value = '';
+  $('apiKey').placeholder = p.api_key_set ? '(key saved for this profile — leave blank to keep)' : '(leave blank)';
+  applyMode();
+}
 function applyMode(){
   const ext = $('aiMode').value === 'external';
   $('egressWarn').style.display = ext ? 'block' : 'none';
+  $('egressApprovalRow').style.display = ext ? 'flex' : 'none';
   $('localHint').style.display = ext ? 'none' : 'block';
   $('externalHint').style.display = ext ? 'block' : 'none';
   $('apiKeyLabel').innerHTML = ext
@@ -332,13 +370,37 @@ async function loadCfg(){
   $('maxTokens').value = c.ai_max_tokens || 900;
   $('externalRedaction').value = c.ai_external_redaction || 'strict';
   window._defaultSysPrompt = c.ai_default_system_prompt || '';
+  aiProfiles = c.ai_profiles || {};
+  aiPresets = c.ai_presets || [];
+  const presetSel = $('aiPreset');
+  if (presetSel && presetSel.options && presetSel.options.length <= 1) {
+    aiPresets.forEach(p => {
+      const o = document.createElement('option');
+      o.value = p.id; o.textContent = p.label; presetSel.appendChild(o);
+    });
+  }
+  $('aiProfile').value = c.ai_default_profile || (c.ai_mode === 'external' ? 'openai' : 'local');
+  $('egressApproved').checked = Boolean(c.ai_egress_approved);
   $('aiMode').value = c.ai_mode || 'local';
   applyMode();
-  $('connSummary').textContent = `— ${c.ai_model} @ ${c.ai_base_url}`;
+  $('connSummary').textContent = `— [${$('aiProfile').value}] ${c.ai_model} @ ${c.ai_base_url}`;
   applyEnabledState();lockConfig(false);
 }
+$('aiProfile').addEventListener('change', () => applyProfileToForm($('aiProfile').value));
+$('aiPreset').addEventListener('change', () => {
+  const chosen = aiPresets.find(p => p.id === $('aiPreset').value);
+  if (!chosen) return;
+  if (chosen.profile) $('aiProfile').value = chosen.profile;
+  $('aiMode').value = chosen.mode;
+  $('apiStyle').value = chosen.api_style;
+  $('baseUrl').value = chosen.base_url;
+  if (chosen.model) $('model').value = chosen.model;
+  applyMode();
+});
 function connectionDraft(){
-  const body = { ai_base_url: $('baseUrl').value, ai_model: $('model').value,
+  const body = { ai_default_profile: $('aiProfile').value,
+                 ai_egress_approved: $('egressApproved').checked,
+                 ai_base_url: $('baseUrl').value, ai_model: $('model').value,
                  ai_mode: $('aiMode').value, ai_api_style: $('apiStyle').value,
                  ai_auto_triage: $('autoTriage').checked,
                  ai_auto_triage_min_severity: $('autoMinSev').value,
@@ -353,7 +415,19 @@ function connectionDraft(){
 
 $('saveCfg').addEventListener('click',async()=>{
   if(!canConfigure||configBusy)return;lockConfig(true);$('cfgStatus').textContent='Saving…';
-  try{const body=connectionDraft();await configRequest('/api/ai/config',body);$('apiKey').value='';$('cfgStatus').textContent='Saved.';$('cfgStatus').className='status-line ok';$('connSummary').textContent=`— ${body.ai_model} @ ${body.ai_base_url}`;}
+  try{const body=connectionDraft();await configRequest('/api/ai/config',body);$('apiKey').value='';$('cfgStatus').textContent='Saved.';$('cfgStatus').className='status-line ok';await loadCfg();}
+  catch(e){configError(e);}finally{lockConfig(false);}
+});
+$('clearKeyCfg').addEventListener('click',async()=>{
+  if(!canConfigure||configBusy)return;lockConfig(true);$('cfgStatus').textContent='Clearing API key…';
+  try{await configRequest('/api/ai/config/clear',{scope:'key',profile:$('aiProfile').value});$('apiKey').value='';$('cfgStatus').textContent='API key cleared.';$('cfgStatus').className='status-line ok';await loadCfg();}
+  catch(e){configError(e);}finally{lockConfig(false);}
+});
+$('clearProfileCfg').addEventListener('click',async()=>{
+  if(!canConfigure||configBusy)return;
+  if(!confirm(`Clear saved API key and reset the "${$('aiProfile').value}" profile?`))return;
+  lockConfig(true);$('cfgStatus').textContent='Clearing profile…';
+  try{await configRequest('/api/ai/config/clear',{scope:'profile',profile:$('aiProfile').value});$('apiKey').value='';$('cfgStatus').textContent='Profile cleared.';$('cfgStatus').className='status-line ok';await loadCfg();}
   catch(e){configError(e);}finally{lockConfig(false);}
 });
 $('testCfg').addEventListener('click',async()=>{

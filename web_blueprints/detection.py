@@ -378,3 +378,632 @@ def evidence(alert_id):
         return jsonify(alert=alert, events=raw, note="Archived evidence is available through archive-aware log search; this preview shows available hot rows.")
     finally:
         conn.close()
+
+
+# --- Feature B: One-click Rule Exclusion from Alert + bounded Impact Preview ---
+_SUGGEST_FIELDS = (
+    "host.name",
+    "source.ip",
+    "user.name",
+    "process.name",
+    "process.path",
+    "process.parent.name",
+    "app.name",
+    "event.id",
+)
+_EXCLUSION_PREVIEW_MAX_ROWS = 200
+
+
+def _valid_exclusion_field(name):
+    return isinstance(name, str) and (
+        name in detection.CONDITION_FIELDS
+        or name in detection.GENERIC_FIELDS
+        or bool(detection.EXTRACTED_FIELD.fullmatch(name))
+    )
+
+
+def _hot_event_fields(conn, log_row, *, det_config=None, patterns=None):
+    """Normalize one hot `logs` row into detection predicate fields.
+
+    Uses stored event fields when present, re-parsing `raw` only when none are stored.
+    Accepts preloaded `det_config` and `patterns` so preview loops do not re-query per row.
+    """
+    import normalize
+    from listener import parse_syslog
+    if det_config is None:
+        det_config = detection.load_config_or_fallback(conn)[0]
+    if patterns is None:
+        patterns = normalize.load_patterns_from_conn(conn)
+
+    stored_fields = None
+    raw_fields = log_row.get("fields_json")
+    if isinstance(raw_fields, str) and raw_fields.strip():
+        try:
+            parsed = json.loads(raw_fields)
+            if isinstance(parsed, dict) and parsed:
+                stored_fields = parsed
+        except ValueError:
+            stored_fields = None
+    elif isinstance(raw_fields, dict) and raw_fields:
+        stored_fields = raw_fields
+
+    if stored_fields is not None:
+        event = {
+            "received_at": log_row.get("received_at") or datetime.now(timezone.utc).isoformat(),
+            "source_ip": log_row.get("source_ip") or "",
+            "hostname": log_row.get("hostname") or "",
+            "destination": log_row.get("destination") or "",
+            "app_name": log_row.get("app_name") or "",
+            "proc_id": log_row.get("proc_id") or "",
+            "msg_id": log_row.get("msg_id") or "",
+            "facility": log_row.get("facility") or "",
+            "severity": log_row.get("severity") or "",
+            "format": log_row.get("format") or "",
+            "message": log_row.get("message") or "",
+            "raw": log_row.get("raw") or "",
+        }
+        extracted = stored_fields
+    else:
+        raw_line = (log_row.get("raw") or log_row.get("message") or "").strip()
+        if not raw_line:
+            return {}
+        event = parse_syslog(raw_line, log_row.get("source_ip") or "preview")
+        event["received_at"] = log_row.get("received_at") or datetime.now(timezone.utc).isoformat()
+        extracted = normalize.extract_fields(
+            event.get("message"),
+            patterns,
+            json_obj=event.get("_json"),
+        )
+    windows = resolve_host_time(event, det_config)
+    return {**detection.generic_fields(event, extracted), **(windows or {})}
+
+
+def _suggest_exclusion_conditions(fields):
+    out = []
+    for key in _SUGGEST_FIELDS:
+        val = fields.get(key)
+        if val is None or val == "":
+            continue
+        if not _valid_exclusion_field(key):
+            continue
+        if isinstance(val, (str, int, float, bool)):
+            out.append({"field": key, "op": "eq", "value": str(val)[:256]})
+    return out
+
+
+def _find_alert_and_rule(conn, alert_id):
+    row = conn.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone()
+    if not row:
+        return None, None, None
+    config = detection.load_config_or_fallback(conn)[0]
+    rule_id = row["rule_name"]
+    rule = next((r for r in config.get("rules", []) if r.get("id") == rule_id), None)
+    return dict(row), config, rule
+
+
+@bp.get("/api/detection/alerts/<int:alert_id>/exclusion-draft")
+def exclusion_draft(alert_id):
+    denied = _svc.require_admin()
+    if denied is not None:
+        return denied
+    from datetime import timedelta
+    conn = _svc.get_conn()
+    try:
+        alert_row, config, rule = _find_alert_and_rule(conn, alert_id)
+        if not alert_row:
+            return jsonify(error="Alert not found"), 404
+        if not rule or rule.get("kind") != "match":
+            return jsonify(eligible=False, reason="Only custom match rules support rule exclusions."), 200
+        ids = [int(i) for i in (alert_row.get("log_ids") or "").split(",") if i.isdigit()][:5]
+        fields = {}
+        if ids:
+            from sql_helpers import placeholders
+            raw_rows = [dict(r) for r in conn.execute(
+                "SELECT id, received_at, source_ip, hostname, message, raw FROM logs "
+                "WHERE id IN (" + placeholders(len(ids)) + ") ORDER BY id DESC LIMIT 1",
+                ids,
+            ).fetchall()]
+            if raw_rows:
+                fields = _hot_event_fields(conn, raw_rows[0])
+        if not fields and alert_row.get("source_ip"):
+            fields = {"source.ip": alert_row["source_ip"]}
+        suggested = _suggest_exclusion_conditions(fields)
+        default_expiry = (datetime.now(timezone.utc) + timedelta(days=30)).replace(microsecond=0).isoformat()
+        return jsonify(
+            eligible=True,
+            alert_id=alert_id,
+            rule_id=rule["id"],
+            rule_name=rule.get("name") or rule["id"],
+            config_revision=config.get("revision"),
+            default_id=f"excl_a{alert_id}_{int(datetime.now(timezone.utc).timestamp())}",
+            default_expires_at=default_expiry,
+            existing_count=len(rule.get("rule_exclusions") or []),
+            suggested_conditions=suggested,
+        )
+    finally:
+        conn.close()
+
+
+@bp.post("/api/detection/alerts/<int:alert_id>/exclusion/preview")
+def exclusion_preview(alert_id):
+    denied = _svc.require_admin()
+    if denied is not None:
+        return denied
+    import detection_predicate
+    from datetime import timedelta
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or "predicate" not in body:
+        return jsonify(error="Provide a predicate JSON object to preview"), 400
+    try:
+        detection_predicate.validate(body["predicate"], _valid_exclusion_field)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    try:
+        hours = max(1, min(24, int(body.get("hours", 6))))
+    except (TypeError, ValueError):
+        return jsonify(error="hours must be between 1 and 24"), 400
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    conn = _svc.get_conn()
+    try:
+        alert_row, _config, rule = _find_alert_and_rule(conn, alert_id)
+        if not alert_row:
+            return jsonify(error="Alert not found"), 404
+        if not rule or rule.get("kind") != "match":
+            return jsonify(error="Only custom match rules support rule exclusions"), 400
+        # Load detection config and field patterns once per request.
+        import normalize
+        det_config = _config if isinstance(_config, dict) else detection.load_config_or_fallback(conn)[0]
+        patterns = normalize.load_patterns_from_conn(conn)
+        has_fields_json = False
+        try:
+            conn.execute("SELECT fields_json FROM logs LIMIT 0")
+            has_fields_json = True
+        except Exception:
+            has_fields_json = False
+        sel_cols = (
+            "id, received_at, source_ip, hostname, destination, app_name, proc_id, msg_id, "
+            "facility, severity, format, message, raw"
+            + (", fields_json" if has_fields_json else "")
+        )
+        # Bounded check: alert evidence + at most 200 recent hot log rows in [since, now]
+        ev_ids = [int(i) for i in (alert_row.get("log_ids") or "").split(",") if i.isdigit()][:50]
+        evidence_matched = 0
+        evidence_checked = 0
+        if ev_ids:
+            from sql_helpers import placeholders
+            ev_rows = [dict(r) for r in conn.execute(
+                f"SELECT {sel_cols} FROM logs "
+                "WHERE id IN (" + placeholders(len(ev_ids)) + ") ORDER BY id DESC LIMIT 50",
+                ev_ids,
+            ).fetchall()]
+            for r in ev_rows:
+                evidence_checked += 1
+                f = _hot_event_fields(conn, r, det_config=det_config, patterns=patterns)
+                if detection_predicate.evaluate(body["predicate"], f) is True:
+                    evidence_matched += 1
+        recent_rows = [dict(r) for r in conn.execute(
+            f"SELECT {sel_cols} FROM logs "
+            "WHERE received_at >= ? ORDER BY id DESC LIMIT ?",
+            (since, _EXCLUSION_PREVIEW_MAX_ROWS),
+        ).fetchall()]
+        recent_matched = 0
+        samples = []
+        for r in recent_rows:
+            f = _hot_event_fields(conn, r, det_config=det_config, patterns=patterns)
+            if detection_predicate.evaluate(body["predicate"], f) is True:
+                recent_matched += 1
+                if len(samples) < 5:
+                    samples.append({
+                        "id": r["id"],
+                        "received_at": r["received_at"],
+                        "host": f.get("host.name") or r.get("hostname") or r.get("source_ip") or "",
+                        "summary": str(f.get("message") or r.get("message") or "")[:160],
+                    })
+        return jsonify(
+            hours=hours,
+            evidence_checked=evidence_checked,
+            evidence_matched=evidence_matched,
+            recent_scanned=len(recent_rows),
+            recent_matched=recent_matched,
+            capped=len(recent_rows) >= _EXCLUSION_PREVIEW_MAX_ROWS,
+            samples=samples,
+        )
+    finally:
+        conn.close()
+
+
+@bp.post("/api/detection/alerts/<int:alert_id>/exclusion")
+def exclusion_create(alert_id):
+    denied = _svc.require_admin()
+    if denied is not None:
+        return denied
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="Invalid JSON payload"), 400
+    conn = _svc.get_conn()
+    try:
+        alert_row, config, rule = _find_alert_and_rule(conn, alert_id)
+        if not alert_row:
+            return jsonify(error="Alert not found"), 404
+        if not rule or rule.get("kind") != "match":
+            return jsonify(error="Only custom match rules support rule exclusions"), 400
+        expected_rev = body.get("config_revision")
+        if expected_rev is not None and expected_rev != config.get("revision"):
+            return jsonify(error="Detection configuration changed since you opened this alert. Reload and try again."), 409
+        item = {
+            "id": str(body.get("id") or f"excl_a{alert_id}_{int(datetime.now(timezone.utc).timestamp())}").strip(),
+            "enabled": bool(body.get("enabled", True)),
+            "reason": str(body.get("reason") or "").strip(),
+            "expires_at": str(body.get("expires_at") or "").strip(),
+            "predicate": body.get("predicate"),
+        }
+        ticket = str(body.get("ticket") or "").strip()
+        if ticket:
+            item["ticket"] = ticket
+        detection._validate_rule_exclusion(item)
+        exclusions = list(rule.get("rule_exclusions") or [])
+        if len(exclusions) >= 10:
+            return jsonify(error="This rule already has the maximum of 10 exclusions."), 400
+        if any(e.get("id") == item["id"] for e in exclusions):
+            return jsonify(error=f"Exclusion ID {item['id']} already exists on this rule."), 409
+        exclusions.append(item)
+        rule["rule_exclusions"] = exclusions
+        saved = detection.save_config(conn, config, auth.current_user(), request.remote_addr or "")
+        return jsonify(ok=True, rule_id=rule["id"], exclusion=item, config_revision=saved.get("revision")), 201
+    except detection.ConfigConflict as exc:
+        return jsonify(error=str(exc)), 409
+    except (ValueError, TypeError, KeyError) as exc:
+        return jsonify(error=str(exc)), 400
+    finally:
+        conn.close()
+
+
+# --- Telemetry Health Diagnostics (EH-SIEM /telemetry-diagnostics/) ---
+def _build_telemetry_diagnostics(conn, source_filter="", hours=24):
+    """Build a bounded, read-only Telemetry Health summary from existing tables."""
+    now = datetime.now(timezone.utc)
+    try:
+        tel_row = conn.execute("SELECT value FROM app_config WHERE key=?", (TELEMETRY_KEY,)).fetchone()
+        tel_states = json.loads(tel_row["value"]) if tel_row and tel_row["value"] else {}
+        if not isinstance(tel_states, dict):
+            tel_states = {}
+    except (ValueError, TypeError):
+        tel_states = {}
+
+    try:
+        unp_row = conn.execute("SELECT value FROM app_config WHERE key=?", (UNPROFILED_KEY,)).fetchone()
+        unp_seen = json.loads(unp_row["value"]) if unp_row and unp_row["value"] else {}
+        if not isinstance(unp_seen, dict):
+            unp_seen = {}
+    except (ValueError, TypeError):
+        unp_seen = {}
+
+    config = detection.load_config_or_fallback(conn)[0]
+    from windows_events import find_host_profile
+    unprofiled = [
+        {"hostname": h, **(v if isinstance(v, dict) else {})}
+        for h, v in unp_seen.items()
+        if not find_host_profile(config.get("hosts") or [], h)
+    ]
+
+    profiles = []
+    try:
+        for row in conn.execute(
+            "SELECT id, name, match_type, match_value, map_host, map_message, map_app, "
+            "map_msgid, map_severity, map_timestamp, priority, enabled "
+            "FROM source_profiles ORDER BY priority ASC, id ASC LIMIT 200"
+        ).fetchall():
+            d = dict(row)
+            mapped = [k for k in ("map_host", "map_message", "map_app", "map_msgid", "map_severity", "map_timestamp") if (d.get(k) or "").strip()]
+            d["mapped_fields"] = mapped
+            d["enabled"] = bool(d.get("enabled"))
+            profiles.append(d)
+    except Exception:
+        profiles = []
+
+    needs_attention = []
+    stale_hosts = []
+    for key, entry in tel_states.items():
+        if not isinstance(entry, dict):
+            continue
+        checked = detection.timestamp(entry.get("checked_at"))
+        status = str(entry.get("status") or "unknown")
+        if not checked or (now - checked).total_seconds() > 60:
+            status = "unknown: monitor heartbeat stale"
+        if status.lower() not in ("ok", "healthy", "active"):
+            stale_hosts.append({
+                "key": key,
+                "label": " · ".join(key.split("|")),
+                "status": status,
+                "last_received_at": entry.get("last_received_at"),
+                "checked_at": entry.get("checked_at"),
+            })
+    if stale_hosts:
+        needs_attention.append({
+            "stage": "Transport / Silence",
+            "severity": "warning",
+            "count": len(stale_hosts),
+            "title": "Hosts with silent or stale expected telemetry",
+            "evidence": ", ".join(h["label"] for h in stale_hosts[:5]) + ("…" if len(stale_hosts) > 5 else ""),
+            "action": "Check collector service (NXLog/rsyslog), firewall/network path, and Approved Hours host heartbeat settings.",
+        })
+    if unprofiled:
+        needs_attention.append({
+            "stage": "Configuration",
+            "severity": "notice",
+            "count": len(unprofiled),
+            "title": "Windows hosts sending events without a host profile",
+            "evidence": ", ".join(h["hostname"] for h in unprofiled[:5]) + ("…" if len(unprofiled) > 5 else ""),
+            "action": "Add a host profile in Approved Hours (/execution-windows) so timezone, roles, schedules, and exceptions apply.",
+        })
+    unmapped_profiles = [p for p in profiles if p["enabled"] and not p["mapped_fields"]]
+    if unmapped_profiles:
+        needs_attention.append({
+            "stage": "Parser",
+            "severity": "notice",
+            "count": len(unmapped_profiles),
+            "title": "Enabled source profiles without explicit field mappings",
+            "evidence": ", ".join(p["name"] for p in unmapped_profiles[:5]) + ("…" if len(unmapped_profiles) > 5 else ""),
+            "action": "Review Log sources (/sources) if custom fields (host, message, severity, timestamp) are not normalizing as expected.",
+        })
+
+    selected = None
+    if source_filter:
+        selected = next((p for p in profiles if str(p["id"]) == str(source_filter) or p["name"] == source_filter), None)
+
+    return {
+        "generated_at": now.isoformat(),
+        "hours": hours,
+        "summary": {
+            "telemetry_checks": len(tel_states),
+            "stale_or_silent": len(stale_hosts),
+            "unprofiled_hosts": len(unprofiled),
+            "source_profiles": len(profiles),
+            "enabled_profiles": sum(1 for p in profiles if p["enabled"]),
+            "needs_attention": len(needs_attention),
+        },
+        "needs_attention": needs_attention,
+        "stale_hosts": stale_hosts,
+        "unprofiled_hosts": unprofiled,
+        "profiles": profiles,
+        "selected_source": selected,
+    }
+
+
+@bp.get("/telemetry-diagnostics")
+def telemetry_diagnostics_page():
+    try:
+        hours = max(1, min(168, int(request.args.get("hours", "24"))))
+    except ValueError:
+        hours = 24
+    source_filter = (request.args.get("source") or "").strip()
+    conn = _svc.get_conn()
+    try:
+        data = _build_telemetry_diagnostics(conn, source_filter=source_filter, hours=hours)
+    finally:
+        conn.close()
+    return render_template("telemetry_diagnostics.html", diag=data, hours=hours, source_filter=source_filter)
+
+
+@bp.get("/api/detection/telemetry-diagnostics")
+def telemetry_diagnostics_api():
+    try:
+        hours = max(1, min(168, int(request.args.get("hours", "24"))))
+    except ValueError:
+        hours = 24
+    source_filter = (request.args.get("source") or "").strip()
+    conn = _svc.get_conn()
+    try:
+        return jsonify(_build_telemetry_diagnostics(conn, source_filter=source_filter, hours=hours))
+    finally:
+        conn.close()
+
+
+# ── Detection Queue Issues & Worker Capacity ────────────────────────────────
+
+def _build_detection_queue_issues(conn):
+    """Return bounded queue / worker health & retry diagnostics."""
+    import json
+    issues = []
+    snapshot = {}
+    try:
+        import collection_status
+        db_cfg = getattr(_svc, "db_config", None)
+        if db_cfg is not None:
+            snapshot = collection_status.local_snapshot(db_cfg, include_sources=False) or {}
+    except Exception as exc:
+        issues.append({"severity": "info", "title": "Live listener snapshot unavailable", "detail": str(exc)})
+
+    app_cfg = {}
+    try:
+        rows = conn.execute(
+            "SELECT key, value FROM app_config WHERE key IN (?, ?, ?, ?)",
+            ("listener_status", "detection_queue_state", "detection_last_error", "ingest_health"),
+        ).fetchall()
+        for r in rows:
+            app_cfg[r["key"]] = r["value"]
+    except Exception:
+        pass
+
+    listener = {}
+    if app_cfg.get("listener_status"):
+        try:
+            obj = json.loads(app_cfg["listener_status"])
+            if isinstance(obj, dict):
+                listener = obj
+        except ValueError:
+            listener = {}
+
+    merged = dict(listener)
+    if isinstance(snapshot, dict):
+        merged.update({k: v for k, v in snapshot.items() if v is not None})
+
+    event_work = merged.get("event_work") if isinstance(merged.get("event_work"), dict) else {}
+    journal = merged.get("journal") if isinstance(merged.get("journal"), dict) else {}
+    det_workers = merged.get("detection_workers")
+    det_alive = merged.get("detection_workers_alive")
+    retrying = event_work.get("retrying") or 0
+    pending = event_work.get("pending") or event_work.get("queued") or 0
+    blocked_sources = journal.get("blocked_sources") or 0
+    worker_errors = merged.get("worker_errors") or 0
+    dropped = merged.get("dropped_events") or 0
+    failed = merged.get("failed_events") or 0
+
+    if isinstance(det_workers, int) and isinstance(det_alive, int) and det_alive < det_workers:
+        issues.append({
+            "severity": "critical",
+            "title": "Detection worker(s) down",
+            "detail": f"{det_alive} of {det_workers} detection workers alive.",
+        })
+    if retrying:
+        issues.append({
+            "severity": "warning",
+            "title": "Retrying detection event batches",
+            "detail": f"{retrying} item(s) currently in retry state.",
+        })
+    if blocked_sources:
+        issues.append({
+            "severity": "warning",
+            "title": "Blocked journal source(s)",
+            "detail": f"{blocked_sources} source(s) blocked in ingest journal.",
+        })
+    if worker_errors or failed:
+        issues.append({
+            "severity": "warning",
+            "title": "Worker/processing errors recorded",
+            "detail": f"worker_errors={worker_errors}, failed_events={failed}.",
+        })
+    if dropped:
+        issues.append({
+            "severity": "warning",
+            "title": "Dropped ingest events detected",
+            "detail": f"{dropped} event(s) dropped due to queue pressure.",
+        })
+    if app_cfg.get("detection_last_error"):
+        issues.append({
+            "severity": "warning",
+            "title": "Last detection error",
+            "detail": str(app_cfg["detection_last_error"])[:240],
+        })
+
+    # Recent AI triage queue counts from alerts.ai_status (matching web_blueprints/ai.py)
+    ai_queue = {"pending": 0, "failed": 0, "processing": 0}
+    try:
+        def _ai_cnt(clause):
+            row = conn.execute("SELECT COUNT(*) AS c FROM alerts WHERE " + clause).fetchone()
+            return int((row["c"] if hasattr(row, "keys") else row[0]) or 0)
+        ai_queue["pending"] = _ai_cnt("ai_status IS NULL OR ai_status = 'pending'")
+        ai_queue["failed"] = _ai_cnt("ai_status = 'error'")
+    except Exception:
+        pass
+    if ai_queue["failed"] > 0:
+        issues.append({
+            "severity": "info",
+            "title": "Failed AI triage queue items",
+            "detail": f"{ai_queue['failed']} alert(s) failed AI triage (review on /ai).",
+        })
+
+    state = "degraded" if any(i["severity"] in ("critical", "warning") for i in issues) else "healthy"
+    return {
+        "state": state,
+        "issue_count": len(issues),
+        "issues": issues,
+        "detection_workers": det_workers,
+        "detection_workers_alive": det_alive,
+        "queue_depth": merged.get("queue_depth", 0),
+        "queue_capacity": merged.get("queue_capacity"),
+        "pending_work": pending,
+        "retrying_work": retrying,
+        "blocked_sources": blocked_sources,
+        "dropped_events": dropped,
+        "failed_events": failed,
+        "worker_errors": worker_errors,
+        "ai_queue": ai_queue,
+    }
+
+
+@bp.get("/detection-queue")
+def detection_queue_page():
+    conn = _svc.get_conn()
+    try:
+        data = _build_detection_queue_issues(conn)
+    finally:
+        conn.close()
+    return render_template("detection_queue.html", q=data)
+
+
+@bp.get("/api/detection/queue-issues")
+def detection_queue_issues_api():
+    conn = _svc.get_conn()
+    try:
+        return jsonify(_build_detection_queue_issues(conn))
+    finally:
+        conn.close()
+
+
+def _build_worker_capacity():
+    """Return host capacity scan, recommended worker sizing, and configured settings."""
+    import capacity
+    scan = {}
+    rec = {}
+    configured = {}
+    error = None
+    raw_cfg = getattr(_svc, "db_config", None)
+    try:
+        db_cfg = raw_cfg() if callable(raw_cfg) else (raw_cfg or {})
+    except Exception as exc:
+        db_cfg = {}
+        error = str(exc)
+    if error is None:
+        try:
+            scan = capacity.scan(db_config=db_cfg) or {}
+            rec = capacity.recommend(scan) or {}
+        except Exception as exc:
+            error = str(exc)
+
+    if error is None:
+        try:
+            raw_ing = capacity.ingest_settings(db_cfg, scan_result=scan or None) if hasattr(capacity, "ingest_settings") else {}
+            configured = {
+                k: raw_ing[k]
+                for k in ("processes", "threads", "queue_size", "udp_buffer_kb", "mode")
+                if k in raw_ing
+            }
+        except Exception as exc:
+            configured = {}
+            error = error or str(exc)
+
+    cfg_proc = configured.get("processes")
+    rec_proc = rec.get("processes")
+    if error:
+        status = "unknown"
+        advice = f"Capacity scan failed: {error}"
+    else:
+        status = "ok"
+        advice = "Current worker configuration is within host headroom."
+        if isinstance(cfg_proc, int) and isinstance(rec_proc, int):
+            if cfg_proc > rec_proc:
+                status = "watch"
+                advice = f"Configured ingest processes ({cfg_proc}) exceed recommended ({rec_proc}); watch RAM/CPU headroom."
+            elif cfg_proc < rec_proc and rec_proc > 1:
+                status = "scale_up"
+                advice = f"Host has headroom to scale ingest processes from {cfg_proc} up to {rec_proc} (edit in /setup and restart mini-siem-listener)."
+
+    return {
+        "status": status,
+        "advice": advice,
+        "error": error,
+        "scan": scan,
+        "recommended": rec,
+        "configured": configured,
+    }
+
+
+@bp.get("/worker-capacity")
+def worker_capacity_page():
+    return render_template("worker_capacity.html", cap=_build_worker_capacity())
+
+
+@bp.get("/api/detection/worker-capacity")
+def worker_capacity_api():
+    return jsonify(_build_worker_capacity())

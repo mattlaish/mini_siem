@@ -139,6 +139,7 @@
     $('executionRule').hidden=r.kind!=='match';
     $('executionRule').open=Boolean(r.execution);
     $('ruleExecutionJSON').value=r.execution?JSON.stringify(r.execution,null,2):'';
+    initMdBuilders(r);
     if(r.kind==='match')(r.conditions||[]).forEach(condition);
     $('ruleEditor').hidden=false;$('ruleEditor').scrollIntoView({behavior:'smooth'});
   }
@@ -207,12 +208,21 @@
     $('ruleForm').onsubmit=e=>{
       e.preventDefault();
       const r=config.rules[editingRule.i],f=e.target;
-      const rawPredicate=$('advancedPredicate').value.trim();
+      let rawPredicate=$('advancedPredicate').value.trim();
+      let rawExecution=$('ruleExecutionJSON').value.trim();
+      if(r.kind==='match'){
+        const builtExec=collectMdExecution();
+        if(builtExec===false)return;
+        if(builtExec!==null){rawExecution=builtExec;$('ruleExecutionJSON').value=builtExec;}
+        const builtPred=collectMdPredicate();
+        if(builtPred===false)return;
+        if(builtPred!==null){rawPredicate=builtPred;$('advancedPredicate').value=builtPred;}
+      }
       let predicate;
       let exclusions;
       let execution;
-      if(r.kind==='match' && $('ruleExecutionJSON').value.trim()){
-        try { execution=JSON.parse($('ruleExecutionJSON').value); }
+      if(r.kind==='match' && rawExecution){
+        try { execution=JSON.parse(rawExecution); }
         catch { MS.toast('Enter valid execution JSON.', 'error');return; }
         if(!execution||Array.isArray(execution)||typeof execution!=='object'){
           MS.toast('Execution settings must be a JSON object.', 'error');return;
@@ -314,4 +324,167 @@
     if(q.get('sample_alert')&&$('simulationEvent')){const ctx=await api('/api/alerts/'+encodeURIComponent(q.get('sample_alert'))+'/context');if(ctx.sample)$('simulationEvent').value=ctx.sample;else $('simulationSummary').textContent='Sample preview unavailable. Open the original evidence and paste a sample.';const i=config.rules.findIndex(r=>r.id===ctx.rule_id);if(i>=0)editRule(i);status('Alert #'+ctx.alert_id+' sample loaded. Testing does not save events or settings.');}
     if($('telemetryRows'))return Promise.all([telemetry(),unprofiled()]);if($('nearMissRows'))return nearMisses();
   }).catch(e=>status(e.message,true));
+
+  // --- Feature A: Managed Detection visual rule & predicate builders (EH-SIEM style) ---
+  const MD_OPS=[
+    ['eq','is'],
+    ['ne','is not'],
+    ['in','is one of (comma-separated)'],
+    ['contains','contains'],
+    ['starts_with','starts with'],
+    ['gt','>'],
+    ['gte','≥'],
+    ['lt','<'],
+    ['lte','≤'],
+    ['exists','exists (true/false)']
+  ];
+  let mdPredEditable=false, mdPredDirty=false, mdExecDirty=false;
+  function mdSelectedMode(){
+    const el=document.querySelector('input[name="mdExecMode"]:checked');
+    return el?el.value:'single';
+  }
+  function syncMdModeVisibility(){
+    const mode=mdSelectedMode();
+    if($('mdThresholdFields'))$('mdThresholdFields').hidden=mode!=='threshold';
+    if($('mdAbsenceFields'))$('mdAbsenceFields').hidden=mode!=='absence';
+    if(mode==='sequence'&&$('executionRule'))$('executionRule').open=true;
+  }
+  function renderMdPredRows(items=[]){
+    const host=$('mdPredRows');if(!host)return;
+    host.replaceChildren();
+    for(let i=0;i<6;i++){
+      const item=items[i]||{field:'',op:'eq',value:''};
+      const row=document.createElement('div');
+      row.style.cssText='display:grid;grid-template-columns:1.2fr 1fr 1.4fr;gap:6px;align-items:center;';
+      row.dataset.mdRow='1';
+      const field=document.createElement('input');
+      field.type='text';field.dataset.key='field';field.placeholder='Field (e.g. source.ip)';
+      field.setAttribute('list','conditionFieldList');field.value=item.field||'';field.disabled=!editable;
+      const op=document.createElement('select');
+      op.dataset.key='op';op.disabled=!editable;
+      MD_OPS.forEach(([v,lbl])=>{const o=text('option',lbl);o.value=v;op.append(o);});
+      op.value=MD_OPS.some(([v])=>v===item.op)?item.op:'eq';
+      const val=document.createElement('input');
+      val.type='text';val.dataset.key='value';val.placeholder='Value';val.disabled=!editable;
+      val.value=Array.isArray(item.value)?item.value.join(', '):(item.value===undefined||item.value===null?'':String(item.value));
+      [field,op,val].forEach(el=>el.addEventListener('input',()=>{mdPredDirty=true;editorDirty=true;changeSummary();}));
+      op.addEventListener('change',()=>{mdPredDirty=true;editorDirty=true;changeSummary();});
+      row.append(field,op,val);
+      host.append(row);
+    }
+  }
+  function initMdBuilders(r){
+    const isMatch=r.kind==='match';
+    mdPredEditable=false;mdPredDirty=false;mdExecDirty=false;
+    if($('mdModePanel'))$('mdModePanel').hidden=!isMatch;
+    if($('mdPredicateBuilder'))$('mdPredicateBuilder').hidden=!isMatch;
+    if(!isMatch)return;
+    const exec=r.execution&&typeof r.execution==='object'?r.execution:null;
+    const mode=exec&&['threshold','absence','sequence'].includes(exec.mode)?exec.mode:'single';
+    document.querySelectorAll('input[name="mdExecMode"]').forEach(el=>{
+      el.checked=el.value===mode;
+      el.disabled=!editable;
+      el.onchange=()=>{mdExecDirty=true;editorDirty=true;syncMdModeVisibility();changeSummary();};
+    });
+    if($('mdThresholdCount'))$('mdThresholdCount').value=exec?.count ?? 5;
+    if($('mdThresholdSeconds'))$('mdThresholdSeconds').value=exec?.seconds ?? 300;
+    if($('mdThresholdGroup'))$('mdThresholdGroup').value=Array.isArray(exec?.group_fields)?exec.group_fields.join(', '):'';
+    if($('mdAbsenceSeconds'))$('mdAbsenceSeconds').value=exec?.seconds ?? 600;
+    if($('mdAbsenceTargets'))$('mdAbsenceTargets').value=Array.isArray(exec?.targets)
+      ? exec.targets.map(t=>typeof t==='string'?t:[t.source,t.host].filter(Boolean).join(' | ')).join('\n')
+      : '';
+    ['mdThresholdCount','mdThresholdSeconds','mdThresholdGroup','mdAbsenceSeconds','mdAbsenceTargets'].forEach(id=>{
+      const el=$(id);if(!el)return;
+      el.disabled=!editable;
+      el.oninput=()=>{mdExecDirty=true;editorDirty=true;changeSummary();};
+    });
+    if($('ruleExecutionJSON'))$('ruleExecutionJSON').oninput=()=>{mdExecDirty=false;};
+    syncMdModeVisibility();
+    // Visual predicate builder supports empty or flat all/any (up to 6 leaves).
+    const pred=r.predicate;
+    let flat=null, combine='all';
+    if(!pred){flat=[];}
+    else if(pred && typeof pred==='object' && Array.isArray(pred.all) && Object.keys(pred).length===1 && pred.all.length<=6 && pred.all.every(c=>c&&typeof c==='object'&&'field'in c&&'op'in c)){
+      flat=pred.all;combine='all';
+    }else if(pred && typeof pred==='object' && Array.isArray(pred.any) && Object.keys(pred).length===1 && pred.any.length<=6 && pred.any.every(c=>c&&typeof c==='object'&&'field'in c&&'op'in c)){
+      flat=pred.any;combine='any';
+    }else if(pred && typeof pred==='object' && 'field'in pred && 'op'in pred && Object.keys(pred).length===3){
+      flat=[pred];combine='all';
+    }
+    if(flat!==null){
+      mdPredEditable=true;
+      $('mdPredicateBuilder').hidden=false;
+      if($('mdPredCombine')){$('mdPredCombine').value=combine;$('mdPredCombine').disabled=!editable;$('mdPredCombine').onchange=()=>{mdPredDirty=true;editorDirty=true;changeSummary();};}
+      renderMdPredRows(flat);
+    }else{
+      mdPredEditable=false;
+      $('mdPredicateBuilder').hidden=true;
+      $('advancedRule').open=true;
+    }
+    if($('advancedPredicate'))$('advancedPredicate').oninput=()=>{mdPredDirty=false;};
+  }
+  function collectMdExecution(){
+    if(!mdExecDirty)return null;
+    const mode=mdSelectedMode();
+    if(mode==='sequence')return null;
+    if(mode==='single')return '';
+    if(mode==='threshold'){
+      const count=Number($('mdThresholdCount').value);
+      const seconds=Number($('mdThresholdSeconds').value);
+      const group_fields=csv($('mdThresholdGroup').value);
+      if(!Number.isInteger(count)||count<2||count>1000){MS.toast('Threshold count must be 2–1000.','error');return false;}
+      if(!Number.isInteger(seconds)||seconds<1||seconds>86400){MS.toast('Threshold seconds must be 1–86400.','error');return false;}
+      if(!group_fields.length){MS.toast('Provide at least one group-by field for threshold mode.','error');return false;}
+      return JSON.stringify({mode:'threshold',count,seconds,group_fields},null,2);
+    }
+    if(mode==='absence'){
+      const seconds=Number($('mdAbsenceSeconds').value);
+      if(!Number.isInteger(seconds)||seconds<1||seconds>86400){MS.toast('Absence timeout must be 1–86400 seconds.','error');return false;}
+      const lines=($('mdAbsenceTargets').value||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      const targets=lines.map(line=>{
+        const parts=line.split('|').map(s=>s.trim()).filter(Boolean);
+        return parts.length>=2?{source:parts[0],host:parts[1]}:{source:parts[0]};
+      });
+      if(!targets.length){MS.toast('Provide at least one expected target for absence mode.','error');return false;}
+      return JSON.stringify({mode:'absence',seconds,targets},null,2);
+    }
+    return null;
+  }
+  function coerceMdVal(op,raw){
+    if(op==='exists'){
+      const low=raw.trim().toLowerCase();
+      if(low==='true'||low==='1'||low==='yes')return true;
+      if(low==='false'||low==='0'||low==='no')return false;
+      throw new Error('exists value must be true or false');
+    }
+    if(op==='in'){
+      const arr=csv(raw);
+      if(!arr.length)throw new Error('in operator needs at least one comma-separated value');
+      return arr;
+    }
+    if(['gt','gte','lt','lte'].includes(op)){
+      const n=Number(raw);
+      if(raw.trim()===''||!Number.isFinite(n))throw new Error(op+' requires a numeric value');
+      return n;
+    }
+    return raw;
+  }
+  function collectMdPredicate(){
+    if(!mdPredEditable||!mdPredDirty)return null;
+    const rows=[...$('mdPredRows').querySelectorAll('[data-md-row="1"]')];
+    const items=[];
+    try{
+      for(const row of rows){
+        const field=row.querySelector('[data-key="field"]').value.trim();
+        const op=row.querySelector('[data-key="op"]').value;
+        const raw=row.querySelector('[data-key="value"]').value.trim();
+        if(!field&&!raw)continue;
+        if(!field){throw new Error('Condition row has a value but no field name.');}
+        items.push({field,op,value:coerceMdVal(op,raw)});
+      }
+    }catch(err){MS.toast(err.message,'error');return false;}
+    if(!items.length)return '';
+    const combine=$('mdPredCombine').value==='any'?'any':'all';
+    return JSON.stringify({[combine]:items},null,2);
+  }
 })();

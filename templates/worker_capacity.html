@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Worker Capacity · mini SIEM{% endblock %}
+{% block content %}
+<div class="page">
+  <div class="page-head">
+    <h1>Worker Capacity</h1>
+    <p class="sub">Host CPU/memory headroom compared with configured ingest & detection workers. Edit worker counts in <a href="/setup">Settings</a> and restart <code>mini-siem-listener</code> to apply.</p>
+  </div>
+
+  <div class="panel">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      <h2 style="margin:0;">Recommendation</h2>
+      <span style="font-size:12px;padding:2px 9px;border-radius:999px;color:#fff;background:{{ '#b45309' if cap.status == 'watch' else ('#2563eb' if cap.status == 'scale_up' else '#15803d') }};">{{ cap.status|upper }}</span>
+    </div>
+    <p style="margin-top:8px;">{{ cap.advice }}</p>
+    {% if cap.error %}
+    <p class="err">Capacity scan error: {{ cap.error }}</p>
+    {% endif %}
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
+    <div class="panel" style="margin:0;">
+      <h2>Configured settings</h2>
+      {% if cap.configured %}
+      <table>
+        <tbody>
+        {% for k, v in cap.configured.items() %}
+          <tr><td><code>{{ k }}</code></td><td><strong>{{ v }}</strong></td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted">No explicit ingest settings loaded.</p>
+      {% endif %}
+    </div>
+
+    <div class="panel" style="margin:0;">
+      <h2>Recommended sizing</h2>
+      {% if cap.recommended %}
+      <table>
+        <tbody>
+        {% for k, v in cap.recommended.items() %}
+          {% if v is not mapping and v is not sequence or v is string %}
+          <tr><td><code>{{ k }}</code></td><td><strong>{{ v }}</strong></td></tr>
+          {% endif %}
+        {% endfor %}
+        </tbody>
+      </table>
+      {% if cap.recommended.reasons %}
+      <ul style="margin:8px 0 0 18px;font-size:13px;">
+        {% for reason in cap.recommended.reasons %}
+        <li>{{ reason }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% else %}
+      <p class="muted">No recommendation available.</p>
+      {% endif %}
+    </div>
+
+    <div class="panel" style="margin:0;">
+      <h2>Host scan</h2>
+      {% if cap.scan %}
+      <table>
+        <tbody>
+        {% for k, v in cap.scan.items() %}
+          {% if v is not mapping and v is not sequence or v is string %}
+          <tr><td><code>{{ k }}</code></td><td><strong>{{ v }}</strong></td></tr>
+          {% endif %}
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted">Host scan unavailable.</p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

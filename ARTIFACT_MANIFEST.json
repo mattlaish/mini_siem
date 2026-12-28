@@ -144,8 +144,8 @@
     },
     {
       "path": "auth.py",
-      "size": 19075,
-      "sha256": "ed48a12e34a310a96f870910b913c74236f320d1ad189c7593398e04255a97bd"
+      "size": 19858,
+      "sha256": "c2a6b034d54b560d571cad41befe8ef2858e6fad7d15fca8a6d28316060c2391"
     },
     {
       "path": "backup_restore.py",

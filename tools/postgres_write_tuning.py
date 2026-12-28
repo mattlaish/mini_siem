@@ -38,6 +38,11 @@ GIB = 1024 ** 3
 UNIT_BYTES = {"B": 1, "kB": 1024, "8kB": 8192, "16kB": 16384, "32kB": 32768, "MB": 1024 ** 2,
               "GB": GIB, "TB": 1024 ** 4}
 MEMORY_SETTINGS = ("shared_buffers", "wal_buffers", "max_wal_size", "min_wal_size")
+STORAGE_SETTINGS = ("random_page_cost", "effective_io_concurrency")
+STORAGE_PROFILES = {
+    "hdd": {"random_page_cost": "3.0", "effective_io_concurrency": "4"},
+    "ssd": {"random_page_cost": "1.1", "effective_io_concurrency": "200"},
+}
 SETTINGS = MEMORY_SETTINGS + ("checkpoint_timeout", "wal_compression")
 CHECKPOINT_TIMEOUT_SECONDS = 1800
 # (minimum GiB of usable memory, shared_buffers, wal_buffers, max_wal_size)
@@ -87,12 +92,17 @@ def _compression_choice(enumvals):
     return "on"                                  # PostgreSQL 14 and older: boolean
 
 
-def plan(current, memory_bytes):
-    """Changes needed to reach the targets without lowering anything.
+def plan(current, memory_bytes, storage_profile=None):
+    """Changes needed to reach the targets without lowering memory/WAL settings.
 
     ``current`` maps setting name -> pg_settings row (setting, unit, enumvals).
+    When ``storage_profile`` is ``"hdd"`` or ``"ssd"``, ``random_page_cost`` and
+    ``effective_io_concurrency`` are aligned to that storage class (so a wrong
+    SSD value on an HDD is corrected instead of kept).
     Returns {"changes": [{name, from, to}], "kept": [{name, value, reason}]}.
     """
+    if storage_profile is not None and storage_profile not in STORAGE_PROFILES:
+        raise ValueError(f"unknown storage profile: {storage_profile!r}")
     goal = targets(memory_bytes)
     changes, kept = [], []
     for name in MEMORY_SETTINGS:
@@ -114,6 +124,20 @@ def plan(current, memory_bytes):
         changes.append({"name": "wal_compression", "from": "off", "to": _compression_choice(row.get("enumvals"))})
     else:
         kept.append({"name": "wal_compression", "value": row["setting"], "reason": "already enabled"})
+    if storage_profile:
+        for name, want in STORAGE_PROFILES[storage_profile].items():
+            row = current.get(name)
+            if not row:
+                continue
+            have = str(row.get("file_setting") or row["setting"])
+            try:
+                matches = float(have) == float(want)
+            except ValueError:
+                matches = have == want
+            if not matches:
+                changes.append({"name": name, "from": have, "to": want})
+            else:
+                kept.append({"name": name, "value": have, "reason": f"already matched {storage_profile} profile"})
     return {"targets": goal, "changes": changes, "kept": kept}
 
 
@@ -150,8 +174,9 @@ class Server:
         except (RuntimeError, OSError, subprocess.SubprocessError):
             return False
 
-    def settings(self):
-        names = ",".join(_literal(n) for n in SETTINGS)
+    def settings(self, include_storage=False):
+        wanted = SETTINGS + (STORAGE_SETTINGS if include_storage else ())
+        names = ",".join(_literal(n) for n in wanted)
         rows = self.psql("SELECT name, setting, coalesce(unit,''), coalesce(array_to_string(enumvals, ','), ''), "
                          "pending_restart FROM pg_settings WHERE name IN (" + names + ");")
         current = {r[0]: {"name": r[0], "setting": r[1], "unit": r[2] or None,
@@ -254,16 +279,19 @@ def host_memory():
     raise RuntimeError("MemTotal not found")
 
 
-def run(server, *, apply=False, memory_bytes=None):
+def run(server, *, apply=False, memory_bytes=None, storage_profile=None):
     memory = memory_bytes or host_memory()
     if server.memory_limit:
         memory = min(memory, server.memory_limit)
-    current = server.settings()
+    include_storage = storage_profile is not None
+    current = server.settings(include_storage=include_storage) if include_storage else server.settings()
     missing = [n for n in SETTINGS if n not in current]
     if missing:
         raise RuntimeError("settings not reported by this server: " + ", ".join(missing))
     result = {"server": {"mode": server.mode, "name": server.name}, "memory_bytes": memory,
-              **plan(current, memory), "applied": False, "backup": None, "pending_restart": [],
+              "storage_profile": storage_profile,
+              **plan(current, memory, storage_profile=storage_profile),
+              "applied": False, "backup": None, "pending_restart": [],
               "restart_command": None}
     if not apply or not result["changes"]:
         return result
@@ -271,8 +299,9 @@ def run(server, *, apply=False, memory_bytes=None):
     server.psql("".join(f"ALTER SYSTEM SET {c['name']} = {_literal(c['to'])};\n" for c in result["changes"])
                 + "SELECT pg_reload_conf();\n")
     result["applied"] = True
-    after = server.settings()
-    result["pending_restart"] = sorted(n for n in SETTINGS if after.get(n, {}).get("pending_restart"))
+    after = server.settings(include_storage=include_storage) if include_storage else server.settings()
+    tracked = SETTINGS + (STORAGE_SETTINGS if include_storage else ())
+    result["pending_restart"] = sorted(n for n in tracked if after.get(n, {}).get("pending_restart"))
     if result["pending_restart"]:
         result["restart_command"] = server.restart_hint
     return result
@@ -305,6 +334,8 @@ def main(argv=None):
                                             "(default: its POSTGRES_USER, else postgres)")
     parser.add_argument("--host", help="connect to a local server at this host/socket directory instead of detecting")
     parser.add_argument("--port", type=int, help="port for --host")
+    parser.add_argument("--storage", choices=("hdd", "ssd"),
+                        help="storage class for random_page_cost/effective_io_concurrency (hdd or ssd)")
     parser.add_argument("--memory-bytes", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--apply", action="store_true", help="apply the plan (default: show it)")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -319,7 +350,7 @@ def main(argv=None):
         if server is None:
             print(f"NOTE: no local PostgreSQL holding {dbname!r} was found; write tuning skipped.")
             return 0
-        result = run(server, apply=args.apply, memory_bytes=args.memory_bytes)
+        result = run(server, apply=args.apply, memory_bytes=args.memory_bytes, storage_profile=args.storage)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"WARNING: PostgreSQL write tuning skipped: {exc}", file=sys.stderr)
         return 1

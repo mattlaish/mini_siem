@@ -9,13 +9,31 @@
     <form id="corrPolicyForm" method="post">
       <p><label>Policy name <input name="name" required maxlength="120"></label></p>
       <p><label>Mode <select name="mode"><option value="distinct">Distinct behaviors</option><option value="combination">All selected behaviors</option><option value="mixed">Match plus rule exclusion</option></select></label>
-      <label>Group by <select name="scope">{% for scope in scopes %}<option>{{ scope }}</option>{% endfor %}</select></label>
+      <label>Group by <select name="scope">{% for scope in scopes %}<option value="{{ scope }}"{% if scope == 'any_ip' %} selected{% endif %}>{{ 'any_ip — Any IP (source or destination)' if scope == 'any_ip' else scope }}</option>{% endfor %}</select></label>
       <label>Severity <select name="severity">{% for severity in severities %}<option>{{ severity }}</option>{% endfor %}</select></label></p>
       <p><label>Window (minutes) <input type="number" name="window_minutes" value="10" min="1" max="60" required></label>
       <label>Distinct behaviors required <input type="number" name="threshold" value="2" min="2" max="32" required></label>
       <label>Cooldown (minutes) <input type="number" name="cooldown_minutes" value="10" min="1" max="1440" required></label></p>
-      <p><label>Rule IDs and behavior labels (JSON) <textarea name="members" rows="4" maxlength="4096" required placeholder='{"rule_one":"behavior-one","rule_two":"behavior-two"}'></textarea></label></p>
-      <details><summary>Available managed rules</summary><ul>{% for rule in rules %}<li>{{ rule.name }} · <code>{{ rule.id }}</code></li>{% endfor %}</ul></details>
+      <fieldset style="border:1px solid var(--line);border-radius:6px;padding:12px;margin:10px 0;">
+        <legend style="font-weight:600;padding:0 6px;">Included managed rules &amp; behavior labels (<span id="corrSelectedCount">0</span> selected)</legend>
+        {% if rules %}
+        <div id="corrMemberRows" style="display:grid;gap:6px;">
+          {% for rule in rules %}
+          <div data-corr-row="1" data-rule-id="{{ rule.id }}" style="display:grid;grid-template-columns:auto 1.5fr 1fr;gap:8px;align-items:center;">
+            <input type="checkbox" class="corr-rule-check" aria-label="Include {{ rule.name }}">
+            <span><strong>{{ rule.name }}</strong> <code style="font-size:12px;color:var(--ink-soft);">{{ rule.id }}</code></span>
+            <input type="text" class="corr-rule-label" maxlength="64" value="{{ rule.id }}" placeholder="behavior label">
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p style="color:var(--ink-soft);font-size:13px;">No active managed rules available. Enable a custom match rule in Detection Rules first.</p>
+        {% endif %}
+      </fieldset>
+      <details style="margin-bottom:10px;"><summary>Advanced JSON override (optional)</summary>
+        <p style="color:var(--ink-soft);font-size:12.5px;">If non-empty, this JSON replaces the checkboxes above.</p>
+        <label>Rule IDs and behavior labels (JSON) <textarea name="members" rows="4" maxlength="4096" placeholder='{"rule_one":"behavior-one","rule_two":"behavior-two"}'></textarea></label>
+      </details>
       <button type="submit">Save disabled policy</button>
     </form>
     {% endif %}
@@ -57,12 +75,34 @@ if (policyForm) {
   policyForm.addEventListener('submit', event => {
     event.preventDefault();
     const body = Object.fromEntries(new FormData(policyForm));
-    try { body.members = JSON.parse(body.members); }
-    catch { status.textContent = 'Enter a JSON object with rule IDs and behavior labels.'; return; }
+    const rawMembers = (body.members || '').trim();
+    if (rawMembers) {
+      try { body.members = JSON.parse(rawMembers); }
+      catch { status.textContent = 'Enter a JSON object with rule IDs and behavior labels.'; return; }
+    } else {
+      const picked = {};
+      document.querySelectorAll('#corrMemberRows [data-corr-row="1"]').forEach(row => {
+        if (!row.querySelector('.corr-rule-check').checked) return;
+        const rid = row.dataset.ruleId;
+        const lbl = (row.querySelector('.corr-rule-label').value || '').trim() || rid;
+        picked[rid] = lbl;
+      });
+      if (Object.keys(picked).length < 2) {
+        status.textContent = 'Select at least 2 managed rules (or enter Advanced JSON).';
+        return;
+      }
+      body.members = picked;
+    }
     for (const key of ['window_minutes', 'cooldown_minutes', 'threshold']) body[key] = Number(body[key]);
     savePolicy(policyForm.querySelector('button'), '/api/detection/correlation-policies', 'POST', body);
   });
-  document.querySelectorAll('[data-policy]').forEach(button => button.addEventListener('click', () => {
+  const corrCount = document.getElementById('corrSelectedCount');
+  const syncCorrCount = () => {
+    if (corrCount) corrCount.textContent = String(document.querySelectorAll('.corr-rule-check:checked').length);
+  };
+  document.querySelectorAll('.corr-rule-check').forEach(cb => cb.addEventListener('change', syncCorrCount));
+  syncCorrCount();
+    document.querySelectorAll('[data-policy]').forEach(button => button.addEventListener('click', () => {
     const enabled = button.dataset.enable === 'yes';
     if (!enabled && !confirm('Retire this policy? Create a new policy to enable it again.')) return;
     savePolicy(button, '/api/detection/correlation-policies/' + button.dataset.policy, 'PUT', {enabled});

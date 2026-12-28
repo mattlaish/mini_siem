@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Telemetry Health — mini-SIEM{% endblock %}
+{% block page_title %}Telemetry Health{% endblock %}
+{% block head %}
+<style>
+  .td-wrap{max-width:1200px;margin:24px auto;padding:0 20px}
+  .td-panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+  .td-panel h2{margin:0 0 8px;font-size:16px}
+  .td-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
+  .td-stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .td-stat .num{font-size:24px;font-weight:700}
+  .td-stat .lbl{font-size:11px;font-family:var(--mono);text-transform:uppercase;color:var(--ink-soft)}
+  .td-muted{color:var(--ink-soft);font-size:13px;line-height:1.5}
+  .td-item{border:1px solid var(--line);border-radius:8px;padding:12px;margin:8px 0}
+  .td-table{width:100%;border-collapse:collapse;font-size:13px}
+  .td-table th,.td-table td{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  .td-table th{font-size:11px;font-family:var(--mono);text-transform:uppercase;color:var(--ink-soft)}
+  .td-links{display:flex;gap:12px;flex-wrap:wrap;font-size:13px}
+</style>
+{% endblock %}
+{% block content %}
+<div class="td-wrap">
+  <div class="td-panel" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+    <div>
+      <h2>Telemetry Health &amp; Diagnostics</h2>
+      <p class="td-muted" style="margin:0;">Read-only view of expected log delivery, unprofiled Windows hosts, and source parser mappings. No full-table log scans are performed.</p>
+    </div>
+    <div class="td-links">
+      <a href="/attack-coverage">ATT&amp;CK Coverage</a>
+      <a href="/execution-windows">Approved Hours</a>
+      <a href="/sources">Log sources</a>
+      <a href="/health">System Health</a>
+    </div>
+  </div>
+
+  <div class="td-stats">
+    <div class="td-stat"><div class="num">{{ diag.summary.needs_attention }}</div><div class="lbl">Needs attention</div></div>
+    <div class="td-stat"><div class="num">{{ diag.summary.stale_or_silent }}</div><div class="lbl">Stale / silent checks</div></div>
+    <div class="td-stat"><div class="num">{{ diag.summary.unprofiled_hosts }}</div><div class="lbl">Unprofiled hosts</div></div>
+    <div class="td-stat"><div class="num">{{ diag.summary.enabled_profiles }} / {{ diag.summary.source_profiles }}</div><div class="lbl">Source profiles</div></div>
+  </div>
+
+  <section class="td-panel">
+    <h2>Needs attention</h2>
+    {% if diag.needs_attention %}
+      {% for item in diag.needs_attention %}
+      <article class="td-item">
+        <strong>{{ item.stage }} — {{ item.title }}</strong> ({{ item.count }})
+        <p class="td-muted" style="margin:4px 0;">{{ item.evidence }}</p>
+        <p style="margin:4px 0;"><b>Recommended action:</b> {{ item.action }}</p>
+      </article>
+      {% endfor %}
+    {% else %}
+      <p class="td-muted">No silent monitors, unprofiled Windows hosts, or unmapped active source profiles detected.</p>
+    {% endif %}
+  </section>
+
+  <section class="td-panel">
+    <h2>Condition &amp; gap diagnostics</h2>
+    <p class="td-muted">Use these stages when an expected rule or alert is silent: <b>Collection gap</b> (host or collector did not generate/read the event), <b>Transport gap</b> (event did not reach mini-SIEM), and <b>Parser gap</b> (event arrived but canonical fields did not populate). Check field co-occurrence under <a href="/attack-coverage">ATT&amp;CK Coverage</a>.</p>
+  </section>
+
+  <section class="td-panel">
+    <h2>Source inventory (configured profiles)</h2>
+    <table class="td-table">
+      <thead><tr><th>Profile</th><th>Match</th><th>Enabled</th><th>Mapped fields</th><th>Priority</th></tr></thead>
+      <tbody>
+        {% for p in diag.profiles %}
+        <tr>
+          <td><a href="/telemetry-diagnostics?source={{ p.id }}">{{ p.name }}</a></td>
+          <td class="mono">{{ p.match_type }}: {{ p.match_value }}</td>
+          <td>{{ 'Yes' if p.enabled else 'No' }}</td>
+          <td>{{ p.mapped_fields|join(', ') if p.mapped_fields else '—' }}</td>
+          <td>{{ p.priority }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="td-muted">No source profiles configured yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  {% if diag.stale_hosts %}
+  <section class="td-panel">
+    <h2>Stale or silent telemetry checks</h2>
+    <table class="td-table">
+      <thead><tr><th>Target</th><th>Status</th><th>Last received</th><th>Last checked</th></tr></thead>
+      <tbody>
+        {% for h in diag.stale_hosts %}
+        <tr><td>{{ h.label }}</td><td>{{ h.status }}</td><td class="mono">{{ h.last_received_at or '—' }}</td><td class="mono">{{ h.checked_at or '—' }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% if diag.unprofiled_hosts %}
+  <section class="td-panel">
+    <h2>Windows hosts without a profile</h2>
+    <p class="td-muted">Add these hosts in <a href="/execution-windows">Approved Hours</a> so host roles, timezones, and exceptions apply.</p>
+    <table class="td-table">
+      <thead><tr><th>Hostname</th><th>Last seen</th><th>Sources</th></tr></thead>
+      <tbody>
+        {% for h in diag.unprofiled_hosts %}
+        <tr><td class="mono">{{ h.hostname }}</td><td class="mono">{{ h.last_seen or '—' }}</td><td>{{ (h.sources or [])|join(', ') }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

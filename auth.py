@@ -353,7 +353,7 @@ def make_guard(app):
             soc = {"api_alert_workflow_update", "api_alert_workflow_bulk", "ai_api.api_ai_triage", "ai_api.api_ai_chat",
                    "entities.set_label", "entities.delete_label",
                    "reports_api.run", "api_iocs_create", "api_iocs_import", "api_iocs_update",
-                   "api_norm_columns_set", "ioc_feeds_api.fetch_feed",
+                   "api_norm_columns_set", "ioc_feeds_api.fetch_feed", "ioc_feeds_api.lookup_reputation",
                    # Persisted telemetry scans need analyst RBAC and the normal
                    # dashboard CSRF check, like other SOC write operations.
                    "detection_api.coverage_analysis"}

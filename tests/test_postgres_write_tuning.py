@@ -136,3 +136,28 @@ def test_docker_detection_picks_the_container_holding_the_database(monkeypatch):
     assert server.command[-2:] == ["-U", "paperless"]                 # the container's POSTGRES_USER
     assert server.memory_limit == 6 * GIB
     assert server.restart_hint == "docker restart -t 120 nas-paperless-db"
+
+
+def test_storage_profile_hdd_corrects_ssd_values():
+    current = _factory_defaults()
+    current["random_page_cost"] = {"name": "random_page_cost", "setting": "1.1", "unit": None}
+    current["effective_io_concurrency"] = {"name": "effective_io_concurrency", "setting": "200", "unit": None}
+    got = _changes(tuning.plan(current, 16 * GIB, storage_profile="hdd"))
+    assert got["random_page_cost"] == "3.0"
+    assert got["effective_io_concurrency"] == "4"
+
+
+def test_storage_profile_ssd_sets_ssd_values():
+    current = _factory_defaults()
+    current["random_page_cost"] = {"name": "random_page_cost", "setting": "4", "unit": None}
+    current["effective_io_concurrency"] = {"name": "effective_io_concurrency", "setting": "1", "unit": None}
+    got = _changes(tuning.plan(current, 16 * GIB, storage_profile="ssd"))
+    assert got["random_page_cost"] == "1.1"
+    assert got["effective_io_concurrency"] == "200"
+
+
+def test_installer_prompts_for_hdd_or_ssd():
+    script = (ROOT / "install-services.sh").read_text(encoding="utf-8")
+    assert "MINISIEM_PG_STORAGE" in script
+    assert "HDD / RAID 0" in script and "SSD / NVMe" in script
+    assert "--storage" in script
