@@ -1,5 +1,39 @@
 # AI Handover Prompt - mini-SIEM
 
+## Review fixes for the 2026-12-28 source update (cloud session, branch claude/test-onxon1)
+
+Revision 3 of the supplied source (AI profiles/Gemini/egress approval, IOC
+reputation, threat-intel overview, Telemetry Health, Detection Queue, Worker
+Capacity, visual rule editor, alert-to-exclusion drafts, `any_ip`, storage
+tuning prompt) was committed unchanged first. Review confirmed its own fixes for
+profile keys, the save-time egress check, `any_ip` duplicate incidents, analyst
+reputation lookups, Worker Capacity and test isolation. Two remained:
+- **Auto-triage ignored the egress approval (`ai_worker.py`)**: the worker's
+  check read a `mode` setting that `dashboard._triage_settings` never provides,
+  so with approval `false` the real worker still sent alerts to the external
+  provider (its test passed only by supplying that setting by hand). The worker
+  now decides from the client that would send (`LLMClient.external_mode`) and
+  calls `ai_soc.external_egress_approved`, the same check the triage and chat
+  routes use (`web_blueprints/ai.egress_allowed` delegates to it). Upgraded
+  external installs with a saved key are approved once; without a key and
+  without approval nothing is sent. A blocked worker logs once and leaves alerts
+  pending.
+- **Exclusion preview returned 500 on PostgreSQL (`web_blueprints/detection.py`)**:
+  it probed a `logs.fields_json` column that does not exist; on PostgreSQL the
+  failed statement aborted the request transaction. On SQLite the probe failed
+  quietly, so "stored fields" were never used. The draft and preview now load
+  the fields stored at ingest in one query per batch through
+  `field_rows.relation()` (`log_fields`, or the JSONB view when the PostgreSQL
+  allow-list leaves rows out) and re-parse `raw` only for rows with none.
+  Stored values are capped at 300 characters (longer for script/command-line
+  fields), so a `contains` on a very long value can differ from live detection.
+- Tests: `tests/test_ai_egress_and_exclusion_preview.py` (real settings
+  builder, upgrade approval, no-key fail-closed, local not gated, routes;
+  stored vs re-parsed fields) and a PostgreSQL preview test with the allow-list
+  on in `tests/test_postgres_integration.py`. Both fail on the supplied code.
+- Owner decision kept: the installer's HDD / SSD / Skip storage prompt is
+  intended; non-interactive installs use `MINISIEM_PG_STORAGE`.
+
 ## Audit patch follow-up — 2026-12-25 (cloud session, branch claude/test-onxon1)
 
 The 2026-12-24 patch was applied unchanged (previous commit). Follow-up:

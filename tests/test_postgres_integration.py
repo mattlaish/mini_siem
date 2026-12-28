@@ -1567,3 +1567,62 @@ def test_source_names_in_log_search_and_alerts_on_postgres(pg_cfg, monkeypatch):
     s = client.get(f"/api/alerts/{alert}/summary?format=json").get_json()
     assert [(r["source"], r["name"], r["events"]) for r in s["reported_by"]] == [
         ("192.0.2.10", "Head office firewall", 2), ("192.0.2.20", "", 1)]
+
+
+def test_rule_exclusion_preview_reads_stored_fields_on_postgres(pg_cfg, monkeypatch):
+    """The preview must not abort the request transaction, and it must judge
+    events on the fields stored at ingest, including fields left out of the
+    field-row allow-list (read from the JSONB copy)."""
+    import dashboard
+    import detection
+    from listener import Storage, parse_syslog
+    from session_helpers import sign_in
+    db.initialize(pg_cfg)
+    monkeypatch.setattr(dashboard, "DB_CONFIG", pg_cfg)
+    dashboard.init_auth(None)
+    client = dashboard.app.test_client()
+    sign_in(dashboard, client)
+    headers = {"X-CSRF-Token": "t"}
+    saved = client.post("/api/field-rows", json={"enabled": True, "fields": ["act"]}, headers=headers)
+    assert saved.status_code == 200, saved.get_json()
+
+    store = Storage(db_config=pg_cfg)
+    try:
+        hit = store.insert_log(parse_syslog(
+            "<134>Dec 28 10:00:00 fw01 filter: verdict=blocked src=198.51.100.7", "198.51.100.7"))
+        miss = store.insert_log(parse_syslog(
+            "<134>Dec 28 10:00:01 fw01 filter: verdict=allowed src=198.51.100.8", "198.51.100.8"))
+        store.conn.commit()
+    finally:
+        store.close()
+    conn = db.connect(pg_cfg)
+    try:
+        # "verdict" is not on the allow-list, so it has no log_fields row.
+        assert not conn.execute("SELECT 1 FROM log_fields WHERE log_id=%s AND field='verdict'", (hit,)).fetchall()
+        alert_id = conn.insert_returning_id(
+            "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids)"
+            " VALUES(now()::text,'r_custom','high','198.51.100.7','x',?)", (str(hit),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    original = detection.load_config_or_fallback
+
+    def with_rule(c):
+        result = original(c)
+        config = dict(result[0])
+        config["rules"] = list(config.get("rules", [])) + [{
+            "id": "r_custom", "name": "Custom", "kind": "match", "enabled": True, "severity": "high",
+            "where": {"field": "source.ip", "op": "exists"}}]
+        return (config,) + tuple(result[1:])
+
+    monkeypatch.setattr(detection, "load_config_or_fallback", with_rule)
+    reply = client.post(f"/api/detection/alerts/{alert_id}/exclusion/preview", headers=headers,
+                        json={"predicate": {"field": "field.verdict", "op": "eq", "value": "blocked"}, "hours": 24})
+    assert reply.status_code == 200, reply.get_data(as_text=True)[:500]
+    body = reply.get_json()
+    assert body["evidence_matched"] == 1 and body["recent_matched"] == 1
+    assert [s["id"] for s in body["samples"]] == [hit]
+    assert miss not in [s["id"] for s in body["samples"]]
+    draft = client.get(f"/api/detection/alerts/{alert_id}/exclusion-draft")
+    assert draft.status_code == 200 and draft.get_json()["eligible"] is True

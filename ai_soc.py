@@ -52,6 +52,29 @@ REDACTION_POLICIES = {"none", "identifiers", "strict"}
 
 import outbound
 
+EGRESS_APPROVED_KEY = "ai_egress_approved"
+
+
+def external_egress_approved(conn, has_saved_key):
+    """Whether alert data may be sent to an external AI provider.
+
+    Fails closed: only an explicit 'true' row allows it. Installs that were
+    already sending externally before the approval existed (an external
+    provider with a saved key and no row yet) are recorded as approved once,
+    so upgrading does not silently stop their triage. The caller commits.
+    """
+    row = conn.execute("SELECT value FROM app_config WHERE key=?", (EGRESS_APPROVED_KEY,)).fetchone()
+    value = (row["value"] if hasattr(row, "keys") else row[0]) if row else None
+    if value is not None:
+        return value == "true"
+    if not has_saved_key:
+        return False
+    conn.execute(
+        "INSERT INTO app_config(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+        (EGRESS_APPROVED_KEY, "true"),
+    )
+    return True
+
 
 def _is_loopback_host(host: str) -> bool:
     host = (host or "").strip().lower().strip("[]")
@@ -196,8 +219,8 @@ class LLMClient:
                  allow_insecure_loopback_external: bool = False):
         base = (base_url or "").strip().rstrip("/")
         explicit_style = (api_style or "auto").strip().lower()
-        if explicit_style not in {"auto", "responses", "chat_completions"}:
-            raise ValueError("api_style must be auto, responses, or chat_completions")
+        if explicit_style not in {"auto", "responses", "chat_completions", "gemini"}:
+            raise ValueError("api_style must be auto, responses, chat_completions, or gemini")
 
         if base.endswith("/chat/completions"):
             inferred = "chat_completions"
@@ -211,7 +234,12 @@ class LLMClient:
 
         if explicit_style == "auto":
             host = (urllib.parse.urlparse(root).hostname or "").lower()
-            style = inferred or ("responses" if host == "api.openai.com" else "chat_completions")
+            if host == "generativelanguage.googleapis.com":
+                style = "gemini"
+            elif host == "api.openai.com":
+                style = inferred or "responses"
+            else:
+                style = inferred or "chat_completions"
         else:
             style = explicit_style
 
@@ -226,7 +254,18 @@ class LLMClient:
 
         self.base_url = root.rstrip("/")
         self.api_style = style
-        self.endpoint = self.base_url + ("/responses" if style == "responses" else "/chat/completions")
+        if style == "gemini":
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", (model or "").strip()):
+                raise ValueError("Gemini model name must not contain colons, spaces, or path separators")
+            g_base = self.base_url or "https://generativelanguage.googleapis.com/v1beta"
+            if g_base.endswith(":generateContent"):
+                self.endpoint = g_base
+            else:
+                if not g_base.endswith("/v1beta") and not g_base.endswith("/v1"):
+                    g_base = g_base + "/v1beta"
+                self.endpoint = f"{g_base}/models/{model.strip()}:generateContent"
+        else:
+            self.endpoint = self.base_url + ("/responses" if style == "responses" else "/chat/completions")
         self.model = model
         self.api_key = (api_key or "").strip()
         self.redaction_policy = policy
@@ -244,6 +283,31 @@ class LLMClient:
         )
 
     def _payload(self, messages, temperature: float, max_tokens: int):
+        if self.api_style == "gemini":
+            sys_parts = []
+            contents = []
+            for msg in messages:
+                role = str(msg.get("role") or "user")
+                content = str(msg.get("content") or "")
+                if role in {"system", "developer"}:
+                    if content:
+                        sys_parts.append({"text": content})
+                    continue
+                g_role = "model" if role == "assistant" else "user"
+                contents.append({"role": g_role, "parts": [{"text": content}]})
+            if not contents:
+                contents.append({"role": "user", "parts": [{"text": ""}]})
+            payload = {
+                "contents": contents,
+                "generationConfig": {
+                    "candidateCount": 1,
+                    "maxOutputTokens": int(max_tokens),
+                    "temperature": float(temperature),
+                },
+            }
+            if sys_parts:
+                payload["systemInstruction"] = {"parts": sys_parts}
+            return payload
         if self.api_style == "responses":
             instructions = []
             input_items = []
@@ -310,6 +374,16 @@ class LLMClient:
                             parts.append(str(refusal))
             if parts:
                 return "\n".join(parts).strip()
+            candidates = body.get("candidates")
+            if isinstance(candidates, list) and candidates:
+                c0 = candidates[0] if isinstance(candidates[0], dict) else {}
+                g_parts = (c0.get("content") or {}).get("parts") or []
+                g_texts = [
+                    str(p.get("text")) for p in g_parts
+                    if isinstance(p, dict) and p.get("thought") is not True and isinstance(p.get("text"), str)
+                ]
+                if g_texts:
+                    return "\n".join(g_texts).strip()
             try:
                 message = body["choices"][0]["message"]
                 content = message.get("content")
@@ -348,6 +422,20 @@ class LLMClient:
 
     @staticmethod
     def _usage(body):
+        if isinstance(body, dict) and isinstance(body.get("usageMetadata"), dict):
+            meta = body["usageMetadata"]
+            inp = int(meta.get("promptTokenCount") or 0)
+            out = int(meta.get("candidatesTokenCount") or 0)
+            total = int(meta.get("totalTokenCount") or (inp + out))
+            cached = int(meta.get("cachedContentTokenCount") or 0)
+            reasoning = int(meta.get("thoughtsTokenCount") or 0)
+            return {
+                "input_tokens": inp,
+                "output_tokens": out,
+                "total_tokens": total,
+                "cached_tokens": cached,
+                "reasoning_tokens": reasoning,
+            }
         usage = body.get("usage") if isinstance(body, dict) else None
         usage = usage if isinstance(usage, dict) else {}
         inp = usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0
@@ -368,7 +456,11 @@ class LLMClient:
         if not self._usage_callback:
             return
         event = {
-            "provider": "openai" if (urllib.parse.urlparse(self.endpoint).hostname or "").lower() == "api.openai.com" else "compatible",
+            "provider": (
+                "gemini" if (urllib.parse.urlparse(self.endpoint).hostname or "").lower() == "generativelanguage.googleapis.com"
+                else "openai" if (urllib.parse.urlparse(self.endpoint).hostname or "").lower() == "api.openai.com"
+                else "compatible"
+            ),
             "api_style": self.api_style,
             "model": self.model,
             "endpoint_host": (urllib.parse.urlparse(self.endpoint).hostname or "")[:255],
@@ -412,7 +504,10 @@ class LLMClient:
         data = json.dumps(payload).encode("utf-8")
         base_headers = {"Content-Type": "application/json"}
         if self.api_key:
-            base_headers["Authorization"] = f"Bearer {self.api_key}"
+            if self.api_style == "gemini":
+                base_headers["x-goog-api-key"] = self.api_key
+            else:
+                base_headers["Authorization"] = f"Bearer {self.api_key}" 
 
         started = time.monotonic()
         deadline = started + self.total_timeout

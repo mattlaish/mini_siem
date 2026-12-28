@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Detection Queue Issues · mini SIEM{% endblock %}
+{% block content %}
+<div class="page">
+  <div class="page-head">
+    <h1>Detection Queue Issues</h1>
+    <p class="sub">Queue pressure, retrying batches, blocked journal sources, worker health, and AI queue backlog.</p>
+  </div>
+
+  <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px;">
+    <div class="panel" style="margin:0;">
+      <div class="sub">State</div>
+      <div style="font-size:20px;font-weight:700;color:{{ '#b91c1c' if q.state == 'degraded' else '#15803d' }};">{{ q.state|upper }}</div>
+    </div>
+    <div class="panel" style="margin:0;">
+      <div class="sub">Detection workers</div>
+      <div style="font-size:20px;font-weight:700;">{{ q.detection_workers_alive if q.detection_workers_alive is not none else '—' }} / {{ q.detection_workers if q.detection_workers is not none else '—' }}</div>
+    </div>
+    <div class="panel" style="margin:0;">
+      <div class="sub">Retrying work</div>
+      <div style="font-size:20px;font-weight:700;">{{ q.retrying_work }}</div>
+    </div>
+    <div class="panel" style="margin:0;">
+      <div class="sub">Blocked sources</div>
+      <div style="font-size:20px;font-weight:700;">{{ q.blocked_sources }}</div>
+    </div>
+    <div class="panel" style="margin:0;">
+      <div class="sub">Dropped / Failed</div>
+      <div style="font-size:20px;font-weight:700;">{{ q.dropped_events }} / {{ q.failed_events }}</div>
+    </div>
+    <div class="panel" style="margin:0;">
+      <div class="sub">AI queue (pending / failed)</div>
+      <div style="font-size:20px;font-weight:700;">{{ q.ai_queue.pending }} / {{ q.ai_queue.failed }}</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      <h2 style="margin:0;">Active issues ({{ q.issue_count }})</h2>
+      <a class="secondary" href="/detection-queue">Refresh</a>
+    </div>
+    {% if q.issues %}
+    <div class="table-scroll" style="margin-top:8px;">
+      <table>
+        <thead><tr><th>Severity</th><th>Issue</th><th>Details</th></tr></thead>
+        <tbody>
+        {% for item in q.issues %}
+          <tr>
+            <td><span style="font-size:12px;padding:1px 7px;border-radius:999px;color:#fff;background:{{ '#b91c1c' if item.severity == 'critical' else ('#b45309' if item.severity == 'warning' else '#475569') }};">{{ item.severity }}</span></td>
+            <td><strong>{{ item.title }}</strong></td>
+            <td>{{ item.detail }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="sub" style="margin-top:8px;">No active detection queue or worker issues detected.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

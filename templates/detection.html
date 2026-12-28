@@ -20,9 +20,35 @@
   </section>
   {% if mode == 'detection-rules' %}
   <section class="detect-panel"><h2>Detection rules</h2><p class="detect-muted">Turn rules on or off, adjust how many matching events cause an alert, or add your own conditions. <strong>Every condition must match.</strong> Choose Windows activity or All log sources. For a source-specific field, use <code>field.</code> followed by its name, for example <code>field.action</code>. Repeated matches from the same host and source can be grouped into one alert. The web-server rule is always Critical: it detects programs launched by a web server, apart from approved programs you explicitly exclude. Approved-hours exceptions never suppress this rule.</p><button id="newRule" type="button">Add detection rule</button><div class="detect-scroll"><table><thead><tr><th>Rule</th><th>Applies to</th><th>Severity</th><th>Enabled</th><th>Controls</th></tr></thead><tbody id="ruleRows"></tbody></table></div></section>
-  <section class="detect-panel" id="ruleEditor" hidden><h2>Edit rule</h2><form id="ruleForm"><div class="detect-grid" id="ruleFields"></div><div id="conditionRows"></div><datalist id="conditionFieldList"></datalist><button type="button" id="addCondition">Add condition</button><details id="advancedRule"><summary>Advanced condition tree</summary><p>When supplied, this JSON replaces the basic conditions. Use all, any, not, or field/op/value.</p><label>Condition JSON <textarea id="advancedPredicate" rows="7" maxlength="32768"></textarea></label></details>
-  <details id="executionRule"><summary>Threshold, sequence or absence</summary>
-    <p>The rule conditions define a threshold event, the first sequence step, or a receipt expected by an absence rule.</p>
+  <section class="detect-panel" id="ruleEditor" hidden><h2>Edit rule</h2><form id="ruleForm"><div class="detect-grid" id="ruleFields"></div><div id="conditionRows"></div><datalist id="conditionFieldList"></datalist><button type="button" id="addCondition">Add condition</button><fieldset id="mdPredicateBuilder" style="border:1px solid var(--line);border-radius:6px;padding:12px;margin:12px 0;" hidden>
+    <legend style="font-weight:600;padding:0 6px;">Managed condition rows (optional — builds predicate tree)</legend>
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+      <label style="flex-direction:row;align-items:center;gap:6px;">Combine <select id="mdPredCombine"><option value="all">All conditions must match</option><option value="any">Any condition may match</option></select></label>
+      <span class="detect-muted">Blank rows are ignored. Use comma-separated values for <code>in</code>.</span>
+    </div>
+    <div id="mdPredRows" style="display:grid;gap:6px;"></div>
+  </fieldset>
+  <details id="advancedRule"><summary>Advanced condition tree (JSON)</summary><p>When supplied, this JSON replaces the basic conditions. Use all, any, not, or field/op/value.</p><label>Condition JSON <textarea id="advancedPredicate" rows="7" maxlength="32768"></textarea></label></details>
+  <fieldset id="mdModePanel" style="border:1px solid var(--line);border-radius:6px;padding:12px;margin:12px 0;" hidden>
+    <legend style="font-weight:600;padding:0 6px;">When should it alert?</legend>
+    <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+      <label style="flex-direction:row;align-items:center;gap:8px;"><input type="radio" name="mdExecMode" value="single" checked> Alert on every matching event</label>
+      <label style="flex-direction:row;align-items:center;gap:8px;"><input type="radio" name="mdExecMode" value="threshold"> Alert when many matching events happen in a short time (Threshold)</label>
+      <label style="flex-direction:row;align-items:center;gap:8px;"><input type="radio" name="mdExecMode" value="absence"> Alert when matching events STOP arriving (Silence)</label>
+      <label style="flex-direction:row;align-items:center;gap:8px;"><input type="radio" name="mdExecMode" value="sequence"> Ordered A → B sequence (edit JSON below)</label>
+    </div>
+    <div id="mdThresholdFields" class="detect-grid" hidden>
+      <label>Events required (count)<input id="mdThresholdCount" type="number" min="2" max="1000" value="5"></label>
+      <label>Within seconds<input id="mdThresholdSeconds" type="number" min="1" max="86400" value="300"></label>
+      <label>Group by fields (comma-separated)<input id="mdThresholdGroup" type="text" placeholder="source.ip" list="conditionFieldList"></label>
+    </div>
+    <div id="mdAbsenceFields" class="detect-grid" hidden>
+      <label>Silence timeout (seconds)<input id="mdAbsenceSeconds" type="number" min="1" max="86400" value="600"></label>
+      <label style="grid-column:1/-1;">Expected targets (one per line: <code>source</code> or <code>source | host</code>)<textarea id="mdAbsenceTargets" rows="3" placeholder="collector-1 | server-1"></textarea></label>
+    </div>
+  </fieldset>
+  <details id="executionRule"><summary>Threshold, sequence or absence (Advanced JSON)</summary>
+    <p>Optional raw JSON override for threshold, sequence, or absence modes. The form above syncs here automatically when you apply.</p>
     <label>Execution JSON <textarea id="ruleExecutionJSON" rows="6" maxlength="32768"
       placeholder='{"mode":"threshold","seconds":300,"count":5,"group_fields":["source.ip"]}'></textarea></label>
   </details>

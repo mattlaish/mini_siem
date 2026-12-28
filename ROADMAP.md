@@ -247,8 +247,11 @@ Status: `PLANNED`
 Qualification targets may include NAS/appliance-like Linux hosts, but those systems are test environments rather than product architecture assumptions. Do not encode NAS vendors, Paperless, Docker, localhost, fixed-port, or other site-specific behavior into mini-SIEM. Reproduce environment findings as generic Linux/PostgreSQL/systemd installer requirements before promoting them into product logic.
 
 Owner decision 2026-12-27: the installer's PostgreSQL write tuning
-(`tools/postgres_write_tuning.py`, on by default, `MINISIEM_PG_TUNE=0` to skip)
-is product behaviour. It stays generic: it targets the server that holds the
+(`tools/postgres_write_tuning.py`) is product behaviour. Owner decision
+2026-12-28: the installer asks for the storage type (HDD / SSD / Skip, default
+Skip; `MINISIEM_PG_STORAGE=hdd|ssd` for installs without a terminal,
+`MINISIEM_PG_TUNE=0` to turn the step off), and the two storage settings are set
+to the chosen profile rather than only raised. It stays generic: it targets the server that holds the
 configured database (a named or detected Docker container, or a local systemd
 unit), sizes from usable memory, only raises settings, backs up
 `postgresql.auto.conf`, and never restarts a shared server. No vendor or

@@ -91,6 +91,7 @@ ATTACK_ENV_LINES=""
 PG_TUNE_ENABLED="${MINISIEM_PG_TUNE:-1}"
 PG_SUPERUSER="${MINISIEM_PG_SUPERUSER:-}"
 PG_TUNE_CONTAINER="${MINISIEM_PG_CONTAINER:-}"
+PG_STORAGE_PROFILE="${MINISIEM_PG_STORAGE:-}"
 CAPTURE_HELPER="/usr/local/libexec/mini-siem-syslog-capture"
 CAPTURE_CONFIG_DIR="/etc/mini-siem"
 CAPTURE_CONFIG="${CAPTURE_CONFIG_DIR}/syslog-capture.json"
@@ -931,7 +932,8 @@ fi
 
 fresh_phase OPERATIONAL
 
-# PostgreSQL write tuning (on by default; MINISIEM_PG_TUNE=0 disables it).
+# PostgreSQL write tuning: asks HDD / SSD / Skip (default Skip); MINISIEM_PG_STORAGE=hdd|ssd
+# answers it without a terminal, and MINISIEM_PG_TUNE=0 disables the step.
 # tools/postgres_write_tuning.py finds the server holding the configured
 # database (MINISIEM_PG_CONTAINER names a Docker container; otherwise a
 # postgres container or local postgresql systemd unit is detected), sizes
@@ -939,11 +941,29 @@ fresh_phase OPERATIONAL
 # postgresql.auto.conf and never restarts the server. A tuning problem is
 # reported but never fails the install.
 if [[ "${DB_BACKEND}" == "postgres" && "${PG_TUNE_ENABLED}" == "1" ]]; then
-    pg_tune_args=(--db-config "${SCRIPT_DIR}/db-config.json" --apply)
-    [[ -n "${PG_TUNE_CONTAINER}" ]] && pg_tune_args+=(--container "${PG_TUNE_CONTAINER}")
-    [[ -n "${PG_SUPERUSER}" ]] && pg_tune_args+=(--superuser "${PG_SUPERUSER}")
-    if ! "${BASE_PYTHON}" "${SCRIPT_DIR}/tools/postgres_write_tuning.py" "${pg_tune_args[@]}"; then
-        echo "WARNING: PostgreSQL write tuning was not applied; see the message above. Install continues." >&2
+    pg_storage="${PG_STORAGE_PROFILE,,}"
+    if [[ -z "${pg_storage}" && -t 0 ]]; then
+        echo ""
+        echo "Select PostgreSQL storage type for write/planner tuning:"
+        echo "  1) HDD / RAID 0 (random_page_cost=3.0, effective_io_concurrency=4)"
+        echo "  2) SSD / NVMe   (random_page_cost=1.1, effective_io_concurrency=200)"
+        echo "  3) Skip PostgreSQL tuning"
+        read -r -p "Choice [1/2/3] (default: 3): " pg_choice || pg_choice="3"
+        case "${pg_choice}" in
+            1|hdd|HDD) pg_storage="hdd" ;;
+            2|ssd|SSD) pg_storage="ssd" ;;
+            *) pg_storage="skip" ;;
+        esac
+    fi
+    if [[ "${pg_storage}" == "hdd" || "${pg_storage}" == "ssd" ]]; then
+        pg_tune_args=(--db-config "${SCRIPT_DIR}/db-config.json" --storage "${pg_storage}" --apply)
+        [[ -n "${PG_TUNE_CONTAINER}" ]] && pg_tune_args+=(--container "${PG_TUNE_CONTAINER}")
+        [[ -n "${PG_SUPERUSER}" ]] && pg_tune_args+=(--superuser "${PG_SUPERUSER}")
+        if ! "${BASE_PYTHON}" "${SCRIPT_DIR}/tools/postgres_write_tuning.py" "${pg_tune_args[@]}"; then
+            echo "WARNING: PostgreSQL write tuning was not applied; see the message above. Install continues." >&2
+        fi
+    else
+        echo "NOTE: PostgreSQL tuning skipped (set MINISIEM_PG_STORAGE=hdd or MINISIEM_PG_STORAGE=ssd to apply non-interactively)."
     fi
 fi
 if [[ "${MINISIEM_INSTALL_ENTRYPOINT:-}" == "fresh" && -n "${FRESH_RESUME_SECRET_PATH}" ]]; then

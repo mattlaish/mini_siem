@@ -427,11 +427,22 @@ In secure PostgreSQL mode:
 
 Owner/migration credentials are intentionally not retained in the shared base config after privilege provisioning. Keep them in the operator's external secret store for controlled upgrades.
 
-## PostgreSQL write tuning by the installer — 2026-12-27
+## PostgreSQL write tuning by the installer — 2026-12-27, storage prompt 2026-12-28
 
-After a PostgreSQL fresh install or upgrade, `install-services.sh` runs
-`tools/postgres_write_tuning.py --apply`. It is on by default; set
-`MINISIEM_PG_TUNE=0` to skip it.
+After a PostgreSQL fresh install or upgrade, `install-services.sh` asks which
+storage the database is on:
+
+```
+1) HDD / RAID 0 (random_page_cost=3.0, effective_io_concurrency=4)
+2) SSD / NVMe   (random_page_cost=1.1, effective_io_concurrency=200)
+3) Skip PostgreSQL tuning
+```
+
+Choosing 1 or 2 runs `tools/postgres_write_tuning.py --storage hdd|ssd --apply`:
+the memory/WAL targets below plus the two storage settings. The default answer
+is 3 (skip). An install without a terminal is not asked and skips tuning unless
+`MINISIEM_PG_STORAGE=hdd` or `MINISIEM_PG_STORAGE=ssd` is set;
+`MINISIEM_PG_TUNE=0` turns the step off entirely.
 
 - **Which server:** the Docker container named by `MINISIEM_PG_CONTAINER`;
   otherwise a running container whose image name contains `postgres` and that
@@ -450,9 +461,13 @@ After a PostgreSQL fresh install or upgrade, `install-services.sh` runs
 
   plus `min_wal_size=1GB`, `checkpoint_timeout=30min`, and `wal_compression`
   (lz4, else pglz, else on) when it is off.
-- **Only raises.** A value already at or above its target (including one
-  waiting for a restart) is left alone, so a DBA's larger settings are kept and
-  re-running the installer changes nothing.
+- **Only raises** the memory and WAL settings. A value already at or above its
+  target (including one waiting for a restart) is left alone, so a DBA's larger
+  settings are kept and re-running the installer changes nothing.
+- **Storage settings are set to the chosen profile.** `random_page_cost` and
+  `effective_io_concurrency` describe the disk, not a size, so they are set to
+  the HDD or SSD values even when that lowers them (an SSD value on an HDD is
+  corrected).
 - **Backup and restart:** `postgresql.auto.conf` is copied to
   `postgresql.auto.conf.bak.<time>` in the data directory before any change.
   The server is reloaded, never restarted; `shared_buffers` and `wal_buffers`
@@ -468,7 +483,7 @@ targets again after enabling it.
 To see the plan without changing anything:
 
 ```bash
-sudo python3 tools/postgres_write_tuning.py --db-config db-config.json [--container NAME]
+sudo python3 tools/postgres_write_tuning.py --db-config db-config.json [--storage hdd|ssd] [--container NAME]
 ```
 
 To undo: restore the backup file (or `ALTER SYSTEM RESET <setting>`), then reload

@@ -227,5 +227,198 @@
     }
     loadTimeline().catch(err => { $('awTimeline').innerHTML = `<li class="muted">${esc(err.message)}</li>`; });
     loadEvents(1).catch(err => { $('awEvents').innerHTML = `<p class="muted">${esc(err.message)}</p>`; });
+    if (canTriage) loadExclusionDraft();
   })();
+
+  // --- Feature B: One-click Rule Exclusion from Alert + Impact Preview ---
+  let excDraft = null;
+  function buildExcPredicate() {
+    const items = [];
+    document.querySelectorAll('#awExcConditions [data-exc-row="1"]').forEach(row => {
+      const checked = row.querySelector('input[type="checkbox"]').checked;
+      if (!checked) return;
+      const field = row.dataset.field;
+      const value = row.querySelector('input[data-key="value"]').value;
+      if (field && value !== '') items.push({field, op: 'eq', value});
+    });
+    if (!items.length) return null;
+    return items.length === 1 ? {all: items} : {all: items};
+  }
+  async function loadExclusionDraft() {
+    const panel = $('awExclusionPanel');
+    if (!panel) return;
+    try {
+      const d = await MS.getJSON(`/api/detection/alerts/${id}/exclusion-draft`);
+      if (!d.eligible) return;
+      excDraft = d;
+      $('awExcRuleName').textContent = `${d.rule_name} (${d.rule_id})`;
+      $('awExcExpires').value = d.default_expires_at || '';
+      const condBox = $('awExcConditions');
+      if (d.suggested_conditions && d.suggested_conditions.length) {
+        condBox.innerHTML = d.suggested_conditions.map((c, i) => `
+          <label data-exc-row="1" data-field="${esc(c.field)}" style="flex-direction:row;align-items:center;gap:8px;font-weight:400;">
+            <input type="checkbox" ${i < 2 ? 'checked' : ''}>
+            <span class="mono" style="min-width:120px;">${esc(c.field)}</span>
+            <input type="text" data-key="value" value="${esc(c.value)}" style="flex:1;">
+          </label>`).join('');
+      } else {
+        condBox.innerHTML = '<p class="muted">No structured fields found on this alert to suggest automatically.</p>';
+      }
+      panel.hidden = false;
+    } catch (err) {
+      // Non-admin or ineligible rule: keep panel hidden silently.
+    }
+  }
+  if ($('awExcPreview')) {
+    $('awExcPreview').addEventListener('click', async () => {
+      const predicate = buildExcPredicate();
+      const status = $('awExcStatus'), res = $('awExcPreviewResult');
+      if (!predicate) { status.textContent = 'Select at least one condition.'; status.className = 'status-line err'; return; }
+      status.textContent = 'Previewing…'; status.className = 'status-line';
+      try {
+        const r = await fetch(`/api/detection/alerts/${id}/exclusion/preview`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({predicate, hours: Number($('awExcHours').value || 6)})
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || `Preview failed (HTTP ${r.status})`);
+        status.textContent = 'Preview ready.'; status.className = 'status-line ok';
+        res.innerHTML = `Alert evidence matched: <strong>${d.evidence_matched}/${d.evidence_checked}</strong> · Recent ${d.hours}h sample matched: <strong>${d.recent_matched}/${d.recent_scanned}</strong>${d.capped ? ' (capped at 200 recent rows)' : ''}`
+          + (d.samples && d.samples.length ? `<ul style="margin:6px 0 0 16px;">${d.samples.map(s => `<li>#${esc(s.id)} ${esc(s.host)}: ${esc(s.summary)}</li>`).join('')}</ul>` : '');
+      } catch (err) { status.textContent = err.message; status.className = 'status-line err'; }
+    });
+  }
+  if ($('awExcCreate')) {
+    $('awExcCreate').addEventListener('click', async () => {
+      const predicate = buildExcPredicate();
+      const status = $('awExcStatus');
+      if (!predicate) { status.textContent = 'Select at least one condition.'; status.className = 'status-line err'; return; }
+      const reason = $('awExcReason').value.trim();
+      if (!reason) { status.textContent = 'Enter a reason for this exclusion.'; status.className = 'status-line err'; return; }
+      $('awExcCreate').disabled = true; status.textContent = 'Saving…'; status.className = 'status-line';
+      try {
+        const r = await fetch(`/api/detection/alerts/${id}/exclusion`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            id: excDraft?.default_id,
+            config_revision: excDraft?.config_revision,
+            reason,
+            ticket: $('awExcTicket').value.trim(),
+            expires_at: $('awExcExpires').value.trim(),
+            predicate
+          })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || `Save failed (HTTP ${r.status})`);
+        status.textContent = `Exclusion ${d.exclusion.id} added to ${d.rule_id}.`; status.className = 'status-line ok';
+        MS.toast(`Exclusion added to ${d.rule_id}.`, 'success');
+        if (excDraft) excDraft.config_revision = d.config_revision;
+      } catch (err) {
+        status.textContent = err.message; status.className = 'status-line err';
+        $('awExcCreate').disabled = false;
+      }
+    });
+  }
+
+  // ── External reputation lookup directly from alert workspace ─────────────
+  const awRepPanel = $('awReputationPanel');
+  if (awRepPanel) {
+    const repInput = $('awRepInput');
+    const repProvidersEl = $('awRepProviders');
+    const repQuickEl = $('awRepQuick');
+    const repConfirm = $('awRepConfirm');
+    const repCheckBtn = $('awRepCheck');
+    const repStatus = $('awRepStatus');
+    const repResult = $('awRepResult');
+
+    function repBadgeStyle(verdict) {
+      if (verdict === 'malicious') return 'background:#b91c1c;color:#fff;';
+      if (verdict === 'suspicious') return 'background:#b45309;color:#fff;';
+      if (verdict === 'clean') return 'background:#15803d;color:#fff;';
+      return 'background:#475569;color:#fff;';
+    }
+
+    async function loadAwRepProviders() {
+      try {
+        const r = await fetch('/api/ioc-reputation/providers');
+        const d = await r.json();
+        const items = (d.providers || []).filter(p => p.enabled && p.has_key);
+        if (!items.length) {
+          repProvidersEl.innerHTML = '<span class="muted">No enabled providers yet. Configure keys in Threat Intelligence.</span>';
+          return;
+        }
+        repProvidersEl.innerHTML = items.map(p =>
+          `<label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" name="awRepProvider" value="${esc(p.id)}" checked> ${esc(p.label)}</label>`
+        ).join('');
+      } catch (_e) {
+        repProvidersEl.innerHTML = '<span class="muted">Could not load providers.</span>';
+      }
+    }
+
+    function collectQuickCandidates() {
+      const seen = new Set();
+      const ipRe = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
+      const roots = [document.getElementById('awEntities'), document.querySelector('.table-scroll')];
+      roots.forEach(node => {
+        if (!node) return;
+        const matches = (node.textContent || '').match(ipRe) || [];
+        matches.forEach(ip => { if (seen.size < 8) seen.add(ip); });
+      });
+      if (!seen.size || !repQuickEl) return;
+      repQuickEl.innerHTML = Array.from(seen).map(ip =>
+        `<button type="button" class="secondary" style="font-size:12px;padding:2px 6px;" data-rep-fill="${esc(ip)}">${esc(ip)}</button>`
+      ).join('');
+      repQuickEl.querySelectorAll('[data-rep-fill]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          repInput.value = btn.dataset.repFill || '';
+          repInput.focus();
+        });
+      });
+      if (!repInput.value && seen.size) {
+        repInput.value = Array.from(seen)[0];
+      }
+    }
+
+    if (repCheckBtn) {
+      repCheckBtn.addEventListener('click', async () => {
+        const indicator = (repInput.value || '').trim();
+        if (!indicator) {
+          repStatus.textContent = 'Enter an IP, domain, or hash.'; repStatus.className = 'status-line err'; return;
+        }
+        const selected = Array.from(awRepPanel.querySelectorAll('input[name="awRepProvider"]:checked')).map(el => el.value);
+        if (!selected.length) {
+          repStatus.textContent = 'No enabled provider selected.'; repStatus.className = 'status-line err'; return;
+        }
+        repCheckBtn.disabled = true;
+        repStatus.textContent = 'Checking reputation…'; repStatus.className = 'status-line';
+        try {
+          const r = await fetch('/api/ioc-reputation/lookup', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              indicator, indicator_type: 'auto',
+              providers: selected,
+              public_confirm: Boolean(repConfirm && repConfirm.checked),
+            }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || `Lookup failed (HTTP ${r.status})`);
+          repStatus.textContent = '';
+          repResult.innerHTML = (d.results || []).map(res => {
+            if (!res.ok) {
+              return `<div style="border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:6px 8px;margin-top:4px;"><strong>${esc(res.label || res.provider)}</strong> <span style="font-size:11px;padding:1px 6px;border-radius:999px;background:#64748b;color:#fff;">error</span><div class="muted">${esc(res.error || 'Failed')}</div></div>`;
+            }
+            const v = res.verdict || 'unknown';
+            return `<div style="border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:6px 8px;margin-top:4px;"><strong>${esc(res.label || res.provider)}</strong> <span style="font-size:11px;padding:1px 6px;border-radius:999px;${repBadgeStyle(v)}">${esc(v)}</span>${res.cached ? ' <small class="muted">(cached)</small>' : ''}<div>${esc(res.summary || '')}</div></div>`;
+          }).join('');
+        } catch (err) {
+          repStatus.textContent = err.message; repStatus.className = 'status-line err';
+        } finally {
+          repCheckBtn.disabled = false;
+        }
+      });
+    }
+
+    loadAwRepProviders();
+    setTimeout(collectQuickCandidates, 800);
+  }
 })();

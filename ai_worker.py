@@ -35,6 +35,7 @@ class TriageWorker:
                  batch=5, max_attempts=3, lease=None):
         self.get_conn = get_conn
         self.get_settings = get_settings
+        self._egress_blocked_logged = False
         self.poll_interval = poll_interval
         self.batch = batch
         self.max_attempts = max_attempts
@@ -81,6 +82,23 @@ class TriageWorker:
         conn = self.get_conn()
         processed = 0
         try:
+            # Decide from the client that would actually send the request:
+            # LLMClient marks an external provider with external_mode.
+            llm_check = settings.get("llm")
+            external = (getattr(llm_check, "external_mode", False) is True
+                        or settings.get("mode") == "external"
+                        or getattr(llm_check, "mode", None) == "external")
+            if external:
+                approved = ai_soc.external_egress_approved(
+                    conn, bool(getattr(llm_check, "api_key", "")))
+                conn.commit()
+                if not approved:
+                    if not self._egress_blocked_logged:
+                        print("[triage] external AI egress is not approved; "
+                              "auto-triage is paused until it is approved on the AI page")
+                        self._egress_blocked_logged = True
+                    return 0
+            self._egress_blocked_logged = False
             pending = conn.execute(
                 """SELECT id, created_at, rule_name, severity, source_ip,
                           description, log_ids, ai_attempts

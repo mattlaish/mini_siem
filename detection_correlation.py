@@ -13,7 +13,13 @@ from saac import CORRELATION_MARKER as MARKER
 CONFIG_KEY = "managed_correlation_policies_v1"
 MAX_OBSERVATIONS = 256
 MAX_POLICY_COUNT = 64
-SCOPES = {"host", "source_ip", "log_source", "event", "process"}
+SCOPES = {"host", "source_ip", "any_ip", "log_source", "event", "process"}
+ANY_IP_FIELDS = (
+    "source.ip", "destination.ip", "dest.ip", "dst.ip",
+    "field.srcip", "field.dstip", "field.src_ip", "field.dst_ip",
+    "field.source_ip", "field.destination_ip", "field.src", "field.dst",
+    "field.ip", "field.client_ip", "field.remote_ip", "field.remip",
+)
 MODES = {"distinct", "combination", "mixed"}
 
 
@@ -113,6 +119,36 @@ def _scope_text(value):
     return result if result not in {"-", "unknown", "null", "none", "n/a", "0"} else None
 
 
+def _clean_ip(raw):
+    if not isinstance(raw, str) or "%" in raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        obj = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if obj.is_unspecified:
+        return None
+    return str(obj)
+
+
+def _extract_any_ips(event, fields):
+    found = set()
+    addr = _clean_ip(event.get("source_ip"))
+    if addr:
+        found.add(addr)
+    if isinstance(fields, dict):
+        for key in ANY_IP_FIELDS:
+            val = fields.get(key)
+            if isinstance(val, str):
+                ip = _clean_ip(val)
+                if ip:
+                    found.add(ip)
+    return sorted(found)[:8] or None
+
+
 def _scopes(log_id, event, fields):
     source = _scope_text(event.get("_receive_source"))
     host = _scope_text(fields.get("host.name"))
@@ -121,14 +157,12 @@ def _scopes(log_id, event, fields):
         process = str(uuid.UUID(process)) if isinstance(process, str) else None
     except ValueError:
         process = None
-    address = event.get("source_ip")
-    try:
-        address = str(ipaddress.ip_address(address)) if isinstance(address, str) and "%" not in address else None
-    except ValueError:
-        address = None
+    address = _clean_ip(event.get("source_ip"))
+    any_ips = _extract_any_ips(event, fields)
     return {"event": [log_id], "log_source": [source] if source else None,
             "host": [source, host] if source and host else None,
             "source_ip": [address] if address else None,
+            "any_ip": any_ips,
             "process": [source, host, process] if source and host and process else None}
 
 
@@ -220,15 +254,19 @@ def consume(conn, envelope):
                          and (policy["mode"] == "mixed" or not hit["excluded"])]
         if not selected_hits:
             continue
-        policy_id, scope_values = policy["id"], envelope["scopes"][policy["scope"]]
+        policy_id, scope_values = policy["id"], envelope["scopes"].get(policy["scope"])
         if not scope_values:
             _audit(conn, policy_id, "correlation_missing_identity", {"log_id": envelope["log_id"]})
             continue
+        scope_targets = (
+            [(digest(["ip", ip]), ip) for ip in scope_values]
+            if policy["scope"] == "any_ip"
+            else [(digest(scope_values), "")]
+        )
         key = "managed_correlation_state:" + policy_id
         state = detection._locked_json(conn, key, {"groups": {}, "watermark": 0})
         current = {k: envelope[k] for k in ("log_id", "received", "event_time", "input_sha256")}
         current["hits"] = selected_hits
-        scope = digest(scope_values)
         state["watermark"] = max(state["watermark"], current["received"])
         keep_after = state["watermark"] - max(7200, policy["cooldown_minutes"] * 60)
         groups = state["groups"]
@@ -240,26 +278,84 @@ def consume(conn, envelope):
         if current["received"] < keep_after:
             _audit(conn, policy_id, "correlation_late_outside_retention", {"log_id": current["log_id"]})
             continue
-        if scope not in groups and len(groups) >= MAX_OBSERVATIONS:
-            _audit(conn, policy_id, "correlation_scope_budget", {"log_id": current["log_id"]})
-            continue
-        entry = groups.setdefault(scope, {"rows": [], "incident_at": 0})
-        if any(row["log_id"] == current["log_id"] for row in entry["rows"]):
-            continue
-        if sum(len(group["rows"]) for group in groups.values()) >= MAX_OBSERVATIONS:
-            _audit(conn, policy_id, "correlation_observation_budget", {"log_id": current["log_id"]})
-            continue
-        entry["rows"].append(current)
-        observations = sorted(entry["rows"], key=lambda row: (row["received"], row["log_id"]))
-        window = policy["window_minutes"] * 60
-        nearby = [row for row in observations if abs(row["received"] - current["received"]) <= window]
-        try:
-            selected = _choose(policy, nearby, current)
-        except TimeoutError:
-            selected = {}
-            _audit(conn, policy_id, "correlation_evaluation_budget", {"log_id": current["log_id"]})
-        incident_at = max((row["received"] for row in nearby if row["log_id"] in selected), default=0)
-        if selected and incident_at - entry["incident_at"] >= policy["cooldown_minutes"] * 60:
+        cooldown_s = policy["cooldown_minutes"] * 60
+        fired_map = state.setdefault("fired", {})
+        for fp in list(fired_map):
+            rec = fired_map[fp]
+            if not isinstance(rec, dict) or rec.get("at", 0) < keep_after:
+                del fired_map[fp]
+        candidates = []
+        for scope, matched_ip in scope_targets:
+            if scope not in groups and len(groups) >= MAX_OBSERVATIONS:
+                _audit(conn, policy_id, "correlation_scope_budget", {"log_id": current["log_id"]})
+                continue
+            entry = groups.setdefault(scope, {"rows": [], "incident_at": 0})
+            if any(row["log_id"] == current["log_id"] for row in entry["rows"]):
+                continue
+            if sum(len(group["rows"]) for group in groups.values()) >= MAX_OBSERVATIONS:
+                _audit(conn, policy_id, "correlation_observation_budget", {"log_id": current["log_id"]})
+                continue
+            entry["rows"].append(current)
+            observations = sorted(entry["rows"], key=lambda row: (row["received"], row["log_id"]))
+            window = policy["window_minutes"] * 60
+            nearby = [row for row in observations if abs(row["received"] - current["received"]) <= window]
+            try:
+                selected = _choose(policy, nearby, current)
+            except TimeoutError:
+                selected = {}
+                _audit(conn, policy_id, "correlation_evaluation_budget", {"log_id": current["log_id"]})
+            incident_at = max((row["received"] for row in nearby if row["log_id"] in selected), default=0)
+            if selected and incident_at - entry["incident_at"] >= cooldown_s:
+                sorted_ids = sorted(selected)
+                candidates.append({
+                    "scope": scope,
+                    "matched_ip": matched_ip,
+                    "entry": entry,
+                    "nearby": nearby,
+                    "selected": selected,
+                    "sorted_ids": sorted_ids,
+                    "id_set": frozenset(sorted_ids),
+                    "incident_at": incident_at,
+                })
+        # Deduplicate overlapping/identical evidence sets within the same consume() call
+        candidates.sort(key=lambda c: (-len(c["sorted_ids"]), c["sorted_ids"]))
+        emitted = []
+        for cand in candidates:
+            fp = digest([policy_id, cand["sorted_ids"]])
+            if policy["scope"] == "any_ip":
+                # If an identical evidence set was already queued in this call, merge matched_ips.
+                merged_into = None
+                for prev in emitted:
+                    if cand["id_set"] == prev["id_set"]:
+                        merged_into = prev
+                        break
+                    if cand["id_set"].issubset(prev["id_set"]):
+                        merged_into = prev
+                        break
+                if merged_into is not None:
+                    if cand["matched_ip"] and cand["matched_ip"] not in merged_into["matched_ips"]:
+                        merged_into["matched_ips"].append(cand["matched_ip"])
+                    cand["entry"]["incident_at"] = cand["incident_at"]
+                    continue
+                # Also skip if a previous consume() already fired this exact or superset evidence within cooldown.
+                prior_hit = False
+                for prev_rec in fired_map.values():
+                    if cand["incident_at"] - prev_rec.get("at", 0) < cooldown_s:
+                        prev_ids = frozenset(prev_rec.get("ids", ()))
+                        if prev_ids and cand["id_set"].issubset(prev_ids):
+                            prior_hit = True
+                            break
+                if prior_hit:
+                    cand["entry"]["incident_at"] = cand["incident_at"]
+                    continue
+            cand["fp"] = fp
+            cand["matched_ips"] = [cand["matched_ip"]] if cand["matched_ip"] else []
+            emitted.append(cand)
+        for cand in emitted:
+            scope = cand["scope"]
+            selected = cand["selected"]
+            nearby = cand["nearby"]
+            incident_at = cand["incident_at"]
             evidence = [{"log_id": row["log_id"], "input_sha256": row["input_sha256"],
                          "received": row["received"], "event_time": row["event_time"], "hits": selected[row["log_id"]]}
                         for row in nearby if row["log_id"] in selected]
@@ -267,7 +363,12 @@ def consume(conn, envelope):
             detail = {"policy_id": policy_id, "scope": policy["scope"], "scope_sha256": scope,
                       "mode": policy["mode"], "evidence": evidence, "historical_review": late,
                       "evidence_revision": 1, "reviewed_revision": 0,
-                      "identity_sha256": digest([policy_id, scope, sorted(selected)])}
+                      "identity_sha256": digest([policy_id, scope, cand["sorted_ids"]])}
+            primary_ip = cand["matched_ips"][0] if cand["matched_ips"] else ""
+            if primary_ip:
+                detail["matched_ip"] = primary_ip
+            if cand["matched_ips"]:
+                detail["matched_ips"] = cand["matched_ips"]
             log_ids = set(selected)
             for hits in selected.values():
                 for hit in hits:
@@ -275,8 +376,9 @@ def consume(conn, envelope):
             alert_id = conn.insert_returning_id(
                 "INSERT INTO alerts(created_at,rule_name,severity,source_ip,description,log_ids,ticket_status)"
                 " VALUES(?,?,?,?,?,?,?)",
-                (datetime.now(timezone.utc).isoformat(), "correlation:" + policy_id, policy["severity"], "",
+                (datetime.now(timezone.utc).isoformat(), "correlation:" + policy_id, policy["severity"], primary_ip,
                  policy["name"] + MARKER + json.dumps(detail), ",".join(map(str, sorted(log_ids)[:500])), "held"))
-            entry["incident_at"] = incident_at
+            cand["entry"]["incident_at"] = incident_at
+            fired_map[cand["fp"]] = {"at": incident_at, "ids": cand["sorted_ids"]}
             _audit(conn, policy_id, "correlation_incident_created", {"alert_id": alert_id, "identity": detail["identity_sha256"]})
         conn.execute("UPDATE app_config SET value=? WHERE key=?", (json.dumps(state), key))

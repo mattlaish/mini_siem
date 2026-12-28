@@ -118,4 +118,148 @@
     };
     document.getElementById('iocRestore').onclick = () => change('DELETE');
   }
+
+  // --- EH-SIEM Threat Intel Overview / Suppressions / Multi-filter Explorer ---
+  async function loadOverview() {
+    const supEl = document.getElementById('stSuppressed');
+    const m7El = document.getElementById('stMatches7d');
+    const feedEl = document.getElementById('stFeeds');
+    const polEl = document.getElementById('ovPolicyText');
+    if (!supEl && !m7El && !polEl) return;
+    try {
+      const d = await MS.getJSON('/api/ioc-overview');
+      if (supEl) supEl.textContent = d.active_suppressions;
+      if (m7El) m7El.textContent = d.matches_7d;
+      if (feedEl) feedEl.textContent = `${d.enabled_feed_count} / ${d.feed_count}`;
+      if (polEl && d.policy) {
+        const p = d.policy;
+        polEl.textContent = [
+          p.enabled ? 'Enabled' : 'Disabled',
+          `min severity: ${p.minimum_severity}`,
+          `min confidence: ${p.minimum_confidence ?? 'Disabled'}`,
+          `unknown: ${p.unknown}`
+        ].join(' · ');
+      }
+    } catch (err) {
+      if (polEl) polEl.textContent = err.message;
+    }
+  }
+
+  async function loadSuppressions() {
+    const box = document.getElementById('iocSuppressionsList');
+    if (!box) return;
+    try {
+      const d = await MS.getJSON('/api/ioc-suppressions');
+      const rows = d.suppressions || [];
+      if (!rows.length) {
+        box.replaceChildren(text('p', 'No active suppressions.'));
+        return;
+      }
+      const isAdmin = document.body.dataset.role === 'admin';
+      const table = document.createElement('table');
+      const head = document.createElement('tr');
+      ['Type', 'Indicator', 'Source', 'Reason', 'Note', 'Expires', ''].forEach(h => head.append(text('th', h)));
+      const thead = document.createElement('thead'); thead.append(head); table.append(thead);
+      const body = document.createElement('tbody');
+      rows.forEach(r => {
+        const tr = document.createElement('tr');
+        tr.append(
+          text('td', r.ioc_type),
+          text('td', r.value),
+          text('td', r.source || '—'),
+          text('td', r.reason || '—'),
+          text('td', r.note || '—'),
+          text('td', r.expires_at ? MS.fmtTime(r.expires_at) : 'Until restored')
+        );
+        const actions = document.createElement('td');
+        if (isAdmin) {
+          const btn = text('button', 'Restore');
+          btn.type = 'button'; btn.className = 'secondary small';
+          btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+              await send('/api/iocs/' + r.ioc_id + '/suppression', 'DELETE');
+              loadSuppressions(); loadOverview();
+            } catch (err) { MS.toast(err.message, 'error'); btn.disabled = false; }
+          };
+          actions.append(btn);
+        }
+        tr.append(actions);
+        body.append(tr);
+      });
+      table.append(body);
+      box.replaceChildren(table);
+    } catch (err) {
+      box.replaceChildren(text('p', err.message));
+    }
+  }
+
+  const multiForm = document.getElementById('iocMultiSearch');
+  if (multiForm) {
+    const resBox = document.getElementById('iocMultiSearchResult');
+    const pagerBox = document.getElementById('iocMultiSearchPager');
+    let multiQuery = null;
+    async function runMultiSearch(before) {
+      const params = new URLSearchParams(multiQuery || new FormData(multiForm));
+      if (before) params.set('before', before);
+      resBox.replaceChildren(text('p', 'Searching…'));
+      pagerBox.replaceChildren();
+      try {
+        const d = await MS.getJSON('/api/ioc-search?' + params);
+        const rows = d.rows || [];
+        if (!rows.length) {
+          resBox.replaceChildren(text('p', 'No stored indicator found. Absence here does not establish provider absence.'));
+          return;
+        }
+        const table = document.createElement('table');
+        const head = document.createElement('tr');
+        ['Type', 'Value', 'Source', 'Severity', 'Status', 'Match', ''].forEach(h => head.append(text('th', h)));
+        const thead = document.createElement('thead'); thead.append(head); table.append(thead);
+        const body = document.createElement('tbody');
+        rows.forEach(r => {
+          const tr = document.createElement('tr');
+          const statusTxt = (r.enabled ? 'Active' : 'Disabled') + (r.suppression_active ? ' · Suppressed' : '');
+          tr.append(
+            text('td', r.ioc_type),
+            text('td', r.value),
+            text('td', r.source || '—'),
+            text('td', r.severity || '—'),
+            text('td', statusTxt),
+            text('td', params.get('q') ? (r.search_exact ? 'Exact' : 'Partial') : '—')
+          );
+          const actTd = document.createElement('td');
+          const inspect = text('button', 'Inspect');
+          inspect.type = 'button'; inspect.className = 'secondary small';
+          inspect.onclick = () => {
+            find.elements.type.value = r.ioc_type;
+            find.elements.value.value = r.value;
+            query = new FormData(find);
+            explore();
+            find.scrollIntoView({behavior: 'smooth', block: 'center'});
+          };
+          actTd.append(inspect);
+          tr.append(actTd);
+          body.append(tr);
+        });
+        table.append(body);
+        resBox.replaceChildren(table);
+        if (d.next_before) {
+          const nextBtn = text('button', 'Next 50');
+          nextBtn.type = 'button'; nextBtn.className = 'secondary';
+          nextBtn.onclick = () => runMultiSearch(d.next_before);
+          pagerBox.append(nextBtn);
+        }
+      } catch (err) {
+        resBox.replaceChildren(text('p', err.message));
+      }
+    }
+    multiForm.onsubmit = event => {
+      event.preventDefault();
+      multiQuery = new FormData(multiForm);
+      runMultiSearch();
+    };
+  }
+
+  loadOverview();
+  loadSuppressions();
 })();
