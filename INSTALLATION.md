@@ -427,6 +427,67 @@ In secure PostgreSQL mode:
 
 Owner/migration credentials are intentionally not retained in the shared base config after privilege provisioning. Keep them in the operator's external secret store for controlled upgrades.
 
+## PostgreSQL write tuning by the installer — 2026-12-27
+
+After a PostgreSQL fresh install or upgrade, `install-services.sh` runs
+`tools/postgres_write_tuning.py --apply`. It is on by default; set
+`MINISIEM_PG_TUNE=0` to skip it.
+
+- **Which server:** the Docker container named by `MINISIEM_PG_CONTAINER`;
+  otherwise a running container whose image name contains `postgres` and that
+  holds the configured database; otherwise a running local `postgresql*`
+  systemd unit that holds it. Nothing found: a note, and the install continues.
+- **Superuser:** `MINISIEM_PG_SUPERUSER`, else the container's `POSTGRES_USER`,
+  else `postgres` (local servers are reached as the `postgres` OS user).
+- **Targets** from the smaller of host RAM and the container or unit memory limit:
+
+  | Usable memory | shared_buffers | wal_buffers | max_wal_size |
+  | --- | --- | --- | --- |
+  | 30 GiB or more | 4GB | 64MB | 8GB |
+  | 12 GiB or more | 2GB | 32MB | 8GB |
+  | 6 GiB or more | 1GB | 16MB | 4GB |
+  | less | 512MB | 16MB | 2GB |
+
+  plus `min_wal_size=1GB`, `checkpoint_timeout=30min`, and `wal_compression`
+  (lz4, else pglz, else on) when it is off.
+- **Only raises.** A value already at or above its target (including one
+  waiting for a restart) is left alone, so a DBA's larger settings are kept and
+  re-running the installer changes nothing.
+- **Backup and restart:** `postgresql.auto.conf` is copied to
+  `postgresql.auto.conf.bak.<time>` in the data directory before any change.
+  The server is reloaded, never restarted; `shared_buffers` and `wal_buffers`
+  need a restart, and the installer prints the exact command.
+- **Failure** prints a warning; the install never fails because of tuning.
+
+These settings apply to the whole PostgreSQL server, including other
+applications sharing it. Allow for: the extra memory; up to `max_wal_size` of
+WAL in `pg_wal` (briefly more under load); and a longer start after an unclean
+stop, because up to 30 minutes of WAL may be replayed. Measure recovery-time
+targets again after enabling it.
+
+To see the plan without changing anything:
+
+```bash
+sudo python3 tools/postgres_write_tuning.py --db-config db-config.json [--container NAME]
+```
+
+To undo: restore the backup file (or `ALTER SYSTEM RESET <setting>`), then reload
+or restart PostgreSQL.
+
+## ATT&CK catalog download by the installer — 2026-12-27
+
+`install-services.sh` downloads the Enterprise ATT&CK STIX bundle (version
+`MINISIEM_ATTACK_VERSION`, default 20.2) to
+`/var/lib/mini-siem/attack-catalog/` unless the file is already there or
+`MINISIEM_ATTACK_FETCH=0`. The bundle is checked to be a STIX bundle of that
+version, and its SHA-256 is passed to the listener and dashboard units
+(`MINISIEM_ATTACK_CATALOG`, `MINISIEM_ATTACK_VERSION`, `MINISIEM_ATTACK_SHA256`),
+so a later change to the file is detected. Without `MINISIEM_ATTACK_SHA256` the
+first download is trusted; set it to the published digest to pin it. Use
+`MINISIEM_ATTACK_CATALOG` for a file you supply (offline installs) and
+`MINISIEM_ATTACK_URL` for a mirror. A failed or invalid download only skips
+ATT&CK coverage. A SHA-256 mismatch stops the install.
+
 ## Setup -> Troubleshoot packet capture
 
 `install-services.sh` installs a constrained root-owned helper used by the dashboard's **Setup -> Troubleshoot** tab. The dashboard service account may sudo only that helper; the helper accepts one source IP and captures packet headers only on configured syslog ports for a short bounded window.

@@ -141,8 +141,9 @@ def _in_package(entry, profile):
 def evidence(registry, namespace, reference):
     base = namespace + "entry:" + reference["event_id"] + ":"
     conn = registry.conn
-    query = conn.execute("SELECT value FROM app_config WHERE SUBSTR(key,1,?)=?",
-                         (len(base), base))
+    clause, params = metadata.prefix_clause(conn, base)
+    query_sql = "SELECT value FROM app_config WHERE " + clause
+    query = conn.execute(query_sql, params)
     identity = metadata.load(conn, namespace + "identity:" + reference["event_id"])
     for row in query.fetchall():
         item = json.loads(row["value"])
@@ -219,10 +220,9 @@ def inspect(registry, probe_id, after=None):
         raise Reject("INTELLIGENT_PROBE_REQUIRED", 403)
     base = metadata.prefix(probe_id) + "findings:item:"
     cursor = base + (check(b2.hexhash, after) if after is not None else "")
-    rows = registry.conn.execute(
-        "SELECT key,value FROM app_config WHERE SUBSTR(key,1,?)=? AND key>? ORDER BY key LIMIT ?",
-        (len(base), base, cursor, 51),
-    ).fetchall()
+    clause, params = metadata.prefix_clause(registry.conn, base)
+    query_sql = "SELECT key,value FROM app_config WHERE " + clause + " AND key>? ORDER BY key LIMIT ?"
+    rows = registry.conn.execute(query_sql, (*params, cursor, 51)).fetchall()
     def view(item):
         # verified: every event was checked against committed B2 metadata.
         return {**{k: v for k, v in item.items() if k != "evidence_references"},

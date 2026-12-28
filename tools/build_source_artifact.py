@@ -160,6 +160,7 @@ REQUIRED_FILES = {
     "process_tree.py": 1000,
     "tools/two_host_qualification.py": 1000,
     "source_properties.py": 1000,
+    "tools/postgres_write_tuning.py": 1000,
     "field_reference.py": 1000,
     "static/field_reference.js": 1000,
     "templates/includes/field_reference.html": 500,

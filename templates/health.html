@@ -153,8 +153,16 @@ async function load(){
       bytes(d.memory.used)+' / '+bytes(d.memory.total), 75, 90));
   }
   if(d.disk && d.disk.available){
+    const w=d.disk.warn_percent||80, c=d.disk.crit_percent||90;
+    const hint=d.disk.status==='critical'?' · Low space: check archive/retention/temp logs':(d.disk.status==='warning'?' · Getting full: review retention or free space':'');
     sys.push(gauge('Disk ('+d.disk.path+')', d.disk.percent, d.disk.percent+'<span class="unit">%</span>',
-      bytes(d.disk.used)+' / '+bytes(d.disk.total)+' — '+bytes(d.disk.free)+' free', 80, 90));
+      bytes(d.disk.used)+' / '+bytes(d.disk.total)+' — '+bytes(d.disk.free)+' free'+hint, w, c));
+  }
+  if(d.archive_disk && d.archive_disk.available){
+    const aw=d.archive_disk.warn_percent||80, ac=d.archive_disk.crit_percent||90;
+    const ahint=d.archive_disk.status==='critical'?' · Low space: verify archive retention':(d.archive_disk.status==='warning'?' · Getting full':'');
+    sys.push(gauge('Archive disk ('+d.archive_disk.path+')', d.archive_disk.percent, d.archive_disk.percent+'<span class="unit">%</span>',
+      bytes(d.archive_disk.used)+' / '+bytes(d.archive_disk.total)+' — '+bytes(d.archive_disk.free)+' free'+ahint, aw, ac));
   }
   if(d.load && d.load.available){
     const pct = d.load.cores? (d.load.one/d.load.cores*100):0;

@@ -12,6 +12,16 @@ def configure(services):
 
 def resolve_feed_key(feed_row):
     enc=feed_row.get("key_encrypted") or ""; return secretbox.decrypt(enc,_svc.secretbox_master()) if enc else ""
+def _parse_refresh_hours(raw):
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool):
+        raise ValueError("refresh_hours must be a number")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError("refresh_hours must be a number")
+    return max(0, min(value, 720))
 @bp.get("/api/ioc-feeds")
 def list_feeds():
     conn = _svc.get_conn()
@@ -34,7 +44,9 @@ def create_feed():
     name, url = body["name"].strip(), body["url"].strip()
     if not name or not url:return jsonify({"error":"name and url are required"}),400
     if not url.lower().startswith(("http://","https://")):return jsonify({"error":"url must start with http:// or https://"}),400
-    sev=severity_mod.normalize(body.get("severity") or "warning") or "warning"; refresh=max(0,min(int(body.get("refresh_hours",0) or 0),720)); scheme=(body.get("auth_scheme") or "none").lower(); valid={"none","header","authorization","query_param","basic"}
+    try: refresh=_parse_refresh_hours(body.get("refresh_hours",0))
+    except ValueError as exc:return jsonify({"error":str(exc)}),400
+    sev=severity_mod.normalize(body.get("severity") or "warning") or "warning"; scheme=(body.get("auth_scheme") or "none").lower(); valid={"none","header","authorization","query_param","basic"}
     if scheme not in valid:return jsonify({"error":f"auth_scheme must be one of {sorted(valid)}"}),400
     config = body.get("json_profile")
     if config is not None:
@@ -136,8 +148,13 @@ def update_feed(fid):
     denied=_svc.require_admin()
     if denied is not None:return denied
     body=request.get_json(force=True,silent=True) or {}; c=_svc.get_conn()
+    if not c.execute("SELECT 1 FROM ioc_feeds WHERE id=?",(fid,)).fetchone():
+        return jsonify({"error":"feed not found"}),404
+    if "refresh_hours" in body:
+        try: refresh=_parse_refresh_hours(body["refresh_hours"])
+        except ValueError as exc:return jsonify({"error":str(exc)}),400
+        c.execute("UPDATE ioc_feeds SET refresh_hours=? WHERE id=?",(refresh,fid))
     if "enabled" in body:c.execute("UPDATE ioc_feeds SET enabled=? WHERE id=?",(1 if body["enabled"] else 0,fid))
-    if "refresh_hours" in body:c.execute("UPDATE ioc_feeds SET refresh_hours=? WHERE id=?",(max(0,min(int(body["refresh_hours"] or 0),720)),fid))
     c.commit(); return jsonify({"ok":True})
 @bp.delete("/api/ioc-feeds/<int:fid>")
 def delete_feed(fid):

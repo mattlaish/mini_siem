@@ -130,8 +130,15 @@ class FileLock:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
 
     def share(self):
-        self._unlock()
-        self._acquire(True)
+        if os.name == "nt":
+            self._unlock()
+            self._acquire(True)
+        else:
+            # flock converts LOCK_EX to LOCK_SH in one call. Linux does not
+            # guarantee the conversion is atomic (a waiting locker may get in
+            # between), so this behaves like the unlock + lock above; callers
+            # must still handle BlockingIOError.
+            self._acquire(True)
 
     def close(self):
         if self.fd is not None:

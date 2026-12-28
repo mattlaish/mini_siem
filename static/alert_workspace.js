@@ -13,7 +13,8 @@
   const NEXT = {new: ['acknowledged', 'investigating', 'resolved'], acknowledged: ['investigating', 'resolved'],
                 investigating: ['resolved'], resolved: ['closed', 'investigating'], closed: ['investigating']};
   const DONE = ['resolved', 'closed'];
-  let summary = null, alertRow = null, eventsPage = 1, saving = false;
+  let summary = null, alertRow = null, eventsPage = 1, saving = false, formDirty = false;
+  MS.guardDraft(() => formDirty);
 
   async function loadSummary() {
     const [s, wf] = await Promise.all([MS.getJSON(`/api/alerts/${id}/summary?format=json`),
@@ -65,6 +66,9 @@
       $('awTree').innerHTML = `<ul class="aw-tree">${html}</ul>`
         + (t.pid_links ? '<p class="sub">⚠ Some links use process IDs (Security 4688), which Windows reuses: treat them as likely, not certain.</p>' : '')
         + (t.truncated ? '<p class="sub">The tree is longer than shown (limits: 10 parents, 3 levels and 50 children each).</p>' : '');
+      // Opened from the queue's "View process tree" link: the panel was hidden
+      // when the browser handled #awTreePanel, so scroll to it now.
+      if (location.hash === '#awTreePanel') $('awTreePanel').scrollIntoView({block: 'start'});
     } catch (err) { /* not a process event: keep the panel hidden */ }
   }
 
@@ -92,6 +96,7 @@
       f.outcome.required = f.status.value === 'resolved' && !DONE.includes(st);
     };
     f.status.addEventListener('change', sync); sync();
+    ['input', 'change'].forEach(ev => f.addEventListener(ev, () => { formDirty = true; }));
     f.addEventListener('submit', async e => {
       e.preventDefault();
       if (saving) return;
@@ -106,6 +111,7 @@
         const r = await fetch(`/api/alerts/${id}/workflow`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.error || `Save failed (HTTP ${r.status})`);
+        formDirty = false;
         MS.toast(`Alert #${id} saved.`, 'success');
         await Promise.all([loadSummary(), loadTimeline()]);
       } catch (err) {
@@ -162,7 +168,8 @@
     try {
       const d = await MS.getJSON(`/api/alerts/${id}/pivots?${new URLSearchParams({kind: e.kind, entity: e.value})}`);
       const rows = d.events.map(ev => `<tr><td>${MS.timeHTML(ev.received_at)}</td><td>${esc([ev.source_ip, ev.destination].filter(Boolean).join(' → ') || ev.hostname || '')}</td><td class="msg">${esc(ev.message)}</td></tr>`).join('');
-      box.innerHTML = `<p class="sub">${d.evidence_count} events${d.capped ? ' (at least; more exist)' : ''} between ${MS.timeHTML(d.window.from)} and ${MS.timeHTML(d.window.to)}.</p>`
+      const shownNote = d.evidence_count > d.events.length ? ` (showing first ${d.events.length})` : '';
+      box.innerHTML = `<p class="sub">${d.evidence_count} events${d.capped ? ' (at least; more exist)' : ''}${shownNote} between ${MS.timeHTML(d.window.from)} and ${MS.timeHTML(d.window.to)}.</p>`
         + (rows ? `<div class="table-scroll"><table class="aw-ev"><tbody>${rows}</tbody></table></div>` : '');
     } catch (err) { box.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
   }

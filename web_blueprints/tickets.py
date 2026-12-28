@@ -33,7 +33,8 @@ def config_set():
     if "method" in body:updates["ticket_method"]="PUT" if str(body["method"]).upper()=="PUT" else "POST"
     if "headers" in body:
         try: hdrs=body["headers"] if isinstance(body["headers"],dict) else json.loads(body["headers"] or "{}")
-        except Exception:return jsonify({"error":"headers must be valid JSON (e.g. {\"Authorization\": \"Bearer ...\"})"}),400
+        except Exception:return jsonify({"error":"headers must be valid JSON object (e.g. {\"Authorization\": \"Bearer ...\"})"}),400
+        if not isinstance(hdrs,dict):return jsonify({"error":"headers must be a JSON object (e.g. {\"Authorization\": \"Bearer ...\"})"}),400
         updates["ticket_headers"]=json.dumps(hdrs)
     if "template" in body:updates["ticket_template"]=str(body["template"]).strip()
     if "min_severity" in body:updates["ticket_min_severity"]=severity_mod.normalize(str(body["min_severity"])) or "warning"

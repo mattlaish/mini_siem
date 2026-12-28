@@ -133,12 +133,19 @@ class _RuntimeForwarder:
         self.min_severity = (row.get("min_severity") or "").lower()
         self.origin_mode = (row.get("origin_mode") or "off").lower()
         self.tcp_framing = (row.get("tcp_framing") or "newline").lower()
-        self._regex = re.compile(self.filter_pattern, re.IGNORECASE) if self.filter_pattern else None
+        self._stat_lock = threading.Lock()
+        self._regex = None
+        self._regex_error = None
+        if self.filter_pattern:
+            try:
+                self._regex = re.compile(self.filter_pattern, re.IGNORECASE)
+            except re.error as exc:
+                self._regex_error = f"Invalid filter_pattern regex: {exc}"
         self._tcp_sock = None
         # in-memory counters, flushed to DB periodically
         self.pending_count = 0
         self.last_forward_at = None
-        self.last_error = None
+        self.last_error = self._regex_error
 
     def config_signature(self):
         return (self.name, self.host, self.port, self.protocol,
@@ -148,7 +155,7 @@ class _RuntimeForwarder:
     # -- filtering ---------------------------------------------------------
 
     def wants(self, event: dict) -> bool:
-        if not self.enabled:
+        if not self.enabled or self._regex_error:
             return False
         min_canon = severity_mod.normalize(self.min_severity)
         if min_canon:
@@ -161,26 +168,31 @@ class _RuntimeForwarder:
 
     # -- sending -----------------------------------------------------------
 
-    def send(self, raw: str, udp_sock: socket.socket):
+    def send(self, raw: str, udp_sock: socket.socket, udp6_sock: socket.socket = None):
         try:
             if self.protocol == "tcp":
                 self._send_tcp(raw)
             else:
-                udp_sock.sendto(raw.encode("utf-8", errors="replace"), (self.host, self.port))
-            self.pending_count += 1
-            self.last_forward_at = datetime.now(timezone.utc).isoformat()
-            self.last_error = None
+                payload = raw.encode("utf-8", errors="replace")
+                if ":" in self.host and udp6_sock is not None:
+                    udp6_sock.sendto(payload, (self.host, self.port))
+                else:
+                    udp_sock.sendto(payload, (self.host, self.port))
+            with self._stat_lock:
+                self.pending_count += 1
+                self.last_forward_at = datetime.now(timezone.utc).isoformat()
+                self.last_error = None
             return True
         except Exception as exc:
-            self.last_error = f"{type(exc).__name__}: {exc}"
+            with self._stat_lock:
+                self.last_error = f"{type(exc).__name__}: {exc}"
             self._close_tcp()
             return False
 
     def _send_tcp(self, raw: str):
         if self._tcp_sock is None:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s = socket.create_connection((self.host, self.port), timeout=3)
             s.settimeout(3)
-            s.connect((self.host, self.port))
             self._tcp_sock = s
         payload = raw.encode("utf-8", errors="replace")
         if self.tcp_framing == "octet":
@@ -212,15 +224,35 @@ class ForwarderManager:
         self.reload_interval = reload_interval
         self.flush_interval = flush_interval
         self._udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._udp6_sock = None
+        try:
+            self._udp6_sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        except OSError:
+            self._udp6_sock = None
         self._forwarders = {}   # id -> _RuntimeForwarder
         self._warned_loops = set()  # forwarder ids already warned about
         self._fw_lock = threading.Lock()
+        self._stop = threading.Event()
         self._reload()
         if background:
             t = threading.Thread(target=self._background_loop, daemon=True)
             t.start()
 
     # -- public API ----------------------------------------------------------
+
+    def close(self):
+        self._stop.set()
+        with self._fw_lock:
+            for fw in self._forwarders.values():
+                fw._close_tcp()
+        for sock in (self._udp_sock, self._udp6_sock):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        self._udp_sock = None
+        self._udp6_sock = None
 
     def forward(self, event: dict, require_success=False):
         raw = event.get("raw")
@@ -231,7 +263,7 @@ class ForwarderManager:
         failed = False
         for fw in targets:
             # per-destination: byte-faithful passthrough, or origin-annotated
-            if fw.send(apply_origin(raw, event, fw.origin_mode), self._udp_sock) is False:
+            if fw.send(apply_origin(raw, event, fw.origin_mode), self._udp_sock, self._udp6_sock) is False:
                 failed = True
         if failed and require_success:
             raise OSError("Event forwarding failed")
@@ -240,8 +272,7 @@ class ForwarderManager:
 
     def _background_loop(self):
         last_flush = time.time()
-        while True:
-            time.sleep(self.reload_interval)
+        while not self._stop.wait(self.reload_interval):
             try:
                 self._reload()
             except Exception as exc:
@@ -270,6 +301,7 @@ class ForwarderManager:
             for row in rows:
                 if self._is_self_loop(row):
                     if row["id"] in self._forwarders:
+                        self._forwarders[row["id"]]._close_tcp()
                         del self._forwarders[row["id"]]
                     if row["id"] not in self._warned_loops:
                         self._warned_loops.add(row["id"])
@@ -301,17 +333,16 @@ class ForwarderManager:
 
     def _flush_stats(self):
         with self._fw_lock:
-            snapshots = [
-                (fw.pending_count, fw.last_forward_at, fw.last_error, fw.id)
-                for fw in self._forwarders.values()
-                if fw.pending_count or fw.last_error or fw.last_forward_at
-            ]
+            snapshots = []
             for fw in self._forwarders.values():
-                fw.pending_count = 0
+                with fw._stat_lock:
+                    count, last_at, last_err = fw.pending_count, fw.last_forward_at, fw.last_error
+                if count or last_err or last_at:
+                    snapshots.append((fw, count, last_at, last_err, fw.id))
         if not snapshots:
             return
         with self.storage.lock:
-            for count, last_at, last_err, fw_id in snapshots:
+            for _, count, last_at, last_err, fw_id in snapshots:
                 self.storage.conn.execute(
                     """UPDATE forwarders
                        SET forwarded_count = forwarded_count + ?,
@@ -321,3 +352,8 @@ class ForwarderManager:
                     (count, last_at, last_err, fw_id),
                 )
             self.storage.conn.commit()
+        # Subtract only after commit succeeds so a failed DB update never loses counts.
+        for fw, count, _, _, _ in snapshots:
+            if count:
+                with fw._stat_lock:
+                    fw.pending_count = max(0, fw.pending_count - count)

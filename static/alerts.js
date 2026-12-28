@@ -130,11 +130,12 @@
     updateBulk();
   }
   async function bulk(payload, verb) {
-    if(saving||!MS.confirmDiscard(drawerDirty))return;drawerDirty=false;
     const ids = [...picked];
     if (!ids.length) return;
+    if(saving||!MS.confirmDiscard(drawerDirty))return;
     try {
       const d = await api('/api/alerts/workflow/bulk', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids, ...payload})});
+      drawerDirty=false;
       const parts = [`${d.updated.length} ${verb}`];
       if (d.unchanged.length) parts.push(`${d.unchanged.length} already set`);
       if (d.skipped.length) parts.push(`${d.skipped.length} skipped (${d.skipped[0].reason}${d.skipped.length > 1 ? ', …' : ''})`);
@@ -186,7 +187,7 @@
       const position=rows.findIndex(row=>row.id===id);
       drawer.innerHTML = `
         <h2><span>Alert #${a.id}</span><button type="button" id="aqClose" aria-label="Close detail">Close</button></h2>
-        <p class="muted">${position>=0?`Alert ${position+1} of ${rows.length} loaded`:'This alert is outside the current filters'} · <a href="/alerts/${a.id}">Open investigation page →</a></p>${contextLinks}
+        <p class="muted">${position>=0?`Alert ${position+1} of ${rows.length} loaded`:'This alert is outside the current filters'} · <a href="/alerts/${a.id}">Open investigation page →</a>${fields['process.name'] ? ` · <a href="/alerts/${a.id}#awTreePanel">View process tree →</a>` : ''}</p>${contextLinks}
         <div><span class="badge sev-${esc(a.severity)}">${esc(MS.alertSeverity(a.severity))}</span> <strong>${esc(MS.label(a.rule_name))}</strong></div>
         <p style="font-size:13px;line-height:1.5;">${esc(a.description)}</p>
         <dl><dt>Created</dt><dd>${MS.timeHTML(a.created_at, true)}</dd><dt>Source</dt><dd>${esc(a.source_ip || '—')}</dd>
@@ -203,14 +204,14 @@
           <label>Assignee<input name="assignee" value="${esc(a.workflow_assignee || '')}" placeholder="unassigned"></label>
           <label>Note<textarea name="note" rows="2" placeholder="What you found / why"></textarea></label>
           <div><button type="submit" class="btn-primary">Save</button><button type="submit" name="next" value="1">Save and next</button>
-            <a href="/?ids=${esc(a.log_ids || '')}" style="margin-left:10px;font-size:12px;">Open related logs →</a></div>
-        </form>` : `<p class="muted">Read-only: analyst or administrator role is needed to change alerts. <a href="/?ids=${esc(a.log_ids || '')}">Open related logs →</a></p>`}
+            ${String(a.log_ids || '').trim() ? `<a href="/?ids=${esc(String(a.log_ids).trim())}" style="margin-left:10px;font-size:12px;">Open related logs →</a>` : ''}</div>
+        </form>` : `<p class="muted">Read-only: analyst or administrator role is needed to change alerts.${String(a.log_ids || '').trim() ? ` <a href="/?ids=${esc(String(a.log_ids).trim())}">Open related logs →</a>` : ''}</p>`}
         <h3 style="font-size:13px;margin:14px 0 4px;">History</h3><div class="aq-hist">${history}</div>
         <h3 style="font-size:13px;margin:14px 0 4px;">Original events</h3>
         ${events ? `<pre>${esc(events)}</pre>` : '<p class="muted">No linked events are currently available here. Check Log Search for archived evidence.</p>'}
         <p class="muted" style="font-size:11px;">${esc(ev.note || '')}</p>`;
       $('aqClose').onclick = close;
-      if(context?.window)drawer.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{
+      drawer.querySelectorAll?.('a').forEach(a=>a.addEventListener('click',()=>{
         const list=$('aqRows').closest('.table-scroll');
         try{sessionStorage.setItem('mini-siem-alert-position',JSON.stringify({query:location.search,id,loaded:rows.length,scroll:list?.scrollTop||0}));}catch{}
         if(a.getAttribute('href')?.startsWith('/?ids=')){const url=new URL(a.href,location.origin);url.searchParams.set('return',location.pathname+location.search);a.href=url.pathname+url.search;}
@@ -241,7 +242,7 @@
             const next=nextIds.find(candidate=>rows.some(a=>a.id===candidate));
             if(next){select(rows.findIndex(a=>a.id===next));await open(next);}
             else{openId=null;syncUrl();drawer.innerHTML='<h2>Finished this loaded queue</h2><p>No later alert remains in the current loaded results. Close this panel to change filters or load older alerts.</p><button id="aqClose" type="button">Close</button>';$('aqClose').onclick=close;}
-          }else open(id);
+          }else if(openId===id) open(id);
         } catch (err) { MS.toast(err.message, 'error'); } finally{saving=false;f.querySelectorAll('input,select,textarea,button').forEach(el=>el.disabled=false);}
       };
     } catch (err) {
@@ -258,17 +259,19 @@
     return api(`/api/alerts/${id}/workflow`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   }
   async function acknowledge() {
-    if(saving||!MS.confirmDiscard(drawerDirty))return;drawerDirty=false;
     const a = rows[selected];
     if (!a || !canTriage) return;
     if (!(NEXT[status(a)] || []).includes('acknowledged')) { MS.toast(`Alert #${a.id} is ${status(a)}; it can't be acknowledged.`, 'error'); return; }
+    if(saving||!MS.confirmDiscard(drawerDirty))return;
     try {
       if (a.detection_evidence?.evidence_revision) {
+        drawerDirty=false;
         await open(a.id);
         MS.toast('Review the current evidence before acknowledging.', 'info');
         return;
       }
       await save(a.id, {status: 'acknowledged'});
+      drawerDirty=false;
       MS.toast(`Alert #${a.id} acknowledged.`, 'success');
       await load();
       if (openId === a.id) open(a.id);

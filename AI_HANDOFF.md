@@ -1,5 +1,103 @@
 # AI Handover Prompt - mini-SIEM
 
+## Audit patch follow-up — 2026-12-25 (cloud session, branch claude/test-onxon1)
+
+The 2026-12-24 patch was applied unchanged (previous commit). Follow-up:
+- **`process_tree.py`**: every parent/child/PID-reuse lookup now filters by
+  `host.name` inside the query (SQLite: join on the host field row, using
+  `idx_lf_field_value_norm` and `idx_lf_log_id`; PostgreSQL: `host.name` added to
+  the `search_fields @>` match). Without it, the same PID on other Windows hosts
+  filled the 20/100-row limits first, so PID reuse on the event's own host was
+  missed and a later process's children were attached. A full candidate page now
+  also reports `truncated`. Events without a host never match (as `_same_host`).
+- **Correction to the patch notes:** `/api/logs` could not leak a connection.
+  Inside a request `get_conn()` returns `_RequestConnectionProxy`, whose
+  `close()` is a no-op; `teardown_appcontext` closes the real connection even when
+  the route raises. The patch's try/finally is harmless and was kept. A test now
+  pins the actual guarantee (teardown closes the connection after a failing
+  field lookup; it fails if the teardown is removed).
+- Tests added to `tests/test_bugfix_regressions.py`: other-host PID reuse,
+  other-host children, connection release, and the lock release in
+  `--rebind-journal` (fails on pre-patch code).
+- Full suite with local PostgreSQL: 812 passed, 1 skipped.
+
+## Review fixes for the 2026-12-27 source update (cloud session, branch claude/test-onxon1)
+
+The supplied source was committed unchanged first; this follow-up fixes what
+review found (owner asked to fix, not remove, the installer tuning):
+- **SAAC duplicate suppression (`detection.py`)**: per-identity rows are now
+  created and locked before they are read (`INSERT ... ON CONFLICT DO NOTHING`,
+  then `SELECT ... FOR UPDATE` on PostgreSQL), restoring the serialization the
+  single state row gave. The supplied version read them unlocked, so two
+  ingest processes opened two alerts for one identity
+  (`test_detection_config_and_concurrent_duplicate_evidence` failed). Prune
+  runs only above `SAAC_MAX_IDENTITIES` (index range count), skips rows other
+  transactions hold (`SKIP LOCKED`, no deadlock between pruners), and the legacy
+  `detection_replay_v1` row is read without locking. Out-of-order events within
+  the window joining the open alert is kept (author's intended change, tested).
+- **`saac.py`**: `include_source` no longer prefers `event.provider` (the same
+  Windows provider name on every host) over the sender address.
+- **Installer PostgreSQL tuning** moved to `tools/postgres_write_tuning.py`
+  (still on by default). Fixed: systemd mode passed psql arguments to `su`, so
+  wal_compression, the config backup and the restart note silently failed;
+  values could be lowered; memory ignored container/unit limits; the database
+  name was pasted into SQL; container superuser assumed `postgres`. Now: only
+  raises (also counts values pending restart via `pg_file_settings`), honours
+  `MINISIEM_PG_CONTAINER` / `MINISIEM_PG_SUPERUSER`, reports exact changes and
+  the restart command, never fails the install. Tested live against
+  PostgreSQL 16 (apply, re-run is a no-op, reset). ROADMAP P11 records the
+  owner decision.
+- **ATT&CK catalog**: the env lines were computed after the listener unit was
+  written and never added to the dashboard unit; the download now runs before
+  both units and both get them.
+- **Health archive gauge** read `archive.dir`/`archive.path`; it now uses
+  `archive._archive_dir` (`archive.directory`).
+- **`secretbox.py`**: SB2 (AES-256-GCM) only with
+  `MINISIEM_SECRETBOX_FORMAT=sb2` (fails loudly without `cryptography`);
+  default SB1 is readable on every host and restore target. Both still decrypt.
+- **`workflow.js`**: removed the catch-all that marked every field in a panel
+  clean after any successful request there.
+- **`rules.py`**: stale-key sweep runs when the key set doubles or once per
+  window, not on every event above 1024 keys.
+- **`alert_workspace.js`**: scrolls to the process tree when opened from the
+  queue's link (the panel was hidden when the browser handled the anchor).
+- **Corrections to the 2026-12-25 notes below**: Linux `flock` LOCK_EX→LOCK_SH
+  conversion is not atomic (comment and test name corrected; behaviour
+  unchanged). On PostgreSQL the `prefix_clause` `LIKE` cannot use the
+  `app_config` key index under a non-C collation; it is index-friendly on SQLite only.
+- Docs: INSTALLATION.md (tuning, ATT&CK download), SECURITY.md (secret format).
+
+## Deep ingest/journal audit merge — 2026-12-25
+
+Merged the 2026-12-25 deep module audit fixes on top of the `claude/test-onxon1` follow-up (keeping all `process_tree.py` host-scoped query improvements and `/api/logs` teardown test intact):
+- **`ingest_workers.py`**: `ProcessIngest.supervise()` joins exited children (`proc.join(timeout=0.1)`) and swaps in the fresh queue before closing `old`; `submit()` retries once on `(ValueError, OSError)` during queue swap and counts drops instead of crashing receive threads; `stats()` handles closed-queue `qsize()` errors; `_child_main()` rolls back `storage.conn` on event exception (preventing PostgreSQL `InFailedSqlTransaction` poisoning) and calls `engine.stop_monitor()` / `storage.close()` in `finally`.
+- **`ingest_journal.py`**: `FileLock.share()` uses atomic POSIX `flock(LOCK_SH | LOCK_NB)` downgrade instead of `_unlock()` + `_acquire(True)` (Windows keeps unlock + lock).
+- **`durable_ingest.py`**: `_worker()` guards `rollback()` so a dropped DB connection during rollback closes and resets `store = None` to reconnect cleanly.
+- **`tests/test_bugfix_regressions.py`**: Added 5 Flask-free regression tests covering queue swap ordering + `join()`, `submit()` closed-queue recovery, `_child_main()` rollback/cleanup, POSIX `FileLock.share()` atomic downgrade, and `durable_ingest._worker()` broken-rollback reconnect. Updated prefix lookups in `intelligent_probe.py`, `intelligent_recovery.py`, `intelligent_search.py`, and `probe_findings.py` to use `intelligent_probe.prefix_clause()` (`key>=? AND key<?` covering-index scan on SQLite; escaped `key LIKE ? ESCAPE '\\'` on PostgreSQL) instead of `SUBSTR(key,1,?)=?`. Refreshed the 4 guarded SHA-256 entries in `dashboard-start-compat.json`.
+
+## Core non-Probe code review fixes — 2026-12-25
+
+- **`forwarder.py`**: Added `_stat_lock` around `pending_count` / `last_forward_at` / `last_error` updates in `send()`; updated `_flush_stats()` to subtract `pending_count` only after DB `commit()` succeeds (preventing lost counts on DB failure); guarded `re.compile(filter_pattern)` so one malformed regex does not break `_reload()` for all destinations; closed TCP socket before deleting self-loop forwarders; added IPv6 support via `socket.create_connection()` and lazy IPv6 UDP socket; added `close()` with `threading.Event` stop flag.
+- **`auth.py`**: Updated `_idle_timeout_seconds(conn=None)` to wrap owned connections in `try/finally: conn.close()` and reused the session-verification DB connection in `_guard()` (cutting per-request DB checkouts in half). Refreshed `auth.py` SHA-256 in `dashboard-start-compat.json`.
+- **`threatintel.py`**: Added `conn.rollback()` on exception in `IOCMatcher.process()` and added `close()` with `threading.Event` stop flag.
+- **`rules.py`**: Added stale-key pruning in `ThresholdRule._hits` when `len(_hits) > 1024`; aligned `replay_threshold_rules()` out-of-order timestamp handling with `ThresholdRule.evaluate()`; cleared `changed_window = False` on rollback in `_process()`.
+- **`normalize.py`**: Added `close()` with `threading.Event` stop flag to `FieldIndexer`.
+- **Verification**: Added 4 Flask-free regression tests in `tests/test_bugfix_regressions.py` (35 passed, 1 deselected across regression/crash-recovery/start-guard/recovery-check; `check_placeholder_truth.py`: PASS; `security_static_scan.py`: 0 findings; `dashboard-start-compat.json`: PASS).
+
+## Audit & bug-fix pass — 2026-12-24
+
+Fixed five verified defects found during source audit and added Flask-free regression tests (`tests/test_bugfix_regressions.py`):
+- **`process_tree.py`**: `_same_host()` now requires a non-empty `host.name` so events lacking a hostname are never linked across hosts; `_candidates()` now supports `ascending=True` so `_children()` finds the earliest PID reuse and earliest children (instead of `DESC LIMIT` + `reversed()`); `_children()` now propagates `MAX_CHILDREN` truncation into `tree()["truncated"]`.
+- **`static/field_reference.js`**: Capture `panel.contains(document.activeElement)` before calling `close()` on Escape, because hiding the popover blurs focused descendants before the check runs.
+- **`tools/recovery_check.py`**: `rebind_journal()` now handles a missing `journal_identity` row via upsert instead of crashing on `fetchone()[0]`, and closes already-acquired `FileLock` handles if a later lock raises `BlockingIOError`.
+- **`alert_handoff.py`**: Strip whitespace around `log_ids` entries (`value.strip().isdigit()`), matching `entity_context.py` and `web_blueprints/alert_workspace.py`.
+- **`dashboard.py`**: Wrap `/api/logs` field-lookup query inside `try: ... finally: conn.close()` so a query error or PostgreSQL statement timeout cannot leak the pooled connection. Start-guard proof refreshed in `dashboard-start-compat.json`.
+
+Verification in local sandbox (Python 3.11.2, SQLite only — `flask` and PostgreSQL not installed in this environment):
+- `tests/test_bugfix_regressions.py`, `tests/test_recovery_check.py`, `tests/test_dashboard_start_guard.py`: 19 passed.
+- `tools/check_placeholder_truth.py`: PASS; `security_static_scan.py`: 0 findings; `dashboard-start-compat.json`: PASS; `node --check static/field_reference.js`: PASS.
+- Flask/dashboard route tests (38 modules) and PostgreSQL live tests were `NOT_RUN` in this environment.
+
 ## Log Search field reference popover — 2026-12-23 (cloud session, branch claude/test-onxon1)
 
 The user asked to merge two designs: a field reference popover feature brief

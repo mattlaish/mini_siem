@@ -272,8 +272,9 @@ def checkpoint_data(registry, probe, grant):
         raise Reject("HOLD_REQUIRED_FOR_CHECKPOINT", 409)
     probe_id = probe["probe_id"]
     namespace = metadata.prefix(probe_id)
-    rows = registry.conn.execute("SELECT key,value FROM app_config WHERE SUBSTR(key,1,?)=? ORDER BY key",
-                                 (len(namespace), namespace)).fetchall()
+    clause, params = metadata.prefix_clause(registry.conn, namespace)
+    query_sql = "SELECT key,value FROM app_config WHERE " + clause + " ORDER BY key"
+    rows = registry.conn.execute(query_sql, params).fetchall()
     items = [{"key": row["key"][len(namespace):], "sha256": wire.sha(json.loads(row["value"]))}
              for row in rows]
     evidence = {"kind": "intelligent_central_checkpoint_v1", "version": 1,

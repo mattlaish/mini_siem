@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $=id=>document.getElementById(id),esc=MS.escape,isAdmin=document.body.dataset.role==='admin';
-  let data=null,busy=false,lastGood='',ownerDraft=new Map(),props={};
+  let data=null,busy=false,lastGood='',ownerDraft=new Map(),props={},propsLoaded=false;
   MS.guardDraft(()=>ownerDraft.size>0);
   function render(){
     if(!data)return;
@@ -40,7 +40,7 @@
     $('sourceWorkers').innerHTML='<h3>Workers</h3>'+data.workers.map(w=>`<p>${esc(w.name)} · ${w.alive?'Active':'Heartbeat overdue'}${w.name.startsWith('ingest:')?' · '+(loads[Number(w.name.split(':')[1])+1]||0)+' source events waiting':''}${w.reason?' · '+esc(w.reason):''}</p>`).join('');
   }
   async function loadProps(){
-    try{props=(await MS.getJSON('/api/sources/properties')).properties||{};}catch(e){/* names stay hidden; sources still show */}
+    try{props=(await MS.getJSON('/api/sources/properties')).properties||{};propsLoaded=true;}catch(e){/* retry on next refresh */}
   }
   async function editDetails(source){
     const p=props[source.toLowerCase()]||{};
@@ -59,6 +59,7 @@
     }catch(e){MS.toast(e.message,'error');}
   }
   async function load(manual=false){if(busy)return;busy=true;try{
+    if(!propsLoaded)await loadProps();
     data=await MS.getJSON('/api/collection');lastGood=MS.fmtTime(data.observed_at);$('sourcesUpdated').textContent='Updated '+lastGood;
     if(manual||!$('sourceRows').contains(document.activeElement))render();
   }catch(e){$('sourcesUpdated').textContent=e.message+(lastGood?' · Showing observations from '+lastGood:'');}finally{busy=false;}}

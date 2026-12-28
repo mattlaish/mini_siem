@@ -8,41 +8,97 @@ CORRELATION_MARKER = "\n\nCorrelation evidence: "
 IDENTITIES = ("actor", "target", "session", "operation")
 
 
+OPTIONAL_POLICY_KEYS = {"new_only", "allow_missing_session", "include_source"}
+PLACEHOLDER_VALUES = {"-", "unknown", "null", "none", "n/a", "0x0", "0"}
+
+
+def _clean_identity(value):
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped or stripped.casefold() in PLACEHOLDER_VALUES or len(value) > 256:
+        return None
+    return stripped
+
+
+def _source_identity(finding, source_ip=None):
+    fields = finding.get("fields") or {}
+    for candidate in (
+        finding.get("source_id"),
+        finding.get("collector"),
+        fields.get("observer.name"),
+        fields.get("event.collector"),
+        fields.get("source.name"),
+        source_ip,
+        fields.get("source.ip"),
+    ):
+        cleaned = _clean_identity(candidate)
+        if cleaned is not None:
+            return cleaned.casefold()
+    return ""
+
+
 def validate_policy(policy):
     if policy is None:
         return
     if (not isinstance(policy, dict) or not {"window_seconds", "fields"} <= policy.keys()
-            or policy.keys() - {"window_seconds", "fields", "new_only"}):
+            or policy.keys() - ({"window_seconds", "fields"} | OPTIONAL_POLICY_KEYS)):
         raise ValueError("Correlation requires a window and identity fields")
-    if type(policy.get("new_only", False)) is not bool:
-        raise ValueError("Group only open new alerts must be a boolean")
+    for flag, label in (
+        ("new_only", "Group only open new alerts"),
+        ("allow_missing_session", "Allow missing session"),
+        ("include_source", "Include source identity"),
+    ):
+        if type(policy.get(flag, False)) is not bool:
+            raise ValueError(f"{label} must be a boolean")
+    allow_missing_session = policy.get("allow_missing_session", False)
     window = policy["window_seconds"]
     fields = policy["fields"]
     if type(window) is not int or not 1 <= window <= 300:
         raise ValueError("Correlation window must be 1–300 seconds")
-    if not isinstance(fields, dict) or set(fields) != set(IDENTITIES):
-        raise ValueError("Correlation requires actor, target, session, and operation")
-    names = list(fields.values())
-    if any(not isinstance(name, str) or not 1 <= len(name) <= 100
-           or name in {"host.name", "source.ip", "message"} for name in names):
-        raise ValueError("Select specific identity fields for correlation")
-    if len(set(names)) != len(IDENTITIES):
+    required_roles = set(IDENTITIES) - ({"session"} if allow_missing_session else set())
+    if (not isinstance(fields, dict) or not required_roles <= set(fields)
+            or set(fields) - set(IDENTITIES)):
+        raise ValueError("Correlation requires actor, target and operation fields, and session "
+                         "unless missing sessions are allowed")
+    names = []
+    for role, name in fields.items():
+        if allow_missing_session and role == "session" and name in (None, ""):
+            continue
+        if (not isinstance(name, str) or not 1 <= len(name) <= 100
+                or name in {"host.name", "source.ip", "message"}):
+            raise ValueError("Select specific identity fields for correlation")
+        names.append(name)
+    if len(set(names)) != len(names):
         raise ValueError("Correlation identity fields must be distinct")
 
 
-def fingerprint(finding):
+def fingerprint(finding, *, source_ip=None):
     policy = finding.get("correlation")
     if not policy:
         return None, "independent_policy"
     fields = finding["fields"]
-    values = [fields.get("host.name"), *(fields.get(policy["fields"][role]) for role in IDENTITIES)]
-    if any(not isinstance(value, str) or not value.strip()
-           or value.strip().casefold() in {"-", "unknown", "null", "none", "n/a", "0x0", "0"}
-           or len(value) > 256 for value in values):
+    allow_missing_session = bool(policy.get("allow_missing_session", False))
+    include_source = bool(policy.get("include_source", False))
+    host_val = _clean_identity(fields.get("host.name"))
+    if host_val is None:
         return None, "missing_identity"
+    values = [host_val]
+    for role in IDENTITIES:
+        field_name = policy["fields"].get(role)
+        raw_value = fields.get(field_name) if field_name else None
+        cleaned = _clean_identity(raw_value)
+        if cleaned is None:
+            if allow_missing_session and role == "session":
+                values.append("__missing_session__")
+                continue
+            return None, "missing_identity"
+        values.append(cleaned)
     if not finding.get("event_time_utc"):
         return None, "missing_event_time"
     payload = [finding["rule_id"], finding["config_revision"], *values]
+    if include_source:
+        payload.append(["source", _source_identity(finding, source_ip=source_ip)])
     return hashlib.sha256(json.dumps(payload).encode()).hexdigest(), "identity"
 
 

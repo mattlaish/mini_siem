@@ -81,6 +81,16 @@ FRESH_RESUME_SECRET_PATH="${MINISIEM_FRESH_RESUME_SECRET_PATH:-}"
 INSTALL_RESUME="${MINISIEM_INSTALL_RESUME:-0}"
 AI_SECRET_MASTER="${SERVICE_HOME}/ai-secret-master.key"
 INGEST_SPOOL="${SERVICE_HOME}/ingest-spool"
+ATTACK_VERSION="${MINISIEM_ATTACK_VERSION:-20.2}"
+ATTACK_CATALOG_DIR="${SERVICE_HOME}/attack-catalog"
+ATTACK_CATALOG_PATH="${MINISIEM_ATTACK_CATALOG:-${ATTACK_CATALOG_DIR}/enterprise-attack-${ATTACK_VERSION}.json}"
+ATTACK_CATALOG_URL="${MINISIEM_ATTACK_URL:-https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-${ATTACK_VERSION}.json}"
+ATTACK_CATALOG_SHA256="${MINISIEM_ATTACK_SHA256:-}"
+ATTACK_CATALOG_FETCH="${MINISIEM_ATTACK_FETCH:-1}"
+ATTACK_ENV_LINES=""
+PG_TUNE_ENABLED="${MINISIEM_PG_TUNE:-1}"
+PG_SUPERUSER="${MINISIEM_PG_SUPERUSER:-}"
+PG_TUNE_CONTAINER="${MINISIEM_PG_CONTAINER:-}"
 CAPTURE_HELPER="/usr/local/libexec/mini-siem-syslog-capture"
 CAPTURE_CONFIG_DIR="/etc/mini-siem"
 CAPTURE_CONFIG="${CAPTURE_CONFIG_DIR}/syslog-capture.json"
@@ -659,6 +669,53 @@ fi
     --root "${SCRIPT_DIR}" --interpreter "${PYTHON_BIN}" --system-python "${BASE_PYTHON}" \
     -- "${GUARDED_DASHBOARD_ARGS[@]}"
 
+# Download and pin the external Enterprise ATT&CK STIX bundle (e.g. v20.2).
+# Runs before any unit is written: ATTACK_ENV_LINES goes into the listener and
+# dashboard units (the dashboard serves ATT&CK coverage).
+if [[ "${ATTACK_CATALOG_FETCH}" == "1" && ! -s "${ATTACK_CATALOG_PATH}" ]]; then
+    install -d -m 0750 -o "${SERVICE_USER}" -g "${DASHBOARD_GROUP}" "$(dirname "${ATTACK_CATALOG_PATH}")"
+    if command -v curl >/dev/null 2>&1; then
+        attack_tmp="${ATTACK_CATALOG_PATH}.tmp.$$"
+        echo "Fetching ATT&CK Enterprise v${ATTACK_VERSION} catalog from ${ATTACK_CATALOG_URL} ..."
+        if curl -fsSL --retry 3 --max-time 180 -o "${attack_tmp}" "${ATTACK_CATALOG_URL}"; then
+            if "${BASE_PYTHON}" - "${attack_tmp}" "${ATTACK_VERSION}" <<'PYEOF'
+import json, sys
+path, expected = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as fh:
+    bundle = json.load(fh)
+if not isinstance(bundle, dict) or bundle.get("type") != "bundle" or not isinstance(bundle.get("objects"), list):
+    raise SystemExit("not a STIX bundle")
+cols = [o for o in bundle["objects"] if isinstance(o, dict) and o.get("type") == "x-mitre-collection"]
+if cols and (len(cols) != 1 or cols[0].get("x_mitre_version") != expected):
+    raise SystemExit(f"version mismatch: expected {expected}")
+PYEOF
+            then
+                mv -f "${attack_tmp}" "${ATTACK_CATALOG_PATH}"
+                chown "${SERVICE_USER}:${DASHBOARD_GROUP}" "${ATTACK_CATALOG_PATH}"
+                chmod 0640 "${ATTACK_CATALOG_PATH}"
+            else
+                echo "WARNING: Downloaded ATT&CK catalog failed STIX validation; skipping ATT&CK env wiring." >&2
+                rm -f "${attack_tmp}"
+            fi
+        else
+            echo "WARNING: Failed to download ATT&CK catalog from ${ATTACK_CATALOG_URL}; skipping ATT&CK env wiring." >&2
+            rm -f "${attack_tmp}"
+        fi
+    else
+        echo "WARNING: curl not found; skipping ATT&CK catalog download." >&2
+    fi
+fi
+
+if [[ -s "${ATTACK_CATALOG_PATH}" ]]; then
+    computed_attack_sha="$(sha256sum "${ATTACK_CATALOG_PATH}" | awk '{print tolower($1)}')"
+    if [[ -n "${ATTACK_CATALOG_SHA256}" && "${computed_attack_sha}" != "${ATTACK_CATALOG_SHA256,,}" ]]; then
+        echo "ERROR: ATT&CK catalog SHA-256 mismatch for ${ATTACK_CATALOG_PATH} (got ${computed_attack_sha}, expected ${ATTACK_CATALOG_SHA256})." >&2
+        exit 1
+    fi
+    ATTACK_CATALOG_SHA256="${computed_attack_sha}"
+    ATTACK_ENV_LINES=$'Environment=MINISIEM_ATTACK_CATALOG='"${ATTACK_CATALOG_PATH}"$'\nEnvironment=MINISIEM_ATTACK_VERSION='"${ATTACK_VERSION}"$'\nEnvironment=MINISIEM_ATTACK_SHA256='"${ATTACK_CATALOG_SHA256}"
+fi
+
 cat > "${LISTENER_UNIT}" <<EOF
 [Unit]
 Description=mini-SIEM syslog listener (parses + stores events)
@@ -674,6 +731,7 @@ UMask=0002
 Environment=HOME=${SERVICE_HOME}
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=MINISIEM_INGEST_SPOOL=${INGEST_SPOOL}
+${ATTACK_ENV_LINES}
 WorkingDirectory=${SCRIPT_DIR}
 ExecStart=${PYTHON_BIN} ${SCRIPT_DIR}/listener.py --db ${SCRIPT_DIR}/siem.db --db-config ${SCRIPT_DIR}/db-config.json --port ${SYSLOG_PORT} ${LISTENER_DB_EXTRA}
 Restart=on-failure
@@ -713,6 +771,7 @@ Environment=HOME=${SERVICE_HOME}
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=MINISIEM_AI_SECRET_MASTER_FILE=${AI_SECRET_MASTER}
 Environment=MINISIEM_INGEST_SPOOL=${INGEST_SPOOL}
+${ATTACK_ENV_LINES}
 WorkingDirectory=${SCRIPT_DIR}
 ExecStart=${BASE_PYTHON} -I ${DASHBOARD_GUARD} launch --policy ${DASHBOARD_GUARD_POLICY}
 Restart=on-failure
@@ -871,6 +930,22 @@ if [[ "${VERIFY_FAILED}" -ne 0 ]]; then
 fi
 
 fresh_phase OPERATIONAL
+
+# PostgreSQL write tuning (on by default; MINISIEM_PG_TUNE=0 disables it).
+# tools/postgres_write_tuning.py finds the server holding the configured
+# database (MINISIEM_PG_CONTAINER names a Docker container; otherwise a
+# postgres container or local postgresql systemd unit is detected), sizes
+# targets from usable memory, only raises settings, backs up
+# postgresql.auto.conf and never restarts the server. A tuning problem is
+# reported but never fails the install.
+if [[ "${DB_BACKEND}" == "postgres" && "${PG_TUNE_ENABLED}" == "1" ]]; then
+    pg_tune_args=(--db-config "${SCRIPT_DIR}/db-config.json" --apply)
+    [[ -n "${PG_TUNE_CONTAINER}" ]] && pg_tune_args+=(--container "${PG_TUNE_CONTAINER}")
+    [[ -n "${PG_SUPERUSER}" ]] && pg_tune_args+=(--superuser "${PG_SUPERUSER}")
+    if ! "${BASE_PYTHON}" "${SCRIPT_DIR}/tools/postgres_write_tuning.py" "${pg_tune_args[@]}"; then
+        echo "WARNING: PostgreSQL write tuning was not applied; see the message above. Install continues." >&2
+    fi
+fi
 if [[ "${MINISIEM_INSTALL_ENTRYPOINT:-}" == "fresh" && -n "${FRESH_RESUME_SECRET_PATH}" ]]; then
     rm -f "${FRESH_RESUME_SECRET_PATH}"
 fi

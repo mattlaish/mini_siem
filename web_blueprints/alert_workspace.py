@@ -70,6 +70,7 @@ def evidence_events(alert_id):
             return jsonify(error="Alert not found"), 404
         ids = sorted(_evidence_ids(alert), reverse=True)
         pages = max(1, -(-len(ids) // PAGE_SIZE))
+        page_no = min(page_no, pages)
         chunk = ids[(page_no - 1) * PAGE_SIZE: page_no * PAGE_SIZE]
         found = {}
         if chunk:

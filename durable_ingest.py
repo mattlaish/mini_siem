@@ -94,12 +94,27 @@ def _worker(config, generation, index, count, kind, stop, listen_port, assignmen
                             worked = store.run_once(stage) or worked
                         except Exception as exc:
                             error = type(exc).__name__
-                            store.real.rollback()
+                            try:
+                                store.real.rollback()
+                            except Exception:  # noqa: BLE001
+                                try:
+                                    store.close()
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                store = None
+                                break
             except Exception as exc:
                 error = type(exc).__name__
                 if store is not None:
                     conn = store.conn if kind == "ingest" else store.real
-                    conn.rollback()
+                    try:
+                        conn.rollback()
+                    except Exception:  # noqa: BLE001
+                        try:
+                            store.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        store = None
             if time.monotonic() - last_beat >= 2 or error:
                 journal.heartbeat(name, error, store.telemetry if kind == "event" and store is not None else {})
                 last_beat = time.monotonic()

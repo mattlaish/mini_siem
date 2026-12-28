@@ -145,8 +145,9 @@
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && isOpen()) {
       const t = active;
+      const hadFocus = panel.contains(document.activeElement);
       close();
-      if (t && panel.contains(document.activeElement)) {   // focus was in the panel: give it back without reopening
+      if (t && hadFocus) {   // focus was in the panel: give it back without reopening
         refocusing = true;
         try { t.focus({preventScroll: true}); } finally { refocusing = false; }
       }

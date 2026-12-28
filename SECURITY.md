@@ -97,6 +97,17 @@ External evidence redaction is enforced at the final LLM egress boundary, not on
 
 If `app_config.ai_api_key_encrypted` exists but the external AI secret master is missing, decryption fails closed and does **not** generate replacement key material. Restore the original `/var/lib/mini-siem/ai-secret-master.key` (or the path configured by `MINISIEM_AI_SECRET_MASTER_FILE`) with mode 0600 before starting external AI use.
 
+### Secret token format (2026-12-27)
+
+Stored integration secrets (Sophos client secret, IOC feed keys, AI provider
+key, Probe repair backups) use `secretbox`. The default `SB1` format needs
+only the Python standard library, so every host and every restore target can
+read it. `MINISIEM_SECRETBOX_FORMAT=sb2` writes AES-256-GCM (`SB2`) instead;
+it needs the optional `cryptography` package in every service and on every
+host that may read or restore those secrets, and saving a secret fails if the
+package is missing. Both formats are always readable where their requirements
+are met, so switching the setting does not strand existing secrets.
+
 ## PostgreSQL bootstrap credential boundary — 2026-09-18
 
 Status: `IMPLEMENTED_TESTING_DEFERRED`

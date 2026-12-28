@@ -205,17 +205,21 @@ def verdict(report):
 def rebind_journal(config, root, report):
     if report["verdict"] != "READY_AFTER_REBIND":
         raise SystemExit("Refusing to rebind: verdict is " + report["verdict"])
-    locks = [ingest_journal.FileLock(root / name) for name in ("supervisor.lock", "generation.lock")]
+    locks = []
     try:
+        for name in ("supervisor.lock", "generation.lock"):
+            locks.append(ingest_journal.FileLock(root / name))
         raw = sqlite3.connect(root / "receive.sqlite3", timeout=10)
         try:
             raw.execute("PRAGMA synchronous=FULL")
             raw.execute("BEGIN IMMEDIATE")
             raw.execute("CREATE TABLE IF NOT EXISTS journal_rebinds (at TEXT NOT NULL, previous TEXT NOT NULL, "
                         "current TEXT NOT NULL, queued INTEGER NOT NULL)")
-            previous = raw.execute("SELECT target FROM journal_identity WHERE id=1").fetchone()[0]
+            row = raw.execute("SELECT target FROM journal_identity WHERE id=1").fetchone()
+            previous = row[0] if row else ""
             current = ingest_journal.target_identity(config)
-            raw.execute("UPDATE journal_identity SET target=? WHERE id=1", (current,))
+            raw.execute("INSERT INTO journal_identity(id, target) VALUES(1, ?) "
+                        "ON CONFLICT(id) DO UPDATE SET target=excluded.target", (current,))
             raw.execute("INSERT INTO journal_rebinds VALUES (?,?,?,?)",
                         (datetime.now(timezone.utc).isoformat(), previous, current, report["journal"]["queued"]))
             raw.commit()
