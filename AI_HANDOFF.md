@@ -1,5 +1,29 @@
 # AI Handover Prompt - mini-SIEM
 
+## Browser check of the 2026-12-28 pages and roadmap entry (cloud session, branch claude/test-onxon1)
+
+A headless Chromium pass (admin and analyst sessions, real log / alert /
+suppressed IOC data) covered Telemetry Health, Detection Queue, Worker
+Capacity, Threat Intelligence (overview, IOC search, suppressions, import
+history, reputation settings and lookup), the alert page (exclusion
+draft/preview for admin, hidden for analyst; reputation panel for both), the
+AI page (profiles, presets, egress refusal then save), the visual rule editor
+and the correlation form. 47/47 checks, no script or server errors.
+It found and this change fixes:
+- **Detection Queue** passed the `db_config` service uncalled, like the
+  Worker Capacity bug fixed earlier, so every page reported "Live listener
+  snapshot unavailable: 'function' object has no attribute 'get'" and never
+  showed worker counts. Both builders now use `_current_db_config()`.
+- Detection Queue and Worker Capacity used an undefined `page` class (no
+  margins, no header title). They now use the app's `wrap` and `page_title`.
+Cosmetic, not changed: the reputation lookup inputs on Threat Intelligence and
+the alert page use plain browser styling, unlike the surrounding forms.
+Note for test authors: managed match rules keep their condition in
+`predicate`; the supplied `test_item3` uses a `where` key, which the product
+ignores (it does not affect what that test checks).
+ROADMAP.md now records these features as `IMPLEMENTED_TESTING_DEFERRED` with
+their remaining live gates. P11/P12 remain `PLANNED`.
+
 ## Review fixes for the 2026-12-28 source update (cloud session, branch claude/test-onxon1)
 
 Revision 3 of the supplied source (AI profiles/Gemini/egress approval, IOC
