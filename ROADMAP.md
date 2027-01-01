@@ -373,8 +373,12 @@ design. No second DB, owner migration, arbitrary code editor or new response/SOA
 authority is introduced. Source qualification does not imply P12/P13 release.
 
 Recommended next task: exercise real 4688 -> NXLog -> listener -> indexed fields
--> rule -> alert -> configured ticket destination, then opt into the new PostgreSQL
-concurrent duplicate-evidence test. Preserve existing P1-P13 live gates and the
+-> rule -> alert -> configured ticket destination with
+`tools/ingest_trace_qualification.py` (INGEST.md, "Tracing a real 4688 event end
+to end"; rehearsed locally on 2027-01-01 against real listener and dashboard
+processes on PostgreSQL 16 with an NXLog-shaped event and a local ticket
+receiver, all required checks passed), then opt into the PostgreSQL concurrent
+duplicate-evidence test (it runs in the full suite with `MINISIEM_TEST_PG_HOST`). Preserve existing P1-P13 live gates and the
 separate outstanding security/reliability slices.
 ## EH-SIEM design transfer — 2026-12-13
 

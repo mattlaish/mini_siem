@@ -1,5 +1,29 @@
 # AI Handover Prompt - mini-SIEM
 
+## 4688 end-to-end trace tool (cloud session, branch claude/test-onxon1)
+
+ROADMAP P14's recommended next task (real 4688 -> NXLog -> listener -> indexed
+fields -> rule -> alert -> ticket) now has a guided, read-only checker:
+`tools/ingest_trace_qualification.py` (`marker`, then `verify`). It finds the
+event by a unique command-line marker, checks it was stored once, recognised as
+Security 4688 with the marker in `process.command_line`, host/process/parent/
+user indexed, reports the time-offset status (warning only), dry-runs the
+configured rules with `detection.evaluate`, and with `--expect-rule` /
+`--expect-ticket` checks the alert and its ticket delivery state. Results are
+appended to a hash-chained evidence file (same format as
+`two_host_qualification.py`, own tool name). Read credentials default to the
+dashboard's under the privilege boundary. Runbook: INGEST.md, "Tracing a real
+4688 event end to end".
+- Local rehearsal (2027-01-01): real `listener.py` (UDP) and `dashboard.py`
+  (ticket worker) on PostgreSQL 16, NXLog `im_msvistalog` + `to_json()`-shaped
+  event, local HTTP ticket receiver allowed with `MINISIEM_OUTBOUND_ALLOWLIST`:
+  all required checks PASS, alert 0.16 s after reception, ticket `TCK-1`. The
+  warning it raised is real: NXLog's default `EventTime` has no offset, so
+  approved-hours rules need a host profile timezone.
+- Tests: `tests/test_ingest_trace_qualification.py` (11; events stored through
+  the ingest worker's `FieldIndexer.extract` + `insert_log` path).
+- Still needed on site: the same run with a real Windows host and NXLog.
+
 ## Browser check of the 2026-12-28 pages and roadmap entry (cloud session, branch claude/test-onxon1)
 
 A headless Chromium pass (admin and analyst sessions, real log / alert /

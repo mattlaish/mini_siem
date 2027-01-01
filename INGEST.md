@@ -256,3 +256,63 @@ exclusive rule ownership and takeover, killed receive workers, ambiguous COMMIT
 responses, stage rollback/isolation, byte limits, API acceptance and real UDP/TCP
 input through `listener.py` and `siem.py --no-dashboard`. These checks do not
 establish a production EPS rating.
+
+## Tracing a real 4688 event end to end
+
+`tools/ingest_trace_qualification.py` checks the whole path for one real
+Windows process-creation event: Windows → NXLog → listener → stored event and
+indexed fields → detection rules → alert → ticket destination. It only reads
+the database and appends results to a hash-chained evidence file.
+
+Before you start, on the Windows host: Advanced Audit Policy "Audit Process
+Creation" = Success, and "Include command line in process creation events" =
+Enabled (Administrative Templates → System → Audit Process Creation). NXLog
+must forward Security 4688 (the shipped `wef/nxlog.conf` does).
+
+1. On the mini-SIEM host, get a marker:
+
+   ```bash
+   ./.venv/bin/python3 tools/ingest_trace_qualification.py marker
+   ```
+
+   It prints a marker such as `MSIEM-TRACE-092CE5F230`, the Windows command and
+   an optional temporary rule.
+2. For the alert and ticket stages, add the printed rule under Detection Rules
+   (Advanced condition tree). It matches any command line containing
+   `MSIEM-TRACE-`, at severity `warning`, so it reaches the default ticket
+   threshold. Skip this to check only reception and indexing.
+3. On the Windows host, run the printed command, for example
+   `cmd.exe /c echo MSIEM-TRACE-092CE5F230`.
+4. On the mini-SIEM host:
+
+   ```bash
+   ./.venv/bin/python3 tools/ingest_trace_qualification.py verify --config db-config.json \
+       --marker MSIEM-TRACE-092CE5F230 --evidence trace-4688.json \
+       --expect-rule qualification_trace --expect-ticket
+   ```
+
+   It waits up to 120 seconds (`--wait`) and prints one line per check:
+
+   | Check | A failure usually means |
+   | --- | --- |
+   | received and stored | NXLog is not sending, wrong listener address/port, firewall, or command-line auditing is off |
+   | stored exactly once | the event was sent twice (two NXLog routes, or the command was run twice): use a new marker each run |
+   | recognised as Security 4688 | the event is not reaching the Windows parser (check `SourceName`/`Channel` in the raw event) |
+   | command line / host / process and parent indexed | a field is missing from the NXLog output |
+   | event time carries a UTC offset (warning only) | NXLog's default `EventTime` has no offset; time-based rules (approved hours) need a host profile with a timezone under Approved Hours |
+   | rule matches / alert raised | the rule is missing, disabled, or excluded; the output lists the rules that did match |
+   | ticket created | see the printed status: `skipped` (below the ticket minimum severity), `error` (destination rejected it), `review` |
+
+5. Afterwards, disable the temporary rule. Keep `trace-4688.json` as evidence.
+   Exit code 0 means every required check passed; 2 means at least one failed.
+
+With the PostgreSQL privilege boundary on, the tool uses the dashboard's read
+credentials (`db-dashboard-credentials.json`) unless `--db-credentials` is given.
+The default ticket template includes the detection evidence, so the ticket will
+contain the test command line.
+
+A local rehearsal on 2027-01-01 ran this against real `listener.py` and
+`dashboard.py` processes on PostgreSQL 16, with an NXLog-shaped `im_msvistalog`
+JSON event sent over UDP and a local HTTP ticket receiver: every required check
+passed (alert 0.16 s after reception, ticket created). It does not replace the
+run with a real Windows host and NXLog.
