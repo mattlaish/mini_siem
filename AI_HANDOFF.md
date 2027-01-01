@@ -16,8 +16,10 @@ It found and this change fixes:
   showed worker counts. Both builders now use `_current_db_config()`.
 - Detection Queue and Worker Capacity used an undefined `page` class (no
   margins, no header title). They now use the app's `wrap` and `page_title`.
-Cosmetic, not changed: the reputation lookup inputs on Threat Intelligence and
-the alert page use plain browser styling, unlike the surrounding forms.
+Follow-up: the reputation lookup and provider-settings inputs (Threat
+Intelligence, alert page) now use the same styling as the forms beside them,
+scoped to their panels; the result boxes used an undefined `--border` colour
+(light grey in dark mode) and now use `--line`. Checked in light and dark mode.
 Note for test authors: managed match rules keep their condition in
 `predicate`; the supplied `test_item3` uses a `where` key, which the product
 ignores (it does not affect what that test checks).

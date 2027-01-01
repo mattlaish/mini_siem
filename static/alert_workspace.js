@@ -405,10 +405,10 @@
           repStatus.textContent = '';
           repResult.innerHTML = (d.results || []).map(res => {
             if (!res.ok) {
-              return `<div style="border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:6px 8px;margin-top:4px;"><strong>${esc(res.label || res.provider)}</strong> <span style="font-size:11px;padding:1px 6px;border-radius:999px;background:#64748b;color:#fff;">error</span><div class="muted">${esc(res.error || 'Failed')}</div></div>`;
+              return `<div style="border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin-top:4px;"><strong>${esc(res.label || res.provider)}</strong> <span style="font-size:11px;padding:1px 6px;border-radius:999px;background:#64748b;color:#fff;">error</span><div class="muted">${esc(res.error || 'Failed')}</div></div>`;
             }
             const v = res.verdict || 'unknown';
-            return `<div style="border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:6px 8px;margin-top:4px;"><strong>${esc(res.label || res.provider)}</strong> <span style="font-size:11px;padding:1px 6px;border-radius:999px;${repBadgeStyle(v)}">${esc(v)}</span>${res.cached ? ' <small class="muted">(cached)</small>' : ''}<div>${esc(res.summary || '')}</div></div>`;
+            return `<div style="border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin-top:4px;"><strong>${esc(res.label || res.provider)}</strong> <span style="font-size:11px;padding:1px 6px;border-radius:999px;${repBadgeStyle(v)}">${esc(v)}</span>${res.cached ? ' <small class="muted">(cached)</small>' : ''}<div>${esc(res.summary || '')}</div></div>`;
           }).join('');
         } catch (err) {
           repStatus.textContent = err.message; repStatus.className = 'status-line err';
