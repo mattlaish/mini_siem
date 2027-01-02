@@ -373,8 +373,12 @@ design. No second DB, owner migration, arbitrary code editor or new response/SOA
 authority is introduced. Source qualification does not imply P12/P13 release.
 
 Recommended next task: exercise real 4688 -> NXLog -> listener -> indexed fields
--> rule -> alert -> configured ticket destination, then opt into the new PostgreSQL
-concurrent duplicate-evidence test. Preserve existing P1-P13 live gates and the
+-> rule -> alert -> configured ticket destination with
+`tools/ingest_trace_qualification.py` (INGEST.md, "Tracing a real 4688 event end
+to end"; rehearsed locally on 2027-01-01 against real listener and dashboard
+processes on PostgreSQL 16 with an NXLog-shaped event and a local ticket
+receiver, all required checks passed), then opt into the PostgreSQL concurrent
+duplicate-evidence test (it runs in the full suite with `MINISIEM_TEST_PG_HOST`). Preserve existing P1-P13 live gates and the
 separate outstanding security/reliability slices.
 ## EH-SIEM design transfer — 2026-12-13
 
@@ -436,3 +440,23 @@ own evaluation windows. The dashboard notice uses the existing opt-in desktop
 notification preference for hidden tabs. Existing external ticket workflows
 continue to manage ticket creation. EH-SIEM deployment work remains separate.
 
+
+## Analyst tooling, threat-intel and operations pages — 2026-12-28
+
+Status: `IMPLEMENTED_TESTING_DEFERRED`
+
+Added by the 2026-12-28 source update (revision 3) and its review fixes. All
+of it passes the full local suite with PostgreSQL and a headless-browser check
+of every page below (admin and analyst sessions, no script or server errors).
+
+| Scope | Implementation | Remaining gate |
+| --- | --- | --- |
+| AI provider profiles | Local / OpenAI / Gemini / custom profiles with presets, a key kept per profile, native Gemini `generateContent`, clear-key / reset-profile actions | Live calls with real OpenAI and Gemini keys |
+| AI egress approval | Saving an external provider while AI is on needs the approval; the triage and chat routes and the auto-triage worker all check it (`ai_soc.external_egress_approved`); upgraded external installs with a key are approved once | Confirm on a deployed install that auto-triage pauses without approval |
+| IOC reputation lookups | VirusTotal, AbuseIPDB, OTX and MISP; no redirects, size/time limits, private addresses refused for public providers, confirmation before an indicator leaves, encrypted keys, rate limits and cache; lookups in the audit log; analysts may look up, admins configure | Live provider keys and free-tier limits; MISP against a real instance |
+| Threat-intel overview | Overview counts, active suppressions, multi-filter IOC search, import history | Representative IOC volume |
+| Alert workspace | Reputation panel (analyst), rule-exclusion draft / preview / create from an alert (admin, revision-checked); preview judges the fields stored at ingest | Deployed admin acceptance with real sources |
+| Visual rule editor | Flat all/any builder (up to 6 conditions), threshold / absence execution panels; anything larger opens the JSON editor | Deployed analyst/admin acceptance |
+| Correlation | Member checkbox form; `any_ip` scope (source or destination, the form's default) with one incident per evidence set | Signal volume with representative logs |
+| Operations pages | Telemetry Health, Detection Queue, Worker Capacity | Values from a running split-service listener |
+| Installer storage prompt | HDD / SSD / Skip (default Skip; `MINISIEM_PG_STORAGE` without a terminal) | Covered by P11 on a real PostgreSQL host |

@@ -229,3 +229,18 @@ def test_stored_fields_by_log_reads_one_batch():
     assert conn.statements == 1
     assert det_bp._stored_fields_by_log(conn, []) == {}
     assert json.dumps(det_bp._stored_fields_by_log(conn, [1]))
+
+
+# ----------------------------------------------------------- detection queue
+
+
+def test_detection_queue_reads_the_live_listener_snapshot(web):
+    """The blueprint's db_config service is a function; passing it uncalled
+    made every queue page report "'function' object has no attribute 'get'"."""
+    _dashboard, client, _cfg = web
+    body = client.get("/api/detection/queue-issues").get_json()
+    details = " ".join(str(i.get("detail", "")) for i in body.get("issues", []))
+    assert "'function'" not in details
+    assert not any(i.get("title") == "Live listener snapshot unavailable" for i in body.get("issues", []))
+    page = client.get("/detection-queue")
+    assert page.status_code == 200 and b"'function' object" not in page.data

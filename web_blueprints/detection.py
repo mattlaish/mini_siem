@@ -810,6 +810,13 @@ def telemetry_diagnostics_api():
 
 # ── Detection Queue Issues & Worker Capacity ────────────────────────────────
 
+def _current_db_config():
+    """The live database configuration: services expose it as a function."""
+    raw = getattr(_svc, "db_config", None)
+    cfg = raw() if callable(raw) else raw
+    return cfg if isinstance(cfg, dict) else {}
+
+
 def _build_detection_queue_issues(conn):
     """Return bounded queue / worker health & retry diagnostics."""
     import json
@@ -817,9 +824,7 @@ def _build_detection_queue_issues(conn):
     snapshot = {}
     try:
         import collection_status
-        db_cfg = getattr(_svc, "db_config", None)
-        if db_cfg is not None:
-            snapshot = collection_status.local_snapshot(db_cfg, include_sources=False) or {}
+        snapshot = collection_status.local_snapshot(_current_db_config(), include_sources=False) or {}
     except Exception as exc:
         issues.append({"severity": "info", "title": "Live listener snapshot unavailable", "detail": str(exc)})
 
@@ -957,9 +962,8 @@ def _build_worker_capacity():
     rec = {}
     configured = {}
     error = None
-    raw_cfg = getattr(_svc, "db_config", None)
     try:
-        db_cfg = raw_cfg() if callable(raw_cfg) else (raw_cfg or {})
+        db_cfg = _current_db_config()
     except Exception as exc:
         db_cfg = {}
         error = str(exc)

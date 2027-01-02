@@ -26,6 +26,12 @@
   .form-grid { display:grid; grid-template-columns:2fr 1fr 2fr 1fr; gap:12px; }
   .fld label { display:block; font-size:12px; font-weight:600; margin-bottom:4px; }
   .fld input, .fld select, textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font-size:13px; }
+  /* Reputation lookup and provider settings: same controls as the .fld forms. */
+  #iocReputationPanel input:not([type=checkbox]):not([type=radio]), #iocReputationPanel select { padding:8px 10px; border:1px solid var(--line); border-radius:6px; font-size:13px; font-family:inherit; }
+  #iocRepForm > div:first-child > label { display:flex; flex-direction:column; gap:4px; font-size:12px; font-weight:600; }
+  #iocRepInput { width:100%; font-family:var(--mono); }
+  #iocRepProviderChecks label { font-size:13px; }
+  #iocReputationPanel .rep-cfg-row label { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; }
   .fld.full { grid-column:1 / -1; }
   textarea { font-family:var(--mono); font-size:12px; min-height:110px; resize:vertical; }
   button { padding:8px 14px; border:none; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; background:var(--accent); color:#fff; }

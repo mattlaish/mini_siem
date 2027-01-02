@@ -67,7 +67,7 @@
         ? '<label>Origin URL <input type="text" data-field="origin" value="' + esc(p.origin || '') + '" placeholder="https://misp.internal" style="min-width:220px;"></label>'
         : '';
       const keyState = p.has_key ? 'Key saved' : 'No key';
-      return '<div class="rep-cfg-row" data-provider="' + esc(p.id) + '" style="border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:10px;margin-bottom:8px;">' +
+      return '<div class="rep-cfg-row" data-provider="' + esc(p.id) + '" style="border:1px solid var(--line);border-radius:6px;padding:10px;margin-bottom:8px;">' +
         '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px;">' +
           '<strong>' + esc(p.label) + '</strong>' +
           '<span class="muted">' + esc(keyState) + ' · ' + (p.is_public ? 'public' : 'private/self-hosted') + '</span>' +
@@ -151,7 +151,7 @@
     }
     const cards = data.results.map((r) => {
       if (!r.ok) {
-        return '<div style="border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:8px 10px;">' +
+        return '<div style="border:1px solid var(--line);border-radius:6px;padding:8px 10px;">' +
           '<strong>' + esc(r.label || r.provider) + '</strong> ' +
           '<span style="font-size:12px;padding:1px 6px;border-radius:999px;background:#64748b;color:#fff;">error</span>' +
           '<div class="muted" style="margin-top:4px;">' + esc(r.error || 'Lookup failed') + '</div>' +
@@ -159,7 +159,7 @@
       }
       const verdict = r.verdict || 'unknown';
       const cachedTag = r.cached ? ' <small class="muted">(cached)</small>' : '';
-      return '<div style="border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:8px 10px;">' +
+      return '<div style="border:1px solid var(--line);border-radius:6px;padding:8px 10px;">' +
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
           '<strong>' + esc(r.label || r.provider) + '</strong>' +
           '<span style="font-size:12px;padding:1px 8px;border-radius:999px;' + badgeColor(verdict) + '">' + esc(verdict) + '</span>' +
